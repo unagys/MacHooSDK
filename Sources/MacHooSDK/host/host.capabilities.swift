@@ -6,17 +6,27 @@ import Foundation
 @MainActor
 public final class MacHooSubscription {
 
-    private var onDisconnect: (@MainActor () -> Void)?
+    private nonisolated(unsafe) var onDisconnect: (@MainActor @Sendable () -> Void)?
 
-    public init(onDisconnect: @escaping @MainActor () -> Void) {
+    public init(onDisconnect: @escaping @MainActor @Sendable () -> Void) {
 
         self.onDisconnect = onDisconnect
 
     }
 
-    isolated deinit {
+    deinit {
 
-        disconnect()
+        guard let callback = onDisconnect else { return }
+        onDisconnect = nil
+        if Thread.isMainThread {
+
+            MainActor.assumeIsolated { callback() }
+
+        } else {
+
+            Task { @MainActor in callback() }
+
+        }
 
     }
 

@@ -53,11 +53,11 @@ public final class MacHooIPCServer {
     public var onPluginAction: (@MainActor (PluginAction) async throws -> Void)?
 
     @ObservationIgnored private let codec: MacHooWireCodec
-    @ObservationIgnored private var listenFD: Int32 = -1
-    @ObservationIgnored private var acceptSource: DispatchSourceRead?
-    @ObservationIgnored private var clients: [Int32: ClientConnection] = [:]
+    @ObservationIgnored private nonisolated(unsafe) var listenFD: Int32 = -1
+    @ObservationIgnored private nonisolated(unsafe) var acceptSource: DispatchSourceRead?
+    @ObservationIgnored private nonisolated(unsafe) var clients: [Int32: ClientConnection] = [:]
     @ObservationIgnored private var activitiesByQualifiedID: [String: NotchActivity] = [:]
-    @ObservationIgnored private var pendingReloadCleanup: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private nonisolated(unsafe) var pendingReloadCleanup: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var preparingReloadPlugins: Set<String> = []
 
     public init(
@@ -70,9 +70,40 @@ public final class MacHooIPCServer {
 
     }
 
-    isolated deinit {
+    deinit {
 
-        stop()
+        for task in pendingReloadCleanup.values {
+
+            task.cancel()
+
+        }
+        for client in clients.values {
+
+            client.source.cancel()
+
+        }
+
+        let wasListening = acceptSource != nil || listenFD >= 0
+        if let source = acceptSource {
+
+            source.cancel()
+
+        } else if listenFD >= 0 {
+
+            close(listenFD)
+
+        }
+
+        if wasListening {
+
+            var info = stat()
+            if lstat(socketURL.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFSOCK {
+
+                unlink(socketURL.path)
+
+            }
+
+        }
 
     }
 
@@ -707,8 +738,8 @@ public final class MacHooIPCServer {
 @MainActor
 private final class ClientConnection {
 
-    let fd: Int32
-    let source: DispatchSourceRead
+    nonisolated let fd: Int32
+    nonisolated let source: DispatchSourceRead
     let connectedAt = Date()
     var buffer      = Data()
     var pluginID: String?
@@ -740,8 +771,8 @@ public final class MacHooIPCClient {
     public var onDisconnect: (@MainActor () -> Void)?
 
     private let codec: MacHooWireCodec
-    private var fd: Int32 = -1
-    private var readSource: DispatchSourceRead?
+    private nonisolated(unsafe) var fd: Int32 = -1
+    private nonisolated(unsafe) var readSource: DispatchSourceRead?
     private var buffer = Data()
 
     public init(
@@ -754,9 +785,17 @@ public final class MacHooIPCClient {
 
     }
 
-    isolated deinit {
+    deinit {
 
-        disconnect()
+        if let source = readSource {
+
+            source.cancel()
+
+        } else if fd >= 0 {
+
+            close(fd)
+
+        }
 
     }
 
