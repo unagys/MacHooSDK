@@ -213,6 +213,7 @@ struct MacHooCLI {
         var licensePath: String?
         var readmePath: String?
         var permissions: Set<PluginPermission> = [.ipc]
+        var launchArguments: [String] = []
 
         var index = 0
         while index < args.count {
@@ -238,6 +239,8 @@ struct MacHooCLI {
                 index += 1; if index < args.count { readmePath = args[index] }
             case "--permission":
                 index += 1; if index < args.count, let p = PluginPermission(rawValue: args[index]) { permissions.insert(p) }
+            case "--arg":
+                index += 1; if index < args.count { launchArguments.append(args[index]) }
             default:
                 break
             }
@@ -265,6 +268,7 @@ struct MacHooCLI {
         let bundled = try ExtensionBundleTool.pack(
             plugin: manifest,
             executableURL: URL(fileURLWithPath: binaryPath),
+            arguments: launchArguments,
             destinationBundleURL: URL(fileURLWithPath: outputPath, isDirectory: true),
             licenseURL: licensePath.map { URL(fileURLWithPath: $0) },
             readmeURL: readmePath.map { URL(fileURLWithPath: $0) }

@@ -11,6 +11,7 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
     public let formatVersion: Int
     public let plugin: PluginManifest
     public let executable: String
+    public let arguments: [String]
     public let executableSHA256: String
     public let backupSchema: PluginBackupSchema
     public let idleTimeoutSeconds: Int
@@ -22,6 +23,7 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
         formatVersion: Int = ExtensionBundleManifest.currentFormatVersion,
         plugin: PluginManifest,
         executable: String,
+        arguments: [String] = [],
         executableSHA256: String,
         backupSchema: PluginBackupSchema = .empty,
         idleTimeoutSeconds: Int = 300,
@@ -33,12 +35,36 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
         self.formatVersion      = formatVersion
         self.plugin             = plugin
         self.executable         = executable
+        self.arguments          = arguments
         self.executableSHA256   = executableSHA256.lowercased()
         self.backupSchema       = backupSchema
         self.idleTimeoutSeconds = max(0, min(86_400, idleTimeoutSeconds))
         self.maxMemoryMB        = max(8, min(512, maxMemoryMB))
         self.licenseFile        = licenseFile
         self.readmeFile         = readmeFile
+
+    }
+
+    private enum CodingKeys: String, CodingKey {
+
+        case formatVersion, plugin, executable, arguments, executableSHA256
+        case backupSchema, idleTimeoutSeconds, maxMemoryMB, licenseFile, readmeFile
+
+    }
+
+    public init(from decoder: any Decoder) throws {
+
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.formatVersion      = try c.decode(Int.self, forKey: .formatVersion)
+        self.plugin             = try c.decode(PluginManifest.self, forKey: .plugin)
+        self.executable         = try c.decode(String.self, forKey: .executable)
+        self.arguments          = try c.decodeIfPresent([String].self, forKey: .arguments) ?? []
+        self.executableSHA256   = try c.decode(String.self, forKey: .executableSHA256).lowercased()
+        self.backupSchema       = try c.decodeIfPresent(PluginBackupSchema.self, forKey: .backupSchema) ?? .empty
+        self.idleTimeoutSeconds = max(0, min(86_400, try c.decodeIfPresent(Int.self, forKey: .idleTimeoutSeconds) ?? 300))
+        self.maxMemoryMB        = max(8, min(512, try c.decodeIfPresent(Int.self, forKey: .maxMemoryMB) ?? 64))
+        self.licenseFile        = try c.decodeIfPresent(String.self, forKey: .licenseFile)
+        self.readmeFile         = try c.decodeIfPresent(String.self, forKey: .readmeFile)
 
     }
 
@@ -61,6 +87,12 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
         else {
 
             throw .invalidManifest(reason: "Executable name '\(executable)' must be a plain filename.")
+
+        }
+
+        if arguments.contains(where: { $0.contains("\0") || $0.contains("\n") }) {
+
+            throw .invalidManifest(reason: "Executable arguments must not contain NUL or newline characters.")
 
         }
 
@@ -99,6 +131,7 @@ public enum ExtensionBundleTool {
     public static func pack(
         plugin: PluginManifest,
         executableURL: URL,
+        arguments: [String] = [],
         destinationBundleURL: URL,
         backupSchema: PluginBackupSchema = .empty,
         licenseURL: URL? = nil,
@@ -150,6 +183,7 @@ public enum ExtensionBundleTool {
         let manifest = ExtensionBundleManifest(
             plugin: plugin,
             executable: execName,
+            arguments: arguments,
             executableSHA256: digest,
             backupSchema: backupSchema,
             idleTimeoutSeconds: idleTimeoutSeconds,

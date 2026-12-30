@@ -37,6 +37,7 @@ struct ExtensionBundleAndExtendedCapabilitiesTests {
         let packed = try ExtensionBundleTool.pack(
             plugin: manifest,
             executableURL: fakeBinary,
+            arguments: ["--feature", "demo"],
             destinationBundleURL: bundleURL,
             backupSchema: PluginBackupSchema(boolKeys: ["enabled"]),
             licenseURL: licenseURL,
@@ -45,6 +46,7 @@ struct ExtensionBundleAndExtendedCapabilitiesTests {
 
         let validated = try ExtensionBundleTool.validateBundle(at: bundleURL)
         #expect(validated == packed)
+        #expect(validated.arguments == ["--feature", "demo"])
         #expect(validated.backupSchema.boolKeys == ["enabled"])
 
         // Tampering with the binary must fail SHA-256 verification.
