@@ -24,6 +24,12 @@ struct MacHooCLI {
                 try runStatus(Array(args.dropFirst()))
             case "init":
                 try runInit(Array(args.dropFirst()))
+            case "pack":
+                try runPack(Array(args.dropFirst()))
+            case "validate":
+                try runValidate(Array(args.dropFirst()))
+            case "test":
+                try runTest(Array(args.dropFirst()))
             case "--help", "-h", "help":
                 printUsage()
             default:
@@ -195,16 +201,133 @@ struct MacHooCLI {
 
     }
 
+    private static func runPack(_ args: [String]) throws {
+
+        var id          = ""
+        var name        = ""
+        var version     = "1.0.0"
+        var summary     = "MacHoo extension."
+        var category    = PluginCategory.utilities
+        var binaryPath  = ""
+        var outputPath  = ""
+        var licensePath: String?
+        var readmePath: String?
+        var permissions: Set<PluginPermission> = [.ipc]
+
+        var index = 0
+        while index < args.count {
+
+            switch args[index] {
+            case "--id":
+                index += 1; if index < args.count { id = args[index] }
+            case "--name":
+                index += 1; if index < args.count { name = args[index] }
+            case "--version":
+                index += 1; if index < args.count { version = args[index] }
+            case "--summary":
+                index += 1; if index < args.count { summary = args[index] }
+            case "--category":
+                index += 1; if index < args.count, let c = PluginCategory(rawValue: args[index]) { category = c }
+            case "--binary":
+                index += 1; if index < args.count { binaryPath = args[index] }
+            case "--output":
+                index += 1; if index < args.count { outputPath = args[index] }
+            case "--license":
+                index += 1; if index < args.count { licensePath = args[index] }
+            case "--readme":
+                index += 1; if index < args.count { readmePath = args[index] }
+            case "--permission":
+                index += 1; if index < args.count, let p = PluginPermission(rawValue: args[index]) { permissions.insert(p) }
+            default:
+                break
+            }
+            index += 1
+
+        }
+
+        guard !id.isEmpty, !name.isEmpty, !binaryPath.isEmpty, !outputPath.isEmpty else {
+
+            throw MacHooError.invalidWirePayload(
+                reason: "Usage: machoo-dev pack --id <rev-dns> --name <Title> --binary <path> --output <dir.machooext> [--version 1.0.0] [--summary ...] [--license <path>] [--readme <path>]"
+            )
+
+        }
+
+        let manifest = PluginManifest(
+            id: id,
+            name: name,
+            version: version,
+            summary: summary,
+            category: category,
+            requiredPermissions: permissions
+        )
+
+        let bundled = try ExtensionBundleTool.pack(
+            plugin: manifest,
+            executableURL: URL(fileURLWithPath: binaryPath),
+            destinationBundleURL: URL(fileURLWithPath: outputPath, isDirectory: true),
+            licenseURL: licensePath.map { URL(fileURLWithPath: $0) },
+            readmeURL: readmePath.map { URL(fileURLWithPath: $0) }
+        )
+
+        print("Packed \(bundled.plugin.id) v\(bundled.plugin.version) -> \(outputPath)")
+        print("SHA-256: \(bundled.executableSHA256)")
+
+    }
+
+    private static func runValidate(_ args: [String]) throws {
+
+        guard let path = args.first, !path.isEmpty else {
+
+            throw MacHooError.invalidWirePayload(reason: "Usage: machoo-dev validate <bundle.machooext>")
+
+        }
+
+        let manifest = try ExtensionBundleTool.validateBundle(
+            at: URL(fileURLWithPath: path, isDirectory: true)
+        )
+        print("VALID \(manifest.plugin.id) v\(manifest.plugin.version) (sha256: \(manifest.executableSHA256))")
+
+    }
+
+    private static func runTest(_ args: [String]) throws {
+
+        var packagePath = FileManager.default.currentDirectoryPath
+        if let idx = args.firstIndex(of: "--package"), idx + 1 < args.count {
+
+            packagePath = args[idx + 1]
+
+        }
+
+        let process = Process()
+        process.executableURL  = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments      = ["swift", "test", "--package-path", packagePath]
+        process.standardOutput = FileHandle.standardOutput
+        process.standardError  = FileHandle.standardError
+
+        try process.run()
+        process.waitUntilExit()
+        if process.terminationStatus != 0 {
+
+            exit(process.terminationStatus)
+
+        }
+
+    }
+
     private static func printUsage() {
 
         print(
             """
-            machoo-dev — MacHooSDK live hot-reload & plugin CLI
+            machoo-dev — MacHooSDK live hot-reload, bundle packaging, and test CLI
 
             Commands:
-              dev     --package <dir> --product <exec> [--watch <dir>] [--socket <path>] [--once] [-- <args...>]
-              status  [--socket <path>]
-              init    <FeatureName> [--dir <path>]
+              dev       --package <dir> --product <exec> [--watch <dir>] [--socket <path>] [--once] [-- <args...>]
+              pack      --id <id> --name <name> --binary <path> --output <out.machooext> [--license <file>] [--readme <file>]
+              validate  <bundle.machooext>
+              test      [--package <dir>]
+              status    [--socket <path>]
+              init      <FeatureName> [--dir <path>]
             """
         )
 

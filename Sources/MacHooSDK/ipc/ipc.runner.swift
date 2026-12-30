@@ -72,6 +72,52 @@ public final class MacHooOutOfProcessRunner {
                 arguments: ["style": style.rawValue]
             )
         }
+        capabilities.onRefreshVPN = { [weak self] in
+            try self?.sendCapabilityRequest(pluginID: pluginID, action: "vpn.refresh", arguments: [:])
+        }
+        capabilities.onEjectDrive = { [weak self] volumeUUID in
+            try self?.sendCapabilityRequest(
+                pluginID: pluginID,
+                action: "drive.eject",
+                arguments: ["volumeUUID": volumeUUID]
+            )
+        }
+        capabilities.onAcquireSleepAssertion = { [weak self] state in
+            var args = [
+                "assertionID": state.assertionID,
+                "mode": state.mode.rawValue,
+                "reason": state.reason
+            ]
+            if let expiresAt = state.expiresAt {
+
+                args["expiresAt"] = ISO8601DateFormatter().string(from: expiresAt)
+
+            }
+            try self?.sendCapabilityRequest(pluginID: pluginID, action: "sleep.acquire", arguments: args)
+        }
+        capabilities.onReleaseSleepAssertion = { [weak self] assertionID in
+            try self?.sendCapabilityRequest(
+                pluginID: pluginID,
+                action: "sleep.release",
+                arguments: ["assertionID": assertionID]
+            )
+        }
+        capabilities.onPresentOverlay = { [weak self] descriptor, metadata in
+            var args = metadata
+            args["surfaceID"]             = descriptor.id
+            args["title"]                 = descriptor.title
+            args["level"]                 = descriptor.level.rawValue
+            args["spansAllDisplays"]      = descriptor.spansAllDisplays ? "true" : "false"
+            args["releaseOnDisplaySleep"] = descriptor.releaseOnDisplaySleep ? "true" : "false"
+            try self?.sendCapabilityRequest(pluginID: pluginID, action: "overlay.present", arguments: args)
+        }
+        capabilities.onDismissOverlay = { [weak self] surfaceID in
+            try self?.sendCapabilityRequest(
+                pluginID: pluginID,
+                action: "overlay.dismiss",
+                arguments: ["surfaceID": surfaceID]
+            )
+        }
 
         let bridgeContext = IPCPluginContext(
             pluginID: manifest.id,
@@ -270,6 +316,30 @@ public final class MacHooOutOfProcessRunner {
             if let value = try? event.decode(WeatherSnapshot?.self) {
 
                 capabilities.pushWeather(value)
+
+            }
+        case .vpnChanged:
+            if let value = try? event.decode(VPNSnapshot?.self) {
+
+                capabilities.pushVPN(value)
+
+            }
+        case .networkChanged:
+            if let value = try? event.decode(NetworkStatusSnapshot.self) {
+
+                capabilities.pushNetwork(value)
+
+            }
+        case .driveEvent:
+            if let value = try? event.decode(MountedDriveEvent.self) {
+
+                capabilities.pushDriveEvent(value)
+
+            }
+        case .overlayChanged:
+            if let value = try? event.decode(OverlaySurfaceUpdate.self) {
+
+                capabilities.pushOverlayUpdate(value)
 
             }
         case .environmentChanged:

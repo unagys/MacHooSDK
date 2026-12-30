@@ -20,12 +20,35 @@ public final class MockHostCapabilities: HostCapabilities {
     /// Recorded haptic feedback styles passed to `haptics.play(_:)`.
     public private(set) var playedHaptics: [HapticFeedbackStyle] = []
 
+    /// Number of times `vpn.refreshVPNStatus()` was invoked.
+    public private(set) var vpnRefreshCount = 0
+
+    /// Recorded volume UUIDs passed to `drives.ejectDrive(volumeUUID:)`.
+    public private(set) var ejectedVolumeUUIDs: [String] = []
+
+    /// Recorded sleep assertions acquired via `sleepAssertion.acquireAssertion(_:)`.
+    public private(set) var acquiredSleepAssertions: [SleepAssertionState] = []
+
+    /// Recorded sleep assertion IDs released via `sleepAssertion.releaseAssertion(id:)`.
+    public private(set) var releasedSleepAssertionIDs: [String] = []
+
+    /// Recorded overlay presentation calls `(descriptor, metadata)`.
+    public private(set) var presentedOverlays: [(descriptor: OverlaySurfaceDescriptor, metadata: [String: String])] = []
+
+    /// Recorded overlay surface IDs dismissed via `overlay.dismissOverlay(id:)`.
+    public private(set) var dismissedOverlayIDs: [String] = []
+
     public var system: any SystemEventsCapability { backing }
     public var notifications: any NotificationBridgeCapability { backing }
     public var transfer: any TransferCapability { backing }
     public var media: any MediaCapability { backing }
     public var weather: any WeatherCapability { backing }
     public var haptics: any HapticsCapability { backing }
+    public var vpn: any VPNCapability { backing }
+    public var network: any NetworkCapability { backing }
+    public var drives: any DriveCapability { backing }
+    public var sleepAssertion: any SleepAssertionCapability { backing }
+    public var overlay: any OverlayCapability { backing }
 
     public init() {
 
@@ -40,6 +63,24 @@ public final class MockHostCapabilities: HostCapabilities {
         }
         backing.onHaptic = { [weak self] style in
             self?.playedHaptics.append(style)
+        }
+        backing.onRefreshVPN = { [weak self] in
+            self?.vpnRefreshCount += 1
+        }
+        backing.onEjectDrive = { [weak self] uuid in
+            self?.ejectedVolumeUUIDs.append(uuid)
+        }
+        backing.onAcquireSleepAssertion = { [weak self] state in
+            self?.acquiredSleepAssertions.append(state)
+        }
+        backing.onReleaseSleepAssertion = { [weak self] id in
+            self?.releasedSleepAssertionIDs.append(id)
+        }
+        backing.onPresentOverlay = { [weak self] descriptor, metadata in
+            self?.presentedOverlays.append((descriptor: descriptor, metadata: metadata))
+        }
+        backing.onDismissOverlay = { [weak self] id in
+            self?.dismissedOverlayIDs.append(id)
         }
 
     }
@@ -98,12 +139,36 @@ public final class MockHostCapabilities: HostCapabilities {
 
     }
 
+    public func simulateVPN(_ snapshot: VPNSnapshot?) {
+
+        backing.pushVPN(snapshot)
+
+    }
+
+    public func simulateNetwork(_ snapshot: NetworkStatusSnapshot) {
+
+        backing.pushNetwork(snapshot)
+
+    }
+
+    public func simulateDriveEvent(_ event: MountedDriveEvent) {
+
+        backing.pushDriveEvent(event)
+
+    }
+
     public func resetRecordedCalls() {
 
         notificationResponses.removeAll()
         revealedFileURLs.removeAll()
         sentMediaCommands.removeAll()
         playedHaptics.removeAll()
+        vpnRefreshCount = 0
+        ejectedVolumeUUIDs.removeAll()
+        acquiredSleepAssertions.removeAll()
+        releasedSleepAssertionIDs.removeAll()
+        presentedOverlays.removeAll()
+        dismissedOverlayIDs.removeAll()
 
     }
 

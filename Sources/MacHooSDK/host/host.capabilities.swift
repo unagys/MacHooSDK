@@ -474,6 +474,11 @@ public protocol HostCapabilities: AnyObject {
     var media: any MediaCapability { get }
     var weather: any WeatherCapability { get }
     var haptics: any HapticsCapability { get }
+    var vpn: any VPNCapability { get }
+    var network: any NetworkCapability { get }
+    var drives: any DriveCapability { get }
+    var sleepAssertion: any SleepAssertionCapability { get }
+    var overlay: any OverlayCapability { get }
 
 }
 
@@ -486,7 +491,12 @@ public final class DefaultHostCapabilities:
     TransferCapability,
     MediaCapability,
     WeatherCapability,
-    HapticsCapability
+    HapticsCapability,
+    VPNCapability,
+    NetworkCapability,
+    DriveCapability,
+    SleepAssertionCapability,
+    OverlayCapability
 {
 
     /// Shared no-op fallback instance for minimal contexts that do not wire capabilities.
@@ -498,6 +508,11 @@ public final class DefaultHostCapabilities:
     public var media: any MediaCapability { self }
     public var weather: any WeatherCapability { self }
     public var haptics: any HapticsCapability { self }
+    public var vpn: any VPNCapability { self }
+    public var network: any NetworkCapability { self }
+    public var drives: any DriveCapability { self }
+    public var sleepAssertion: any SleepAssertionCapability { self }
+    public var overlay: any OverlayCapability { self }
 
     // System
     public private(set) var isCapsLockEnabled: Bool?
@@ -529,6 +544,30 @@ public final class DefaultHostCapabilities:
 
     // Haptics
     public var onHaptic: (@MainActor (HapticFeedbackStyle) -> Void)?
+
+    // VPN
+    public private(set) var currentVPN: VPNSnapshot?
+    public let onVPNChanged = MacHooSignal<VPNSnapshot?>()
+    public var onRefreshVPN: (@MainActor () async throws -> Void)?
+
+    // Network
+    public private(set) var currentNetwork: NetworkStatusSnapshot?
+    public let onNetworkChanged = MacHooSignal<NetworkStatusSnapshot>()
+
+    // Drives
+    public let onDriveEvent = MacHooSignal<MountedDriveEvent>()
+    public var onEjectDrive: (@MainActor (String) async throws -> Void)?
+
+    // Sleep Assertions
+    public private(set) var activeAssertion: SleepAssertionState?
+    public var onAcquireSleepAssertion: (@MainActor (SleepAssertionState) async throws -> Void)?
+    public var onReleaseSleepAssertion: (@MainActor (String) async throws -> Void)?
+
+    // Overlays
+    public private(set) var activeOverlays: [OverlaySurfaceDescriptor] = []
+    public let onOverlayChanged = MacHooSignal<OverlaySurfaceUpdate>()
+    public var onPresentOverlay: (@MainActor (OverlaySurfaceDescriptor, [String: String]) async throws -> Void)?
+    public var onDismissOverlay: (@MainActor (String) async throws -> Void)?
 
     public init() {}
 
@@ -594,6 +633,39 @@ public final class DefaultHostCapabilities:
 
     }
 
+    public func pushVPN(_ snapshot: VPNSnapshot?) {
+
+        currentVPN = snapshot
+        onVPNChanged.emit(snapshot)
+
+    }
+
+    public func pushNetwork(_ snapshot: NetworkStatusSnapshot) {
+
+        currentNetwork = snapshot
+        onNetworkChanged.emit(snapshot)
+
+    }
+
+    public func pushDriveEvent(_ event: MountedDriveEvent) {
+
+        onDriveEvent.emit(event)
+
+    }
+
+    public func pushOverlayUpdate(_ update: OverlaySurfaceUpdate) {
+
+        switch update.action {
+        case .present, .update:
+            activeOverlays.removeAll { $0.id == update.descriptor.id }
+            activeOverlays.append(update.descriptor)
+        case .dismiss:
+            activeOverlays.removeAll { $0.id == update.descriptor.id }
+        }
+        onOverlayChanged.emit(update)
+
+    }
+
     // MARK: Capability Actions
 
     public func respond(to requestID: String, actionID: String) async throws {
@@ -629,6 +701,84 @@ public final class DefaultHostCapabilities:
     public func play(_ style: HapticFeedbackStyle) {
 
         onHaptic?(style)
+
+    }
+
+    public func refreshVPNStatus() async throws {
+
+        if let onRefreshVPN {
+
+            try await onRefreshVPN()
+
+        }
+
+    }
+
+    public func ejectDrive(volumeUUID: String) async throws {
+
+        if let onEjectDrive {
+
+            try await onEjectDrive(volumeUUID)
+
+        }
+
+    }
+
+    public func acquireAssertion(_ state: SleepAssertionState) async throws {
+
+        activeAssertion = state
+        if let onAcquireSleepAssertion {
+
+            try await onAcquireSleepAssertion(state)
+
+        }
+
+    }
+
+    public func releaseAssertion(id assertionID: String) async throws {
+
+        if activeAssertion?.assertionID == assertionID {
+
+            activeAssertion = nil
+
+        }
+        if let onReleaseSleepAssertion {
+
+            try await onReleaseSleepAssertion(assertionID)
+
+        }
+
+    }
+
+    public func presentOverlay(_ descriptor: OverlaySurfaceDescriptor, metadata: [String: String]) async throws {
+
+        activeOverlays.removeAll { $0.id == descriptor.id }
+        activeOverlays.append(descriptor)
+        onOverlayChanged.emit(OverlaySurfaceUpdate(descriptor: descriptor, action: .present, metadata: metadata))
+
+        if let onPresentOverlay {
+
+            try await onPresentOverlay(descriptor, metadata)
+
+        }
+
+    }
+
+    public func dismissOverlay(id surfaceID: String) async throws {
+
+        let removed = activeOverlays.first { $0.id == surfaceID }
+        activeOverlays.removeAll { $0.id == surfaceID }
+
+        if let removed {
+
+            onOverlayChanged.emit(OverlaySurfaceUpdate(descriptor: removed, action: .dismiss))
+
+        }
+        if let onDismissOverlay {
+
+            try await onDismissOverlay(surfaceID)
+
+        }
 
     }
 

@@ -286,6 +286,10 @@ public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
     case outgoingTransfer
     case mediaPlayback
     case weather
+    case vpnChanged
+    case networkChanged
+    case driveEvent
+    case overlayChanged
     case environmentChanged
 
 }
