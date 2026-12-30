@@ -195,8 +195,11 @@ public protocol SystemEventsCapability: AnyObject {
 /// (for example, an incoming peer share request, pairing prompt, or consent alert).
 public struct NotificationRequestEvent: Sendable, Hashable, Codable, Identifiable {
 
-    /// Host-assigned request identifier used when calling `respond(to:actionID:)`.
+    /// Host-assigned request identifier used when calling `respond(to:instanceToken:actionID:)`.
     public let id: String
+
+    /// Optional immutable host-issued token binding a specific request instance end-to-end.
+    public let instanceToken: String?
 
     /// Logical channel tag (for example, `"airdrop"`, `"pairing"`, or `"call"`).
     public let channel: String
@@ -224,6 +227,7 @@ public struct NotificationRequestEvent: Sendable, Hashable, Codable, Identifiabl
 
     public init(
         id: String,
+        instanceToken: String? = nil,
         channel: String,
         title: String,
         prompt: String,
@@ -234,15 +238,16 @@ public struct NotificationRequestEvent: Sendable, Hashable, Codable, Identifiabl
         actionIDs: [String] = ["accept", "decline"]
     ) {
 
-        self.id          = id
-        self.channel     = channel
-        self.title       = title
-        self.prompt      = prompt
-        self.senderName  = senderName
-        self.code        = code
-        self.avatarData  = avatarData
-        self.previewData = previewData
-        self.actionIDs   = actionIDs
+        self.id            = id
+        self.instanceToken = instanceToken
+        self.channel       = channel
+        self.title         = title
+        self.prompt        = prompt
+        self.senderName    = senderName
+        self.code          = code
+        self.avatarData    = avatarData
+        self.previewData   = previewData
+        self.actionIDs     = actionIDs
 
     }
 
@@ -276,8 +281,21 @@ public protocol NotificationBridgeCapability: AnyObject {
     /// Emits when an active request updates its confirmation or pairing code.
     var onCodeReceived: MacHooSignal<NotificationCodeEvent> { get }
 
-    /// Asks the host to trigger a safe action (such as `"accept"` or `"decline"`) on the originating request.
+    /// Asks the host to trigger a safe action (such as `"accept"` or `"decline"`) on the originating request instance.
+    func respond(to requestID: String, instanceToken: String?, actionID: String) async throws
+
+    /// Convenience overload omitting `instanceToken` for hosts or tests that do not require per-instance tokens.
     func respond(to requestID: String, actionID: String) async throws
+
+}
+
+public extension NotificationBridgeCapability {
+
+    func respond(to requestID: String, actionID: String) async throws {
+
+        try await respond(to: requestID, instanceToken: nil, actionID: actionID)
+
+    }
 
 }
 
@@ -528,6 +546,7 @@ public final class DefaultHostCapabilities:
     public let onRequestReceived = MacHooSignal<NotificationRequestEvent>()
     public let onCodeReceived    = MacHooSignal<NotificationCodeEvent>()
     public var onRespondToRequest: (@MainActor (String, String) async throws -> Void)?
+    public var onRespondToRequestWithToken: (@MainActor (String, String?, String) async throws -> Void)?
 
     // Transfer
     public let onOutgoingTransfer = MacHooSignal<TransferEvent>()
@@ -557,6 +576,7 @@ public final class DefaultHostCapabilities:
     // Drives
     public let onDriveEvent = MacHooSignal<MountedDriveEvent>()
     public var onEjectDrive: (@MainActor (String) async throws -> Void)?
+    public var onEjectDriveWithToken: (@MainActor (String, String?) async throws -> Void)?
 
     // Sleep Assertions
     public private(set) var activeAssertion: SleepAssertionState?
@@ -668,13 +688,23 @@ public final class DefaultHostCapabilities:
 
     // MARK: Capability Actions
 
-    public func respond(to requestID: String, actionID: String) async throws {
+    public func respond(to requestID: String, instanceToken: String?, actionID: String) async throws {
 
-        if let onRespondToRequest {
+        if let onRespondToRequestWithToken {
+
+            try await onRespondToRequestWithToken(requestID, instanceToken, actionID)
+
+        } else if let onRespondToRequest {
 
             try await onRespondToRequest(requestID, actionID)
 
         }
+
+    }
+
+    public func respond(to requestID: String, actionID: String) async throws {
+
+        try await respond(to: requestID, instanceToken: nil, actionID: actionID)
 
     }
 
@@ -714,13 +744,23 @@ public final class DefaultHostCapabilities:
 
     }
 
-    public func ejectDrive(volumeUUID: String) async throws {
+    public func ejectDrive(volumeUUID: String, connectionToken: String?) async throws {
 
-        if let onEjectDrive {
+        if let onEjectDriveWithToken {
+
+            try await onEjectDriveWithToken(volumeUUID, connectionToken)
+
+        } else if let onEjectDrive {
 
             try await onEjectDrive(volumeUUID)
 
         }
+
+    }
+
+    public func ejectDrive(volumeUUID: String) async throws {
+
+        try await ejectDrive(volumeUUID: volumeUUID, connectionToken: nil)
 
     }
 

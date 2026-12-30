@@ -114,6 +114,8 @@ public struct MountedDriveEvent: Sendable, Hashable, Codable, Identifiable {
 
     public let id: String
     public let volumeUUID: String
+    /// Optional host-issued mount-epoch token required by strict hosts when ejecting.
+    public let connectionToken: String?
     public let name: String
     public let mountPath: String
     public let kind: DriveEventKind
@@ -124,6 +126,7 @@ public struct MountedDriveEvent: Sendable, Hashable, Codable, Identifiable {
 
     public init(
         volumeUUID: String,
+        connectionToken: String? = nil,
         name: String,
         mountPath: String,
         kind: DriveEventKind,
@@ -133,15 +136,16 @@ public struct MountedDriveEvent: Sendable, Hashable, Codable, Identifiable {
         failureReason: String? = nil
     ) {
 
-        self.id             = volumeUUID
-        self.volumeUUID     = volumeUUID
-        self.name           = name
-        self.mountPath      = mountPath
-        self.kind           = kind
-        self.totalBytes     = totalBytes
-        self.availableBytes = availableBytes
-        self.isRemovable    = isRemovable
-        self.failureReason  = failureReason
+        self.id              = volumeUUID
+        self.volumeUUID      = volumeUUID
+        self.connectionToken = connectionToken
+        self.name            = name
+        self.mountPath       = mountPath
+        self.kind            = kind
+        self.totalBytes      = totalBytes
+        self.availableBytes  = availableBytes
+        self.isRemovable     = isRemovable
+        self.failureReason   = failureReason
 
     }
 
@@ -152,7 +156,19 @@ public protocol DriveCapability: AnyObject {
 
     var onDriveEvent: MacHooSignal<MountedDriveEvent> { get }
 
+    func ejectDrive(volumeUUID: String, connectionToken: String?) async throws
+
     func ejectDrive(volumeUUID: String) async throws
+
+}
+
+public extension DriveCapability {
+
+    func ejectDrive(volumeUUID: String) async throws {
+
+        try await ejectDrive(volumeUUID: volumeUUID, connectionToken: nil)
+
+    }
 
 }
 

@@ -8,8 +8,11 @@ public final class MockHostCapabilities: HostCapabilities {
     /// Underlying mutable capability implementation.
     public let backing = DefaultHostCapabilities()
 
-    /// Recorded `(requestID, actionID)` pairs sent to `notifications.respond(to:actionID:)`.
+    /// Recorded `(requestID, actionID)` pairs sent to `notifications.respond(...)`.
     public private(set) var notificationResponses: [(requestID: String, actionID: String)] = []
+
+    /// Recorded `(requestID, instanceToken, actionID)` tuples sent to `notifications.respond(...)`.
+    public private(set) var notificationResponseTokens: [(requestID: String, instanceToken: String?, actionID: String)] = []
 
     /// Recorded file URLs passed to `transfer.revealFile(at:)`.
     public private(set) var revealedFileURLs: [URL] = []
@@ -23,8 +26,11 @@ public final class MockHostCapabilities: HostCapabilities {
     /// Number of times `vpn.refreshVPNStatus()` was invoked.
     public private(set) var vpnRefreshCount = 0
 
-    /// Recorded volume UUIDs passed to `drives.ejectDrive(volumeUUID:)`.
+    /// Recorded volume UUIDs passed to `drives.ejectDrive(...)`.
     public private(set) var ejectedVolumeUUIDs: [String] = []
+
+    /// Recorded `(volumeUUID, connectionToken)` pairs passed to `drives.ejectDrive(...)`.
+    public private(set) var ejectedDriveRequests: [(volumeUUID: String, connectionToken: String?)] = []
 
     /// Recorded sleep assertions acquired via `sleepAssertion.acquireAssertion(_:)`.
     public private(set) var acquiredSleepAssertions: [SleepAssertionState] = []
@@ -52,8 +58,9 @@ public final class MockHostCapabilities: HostCapabilities {
 
     public init() {
 
-        backing.onRespondToRequest = { [weak self] requestID, actionID in
+        backing.onRespondToRequestWithToken = { [weak self] requestID, instanceToken, actionID in
             self?.notificationResponses.append((requestID: requestID, actionID: actionID))
+            self?.notificationResponseTokens.append((requestID: requestID, instanceToken: instanceToken, actionID: actionID))
         }
         backing.onRevealFile = { [weak self] url in
             self?.revealedFileURLs.append(url)
@@ -67,8 +74,9 @@ public final class MockHostCapabilities: HostCapabilities {
         backing.onRefreshVPN = { [weak self] in
             self?.vpnRefreshCount += 1
         }
-        backing.onEjectDrive = { [weak self] uuid in
+        backing.onEjectDriveWithToken = { [weak self] uuid, connectionToken in
             self?.ejectedVolumeUUIDs.append(uuid)
+            self?.ejectedDriveRequests.append((volumeUUID: uuid, connectionToken: connectionToken))
         }
         backing.onAcquireSleepAssertion = { [weak self] state in
             self?.acquiredSleepAssertions.append(state)
@@ -160,11 +168,13 @@ public final class MockHostCapabilities: HostCapabilities {
     public func resetRecordedCalls() {
 
         notificationResponses.removeAll()
+        notificationResponseTokens.removeAll()
         revealedFileURLs.removeAll()
         sentMediaCommands.removeAll()
         playedHaptics.removeAll()
         vpnRefreshCount = 0
         ejectedVolumeUUIDs.removeAll()
+        ejectedDriveRequests.removeAll()
         acquiredSleepAssertions.removeAll()
         releasedSleepAssertionIDs.removeAll()
         presentedOverlays.removeAll()

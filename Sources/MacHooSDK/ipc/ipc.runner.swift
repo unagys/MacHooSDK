@@ -44,11 +44,17 @@ public final class MacHooOutOfProcessRunner {
         try client.connect()
 
         let pluginID = manifest.id
-        capabilities.onRespondToRequest = { [weak self] requestID, actionID in
+        capabilities.onRespondToRequestWithToken = { [weak self] requestID, instanceToken, actionID in
+            var arguments = ["requestID": requestID, "actionID": actionID]
+            if let instanceToken, !instanceToken.isEmpty {
+
+                arguments["instanceToken"] = instanceToken
+
+            }
             try self?.sendCapabilityRequest(
                 pluginID: pluginID,
                 action: "notification.respond",
-                arguments: ["requestID": requestID, "actionID": actionID]
+                arguments: arguments
             )
         }
         capabilities.onRevealFile = { [weak self] url in
@@ -75,11 +81,17 @@ public final class MacHooOutOfProcessRunner {
         capabilities.onRefreshVPN = { [weak self] in
             try self?.sendCapabilityRequest(pluginID: pluginID, action: "vpn.refresh", arguments: [:])
         }
-        capabilities.onEjectDrive = { [weak self] volumeUUID in
+        capabilities.onEjectDriveWithToken = { [weak self] volumeUUID, connectionToken in
+            var arguments = ["volumeUUID": volumeUUID]
+            if let connectionToken, !connectionToken.isEmpty {
+
+                arguments["connectionToken"] = connectionToken
+
+            }
             try self?.sendCapabilityRequest(
                 pluginID: pluginID,
                 action: "drive.eject",
-                arguments: ["volumeUUID": volumeUUID]
+                arguments: arguments
             )
         }
         capabilities.onAcquireSleepAssertion = { [weak self] state in
