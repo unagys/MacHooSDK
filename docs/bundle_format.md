@@ -19,6 +19,8 @@ swift run machoo-dev pack \
   --name "My Feature" \
   --version 1.0.0 \
   --binary .build/debug/MyFeatureRunner \
+  --arg --feature \
+  --arg my_feature \
   --output dist/MyFeature.machooext \
   --license LICENSE.txt \
   --readme README.md

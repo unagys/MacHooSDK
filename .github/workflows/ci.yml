@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Swift version
+        run: swift --version
+      - name: Build all targets
+        run: swift build
+      - name: Run test suite
+        run: swift test
+      - name: Build CLI and Simulator executables
+        run: |
+          swift build --product machoo-dev
+          swift build --product machoo-sim
