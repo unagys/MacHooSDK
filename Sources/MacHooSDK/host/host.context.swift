@@ -48,6 +48,9 @@ public protocol MacHooHostContext: AnyObject {
     /// Scoped key-value storage isolated to this plugin's namespace.
     var storage: any PluginStorage { get }
 
+    /// Typed host capabilities (system events, notifications, transfers, media, weather, haptics).
+    var capabilities: any HostCapabilities { get }
+
     /// Publishes a new activity or replaces an existing activity with the same `id` for this plugin.
     ///
     /// Passing an activity with `state == .dismissed` removes it if present.
@@ -67,5 +70,11 @@ public protocol MacHooHostContext: AnyObject {
 
     /// Returns all activities currently published by this plugin, ordered by priority.
     func activeActivities() -> [NotchActivity]
+
+}
+
+public extension MacHooHostContext {
+
+    var capabilities: any HostCapabilities { DefaultHostCapabilities.noop }
 
 }

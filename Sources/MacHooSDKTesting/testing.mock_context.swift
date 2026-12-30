@@ -9,6 +9,11 @@ public final class MockHostContext: MacHooHostContext {
     public var environment: HostEnvironmentInfo
     public let storage: any PluginStorage
 
+    /// Controllable mock host capabilities exposed via `capabilities`.
+    public let mockCapabilities: MockHostCapabilities
+
+    public var capabilities: any HostCapabilities { mockCapabilities }
+
     /// Chronological log of every activity passed to `publish(_:)`.
     public private(set) var publishedActivities: [NotchActivity] = []
 
@@ -36,12 +41,14 @@ public final class MockHostContext: MacHooHostContext {
     public init(
         pluginID: String,
         environment: HostEnvironmentInfo = .default,
-        storage: (any PluginStorage)? = nil
+        storage: (any PluginStorage)? = nil,
+        capabilities: MockHostCapabilities = MockHostCapabilities()
     ) {
 
-        self.pluginID    = pluginID
-        self.environment = environment
-        self.storage     = storage ?? InMemoryPluginStorage(pluginID: pluginID)
+        self.pluginID         = pluginID
+        self.environment      = environment
+        self.storage          = storage ?? InMemoryPluginStorage(pluginID: pluginID)
+        self.mockCapabilities = capabilities
 
     }
 

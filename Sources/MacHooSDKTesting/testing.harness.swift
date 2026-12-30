@@ -11,6 +11,9 @@ public final class PluginTestHarness {
     /// Shared in-memory vault partitioned by plugin identifier.
     public let storageVault: InMemoryStorageVault
 
+    /// Controllable host capabilities injected into every loaded plugin.
+    public let capabilities: MockHostCapabilities
+
     /// Chronological list of outbound actions dispatched by plugins to the host.
     public var receivedOutboundActions: [PluginAction] {
 
@@ -21,20 +24,36 @@ public final class PluginTestHarness {
     private let actionBox: ActionBox
 
     /// Creates a plugin test harness.
-    public init(environment: HostEnvironmentInfo = .default) {
+    public init(
+        environment: HostEnvironmentInfo = .default,
+        capabilities: MockHostCapabilities = MockHostCapabilities()
+    ) {
 
         let vault = InMemoryStorageVault()
         let box   = ActionBox()
 
         self.storageVault = vault
+        self.capabilities = capabilities
         self.actionBox    = box
         self.registry     = MacHooRegistry(
             environment: environment,
+            capabilities: capabilities,
             storageFactory: { vault.storage(for: $0) },
             onOutboundAction: { action in
                 box.actions.append(action)
             }
         )
+
+    }
+
+    /// Performs a live in-place hot-swap of an already loaded plugin and returns the swap summary.
+    @discardableResult
+    public func hotSwap(
+        pluginID: String,
+        with replacement: any MacHooPlugin
+    ) async throws -> PluginHotSwapResult {
+
+        try await registry.hotSwap(pluginID: pluginID, with: replacement)
 
     }
 

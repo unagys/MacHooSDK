@@ -19,6 +19,9 @@ public protocol MacHooPlugin {
     /// Optional Settings page presented in the host Preferences window.
     var settingsPage: SettingsPage? { get }
 
+    /// Portable preference keys owned by this plugin for host backup and restore.
+    var backupSchema: PluginBackupSchema { get }
+
     /// Called once when the host enables the plugin.
     func activate(in context: any MacHooHostContext) async throws
 
@@ -28,6 +31,12 @@ public protocol MacHooPlugin {
     /// Handles an action routed from a notch button, command palette entry, shortcut, or IPC message.
     func handleAction(_ action: PluginAction, in context: any MacHooHostContext) async throws
 
+    /// Captures ephemeral runtime state right before a live hot-reload swap.
+    func captureReloadState() -> Data?
+
+    /// Restores ephemeral runtime state captured from the previous instance during a live hot-reload swap.
+    func restoreReloadState(_ data: Data, in context: any MacHooHostContext) async
+
 }
 
 public extension MacHooPlugin {
@@ -35,9 +44,12 @@ public extension MacHooPlugin {
     var commands: [PluginCommand] { [] }
     var shortcuts: [ShortcutDescriptor] { [] }
     var settingsPage: SettingsPage? { nil }
+    var backupSchema: PluginBackupSchema { .empty }
 
     func activate(in context: any MacHooHostContext) async throws {}
     func deactivate() async {}
     func handleAction(_ action: PluginAction, in context: any MacHooHostContext) async throws {}
+    func captureReloadState() -> Data? { nil }
+    func restoreReloadState(_ data: Data, in context: any MacHooHostContext) async {}
 
 }

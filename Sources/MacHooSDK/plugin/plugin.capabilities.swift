@@ -90,6 +90,15 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
     /// Communicate with an out-of-process binary or CLI over local IPC.
     case ipc
 
+    /// Subscribe to host-multiplexed system events (for example, Caps Lock, display lock, or power state).
+    case systemEvents
+
+    /// Participate in host-mediated file transfer or share handoffs.
+    case transfer
+
+    /// Present standalone overlay or floating window surfaces.
+    case overlay
+
     public var id: String { rawValue }
 
     /// Short display label for permission disclosure UI.
@@ -104,6 +113,9 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
         case .mediaControl:  "Media Control"
         case .shortcuts:     "Keyboard Shortcuts"
         case .ipc:           "Local Process IPC"
+        case .systemEvents:  "System Events"
+        case .transfer:      "File Transfers"
+        case .overlay:       "Overlay Surfaces"
         }
 
     }

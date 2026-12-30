@@ -1,183 +1,46 @@
 # MacHooSDK
 
-A lightweight, zero-dependency Swift 6 SDK for building open-source notch and Dynamic Island plugins on macOS 14+.
+A lightweight, zero-dependency Swift 6 SDK for building notch, Dynamic Island, and overlay plugins on macOS 14+ with live, zero-relaunch hot-reload.
 
-`MacHooSDK` provides strongly typed SwiftUI and Foundation contracts for both **compile-time SwiftPM plugins** and **out-of-process runtime plugins** (Swift, Rust, TypeScript, Python, or shell scripts over NDJSON / local IPC / URL routes).
+`MacHooSDK` provides strongly typed SwiftUI and Foundation contracts for both **compile-time SwiftPM plugins** and **out-of-process runtime plugins** (over local Unix domain sockets / NDJSON IPC), plus host-multiplexed capabilities so plugins never duplicate global OS monitors.
 
 ## Requirements
 
 - macOS 14.0+
 - Swift 6.2+ (strict concurrency enabled)
-- Zero external dependencies (`Foundation` + `SwiftUI` only)
+- Zero external dependencies (`Foundation`, `SwiftUI`, and standard POSIX sockets only)
 
-## Installation
+## Products
 
-Add `MacHooSDK` to your `Package.swift`:
+| Product | Purpose |
+| --- | --- |
+| `MacHooSDK` | Core plugin protocol, host registry, typed capabilities, camera-cutout metrics, scoped storage, backup schema, and Unix socket IPC transport |
+| `MacHooSDKTesting` | `MockHostContext`, `MockHostCapabilities`, `MockClock`, `PluginTestHarness`, and 2× `MacHooSnapshotRenderer` with camera-keepout checks |
+| `MacHooSimulator` | `MacHooNotchPreview` SwiftUI preview wrapper for Hardware Notch and Dynamic Island `#Preview` canvases |
+| `machoo-dev` | Fast SwiftPM file watcher & live hot-reload orchestrator (`dev`, `status`, `init`) |
 
-```swift
-dependencies: [
-    .package(url: "https://github.com/bimoraa/MacHooSDK.git", from: "0.1.0")
-]
-```
-
-Then add `MacHooSDK` to your plugin target and `MacHooSDKTesting` to your test target:
-
-```swift
-targets: [
-    .target(
-        name: "MyPlugin",
-        dependencies: [
-            .product(name: "MacHooSDK", package: "MacHooSDK")
-        ]
-    ),
-    .testTarget(
-        name: "MyPluginTests",
-        dependencies: [
-            "MyPlugin",
-            .product(name: "MacHooSDKTesting", package: "MacHooSDK")
-        ]
-    )
-]
-```
-
-## Your First Plugin (Under 20 Lines)
-
-Only `manifest` is required on `MacHooPlugin`. Commands, shortcuts, Settings, lifecycle hooks, and action handling all ship with empty defaults.
-
-```swift
-import MacHooSDK
-
-@MainActor
-final class HelloPlugin: MacHooPlugin {
-
-    let manifest = PluginManifest(
-        id: "dev.example.hello",
-        name: "Hello",
-        version: "1.0.0",
-        summary: "Shows a live greeting beside the notch.",
-        category: .utilities,
-        symbolName: "hand.wave"
-    )
-
-    func activate(in context: any MacHooHostContext) async throws {
-
-        try context.publish(
-            NotchActivity(
-                id: "greeting",
-                pluginID: manifest.id,
-                cameraCutoutLayout: .flankCamera,
-                content: NotchContent(title: "Hello, Mac!", symbolName: "hand.wave")
-            )
-        )
-
-    }
-
-}
-```
-
-See [Examples/pomodoro_plugin/pomodoro.plugin.swift](Examples/pomodoro_plugin/pomodoro.plugin.swift) for a complete, real-world plugin with commands, keyboard shortcuts, a SwiftUI Settings page, scoped persistence, and custom compact notch slots.
-
-## Dual-Mode Architecture
-
-`MacHooSDK` separates public plugin contracts from host internals so features can live out-of-tree in two modes:
-
-### 1. Compile-Time SwiftPM Plugins
-
-In-process plugins conform to `MacHooPlugin` and run inside a host `MacHooRegistry`:
+## Architecture
 
 | Layer | Folder | Key Types |
 | --- | --- | --- |
-| **Plugin** | `Sources/MacHooSDK/plugin/` | `MacHooPlugin`, `PluginManifest`, `PluginCategory`, `PluginPermission`, `PluginCommand`, `ShortcutDescriptor`, `MacHooError` |
-| **Notch** | `Sources/MacHooSDK/notch/` | `NotchActivity`, `NotchContent`, `NotchViewSlot`, `NotchPresentationTier`, `NotchActivityPriority`, `CameraCutoutLayout`, `HostEnvironmentInfo` |
-| **Settings** | `Sources/MacHooSDK/settings/` | `SettingsPage`, `PluginStorage`, `InMemoryPluginStorage`, `UserDefaultsPluginStorage` |
-| **Host** | `Sources/MacHooSDK/host/` | `MacHooHostContext`, `MacHooRegistry`, `PluginAction` |
+| **Plugin** | `Sources/MacHooSDK/plugin/` | `MacHooPlugin`, `PluginManifest`, `PluginPermission`, `PluginCommand`, `PluginReloadEnvelope`, `PluginHotSwapResult`, `PluginReloadStateStore` |
+| **Host & Capabilities** | `Sources/MacHooSDK/host/` | `MacHooHostContext`, `MacHooRegistry`, `HostCapabilities`, `DefaultHostCapabilities`, `MacHooSignal`, `MacHooSubscription`, `SystemEventsCapability`, `NotificationBridgeCapability`, `TransferCapability`, `MediaCapability`, `WeatherCapability`, `HapticsCapability` |
+| **Surfaces** | `Sources/MacHooSDK/notch/` | `NotchActivity`, `NotchContent`, `NotchViewSlot`, `CameraCutoutMetrics`, `CameraCutoutLayout`, `OverlaySurfaceDescriptor`, `WidgetSurfaceDescriptor` |
+| **Settings** | `Sources/MacHooSDK/settings/` | `SettingsPage`, `PluginStorage`, `PluginBackupSchema` |
+| **IPC & Live Runner** | `Sources/MacHooSDK/ipc/` | `MacHooWireMessage`, `MacHooWireCodec`, `MacHooUnixSocketServer` (`MacHooIPCServer`), `MacHooIPCClient`, `MacHooOutOfProcessRunner` |
 
-**Camera-Cutout Layout:** `CameraCutoutLayout` (`.automatic`, `.flankCamera`, `.belowCamera`) and `CameraCutoutMetrics` make hardware notch and Dynamic Island camera keepout zones a first-class contract. Hosts inject `HostEnvironmentInfo` via both `MacHooHostContext.environment` and SwiftUI `@Environment(\.macHooEnvironment)`.
+## Live Hot-Reload (Zero Host Restart)
 
-**Scoped Storage Isolation:** Plugins never touch raw global `UserDefaults`. Each plugin receives a `PluginStorage` scoped strictly to its reverse-DNS `pluginID`, supporting typed `Codable` persistence and isolated cleanup.
+Implement `captureReloadState()` and `restoreReloadState(_:in:)` on your `MacHooPlugin`.
 
-### 2. Out-of-Process Runtime Plugins (IPC Wire Contract)
-
-External binaries, CLIs, and scripts can drive native notch activities without `dlopen` using the versioned NDJSON wire contract (`Sources/MacHooSDK/ipc/`: `MacHooWireMessage`, `MacHooProtocolVersion`, `MacHooWireCodec`) or lightweight URL routes (`MacHooURLRoute`):
-
-```json
-{
-  "protocolVersion": "1.0.0",
-  "requestID": "req-42",
-  "sentAt": "2026-01-01T12:00:00Z",
-  "type": "activity.upsert",
-  "payload": {
-    "activityID": "build",
-    "pluginID": "dev.example.ci",
-    "priority": 75,
-    "style": "live",
-    "state": "active",
-    "cameraCutoutLayout": "belowCamera",
-    "supportedTiers": ["compact", "banner", "expanded"],
-    "metadata": { "branch": "main" },
-    "content": {
-      "title": "Building Project",
-      "subtitle": "Step 3 of 5",
-      "symbolName": "hammer",
-      "badgeText": "60%",
-      "progress": 0.6,
-      "actions": [
-        { "id": "cancel", "title": "Cancel", "role": "destructive" }
-      ]
-    }
-  }
-}
-```
-
-Supported wire message types:
-- `handshake` (`HandshakePayload`)
-- `activity.upsert` (`ActivityUpsertPayload`)
-- `activity.dismiss` (`ActivityDismissPayload`)
-- `plugin.action` (`PluginActionPayload`)
-- `ack` (`WireAckPayload`)
-- `error` (`WireErrorPayload`)
-
-Lightweight URL route format (host scheme is configurable, defaulting to `machoo`):
-- Action: `machoo://plugin/<pluginID>/action/<actionID>?activity=<id>&key=value`
-- Dismiss: `machoo://plugin/<pluginID>/dismiss?activity=<id>`
-
-## Testing Your Plugin
-
-Import `MacHooSDKTesting` to unit-test plugins with zero host app dependencies using Swift Testing:
-
-```swift
-import MacHooSDK
-import MacHooSDKTesting
-import Testing
-
-@Test("Publishes greeting on activation")
-@MainActor
-func publishesGreeting() async throws {
-
-    let plugin  = HelloPlugin()
-    let context = MockHostContext(pluginID: plugin.manifest.id)
-
-    try await plugin.activate(in: context)
-
-    #expect(context.activeActivities().count == 1)
-    #expect(context.activity(id: "greeting")?.content?.title == "Hello, Mac!")
-
-}
-```
-
-For full lifecycle testing (registration, enable/disable, automatic activity cleanup, and action routing), use `PluginTestHarness`:
-
-```swift
-let harness = PluginTestHarness()
-try await harness.load(plugin)
-try await harness.send(actionID: "toggle", to: plugin.manifest.id)
-await harness.tearDown()
-```
+- **In-process:** `try await registry.hotSwap(pluginID: id, with: replacement)` captures ephemeral state, deactivates the old instance, activates the replacement, restores state, and increments `reloadGeneration`.
+- **Out-of-process:** Run `machoo-dev dev --package <path> --product <runner>` against a running host socket. On every save, `machoo-dev` rebuilds only the plugin target with SwiftPM, sends a reload prepare notice so the host holds visuals without flicker, transfers the atomic state envelope, and swaps in the new binary without restarting the host app.
 
 ## Running Tests
 
 ```bash
 swift test
+swift build --product machoo-dev
 ```
 
 ## License

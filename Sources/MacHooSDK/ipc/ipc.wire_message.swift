@@ -274,6 +274,131 @@ public struct WireErrorPayload: Sendable, Hashable, Codable {
 
 }
 
+/// Host capability event pushed over IPC from the host to connected out-of-process plugins.
+public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
+
+    case capsLockChanged
+    case screenLockChanged
+    case displaySleepChanged
+    case batteryChanged
+    case notificationRequest
+    case notificationCode
+    case outgoingTransfer
+    case mediaPlayback
+    case weather
+    case environmentChanged
+
+}
+
+/// Wire payload carrying a JSON-encoded host capability event.
+public struct HostEventPayload: Sendable, Hashable, Codable {
+
+    /// Event category discriminator.
+    public let kind: HostEventKind
+
+    /// Optional target plugin ID; `nil` broadcasts to all subscribed clients.
+    public let targetPluginID: String?
+
+    /// UTF-8 JSON bytes encoding the strongly typed capability event struct.
+    public let data: Data
+
+    public init(kind: HostEventKind, targetPluginID: String? = nil, data: Data) {
+
+        self.kind           = kind
+        self.targetPluginID = targetPluginID
+        self.data           = data
+
+    }
+
+    public static func encode<T: Encodable>(
+        kind: HostEventKind,
+        value: T,
+        targetPluginID: String? = nil
+    ) throws -> HostEventPayload {
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try encoder.encode(value)
+
+        return HostEventPayload(kind: kind, targetPluginID: targetPluginID, data: encoded)
+
+    }
+
+    public func decode<T: Decodable>(_ type: T.Type) throws -> T {
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        return try decoder.decode(type, from: data)
+
+    }
+
+}
+
+/// Out-of-process request asking the host to perform a mediated capability action.
+public struct CapabilityRequestPayload: Sendable, Hashable, Codable {
+
+    /// Originating plugin identifier.
+    public let pluginID: String
+
+    /// Capability action identifier (for example, `"notification.respond"`, `"transfer.reveal"`, `"haptic.play"`).
+    public let capabilityAction: String
+
+    /// Typed string arguments for the host capability owner.
+    public let arguments: [String: String]
+
+    public init(pluginID: String, capabilityAction: String, arguments: [String: String] = [:]) {
+
+        self.pluginID         = pluginID
+        self.capabilityAction = capabilityAction
+        self.arguments        = arguments
+
+    }
+
+}
+
+/// Lifecycle phase announced around a live out-of-process hot-reload swap.
+public enum ReloadNoticePhase: String, CaseIterable, Sendable, Hashable, Codable {
+
+    /// Sent right before the old plugin process exits so the host holds existing visuals without flicker.
+    case prepare
+
+    /// Sent by the replacement plugin process once state is restored and live visuals are published.
+    case ready
+
+}
+
+/// Wire payload coordinating flicker-free live hot-reload between the runner and the host.
+public struct ReloadNoticePayload: Sendable, Hashable, Codable {
+
+    /// Reverse-DNS identifier of the plugin being hot-swapped.
+    public let pluginID: String
+
+    /// Phase of the hot-reload handshake.
+    public let phase: ReloadNoticePhase
+
+    /// Monotonic generation counter of the swap.
+    public let generation: UInt64
+
+    /// Suggested grace period in milliseconds for the host to hold previous activities during `.prepare`.
+    public let gracePeriodMilliseconds: Int
+
+    public init(
+        pluginID: String,
+        phase: ReloadNoticePhase,
+        generation: UInt64,
+        gracePeriodMilliseconds: Int = 2_000
+    ) {
+
+        self.pluginID                = pluginID
+        self.phase                   = phase
+        self.generation              = generation
+        self.gracePeriodMilliseconds = max(0, min(10_000, gracePeriodMilliseconds))
+
+    }
+
+}
+
 /// Versioned, language-agnostic JSON envelope for out-of-process plugin IPC.
 ///
 /// Designed for newline-delimited JSON (NDJSON) over local Unix domain sockets or stdio pipes,
@@ -288,6 +413,9 @@ public struct MacHooWireMessage: Sendable, Hashable {
         case activityUpsert(ActivityUpsertPayload)
         case activityDismiss(ActivityDismissPayload)
         case pluginAction(PluginActionPayload)
+        case hostEvent(HostEventPayload)
+        case capabilityRequest(CapabilityRequestPayload)
+        case reloadNotice(ReloadNoticePayload)
         case ack(WireAckPayload)
         case error(WireErrorPayload)
 
@@ -369,6 +497,25 @@ public struct MacHooWireMessage: Sendable, Hashable {
 
             }
 
+        case .hostEvent(let event):
+            if let target = event.targetPluginID {
+
+                try PluginManifest.validatePluginID(target)
+
+            }
+
+        case .capabilityRequest(let request):
+            try PluginManifest.validatePluginID(request.pluginID)
+
+            if request.capabilityAction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+
+                throw .invalidWirePayload(reason: "CapabilityRequest capabilityAction must not be empty.")
+
+            }
+
+        case .reloadNotice(let notice):
+            try PluginManifest.validatePluginID(notice.pluginID)
+
         case .ack(let ack):
             if ack.inReplyTo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 
@@ -393,9 +540,12 @@ extension MacHooWireMessage: Codable {
     private enum MessageType: String, Codable {
 
         case handshake
-        case activityUpsert  = "activity.upsert"
-        case activityDismiss = "activity.dismiss"
-        case pluginAction    = "plugin.action"
+        case activityUpsert    = "activity.upsert"
+        case activityDismiss   = "activity.dismiss"
+        case pluginAction      = "plugin.action"
+        case hostEvent         = "host.event"
+        case capabilityRequest = "capability.request"
+        case reloadNotice      = "reload.notice"
         case ack
         case error
 
@@ -428,6 +578,14 @@ extension MacHooWireMessage: Codable {
             self.payload = .activityDismiss(try container.decode(ActivityDismissPayload.self, forKey: .payload))
         case .pluginAction:
             self.payload = .pluginAction(try container.decode(PluginActionPayload.self, forKey: .payload))
+        case .hostEvent:
+            self.payload = .hostEvent(try container.decode(HostEventPayload.self, forKey: .payload))
+        case .capabilityRequest:
+            self.payload = .capabilityRequest(
+                try container.decode(CapabilityRequestPayload.self, forKey: .payload)
+            )
+        case .reloadNotice:
+            self.payload = .reloadNotice(try container.decode(ReloadNoticePayload.self, forKey: .payload))
         case .ack:
             self.payload = .ack(try container.decode(WireAckPayload.self, forKey: .payload))
         case .error:
@@ -455,6 +613,15 @@ extension MacHooWireMessage: Codable {
             try container.encode(value, forKey: .payload)
         case .pluginAction(let value):
             try container.encode(MessageType.pluginAction, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .hostEvent(let value):
+            try container.encode(MessageType.hostEvent, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .capabilityRequest(let value):
+            try container.encode(MessageType.capabilityRequest, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .reloadNotice(let value):
+            try container.encode(MessageType.reloadNotice, forKey: .type)
             try container.encode(value, forKey: .payload)
         case .ack(let value):
             try container.encode(MessageType.ack, forKey: .type)

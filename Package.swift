@@ -9,11 +9,15 @@ let package = Package(
     ],
     products: [
         .library(name: "MacHooSDK", targets: ["MacHooSDK"]),
-        .library(name: "MacHooSDKTesting", targets: ["MacHooSDKTesting"])
+        .library(name: "MacHooSDKTesting", targets: ["MacHooSDKTesting"]),
+        .library(name: "MacHooSimulator", targets: ["MacHooSimulator"]),
+        .executable(name: "machoo-dev", targets: ["MacHooCLI"])
     ],
     targets: [
         .target(name: "MacHooSDK"),
         .target(name: "MacHooSDKTesting", dependencies: ["MacHooSDK"]),
+        .target(name: "MacHooSimulator", dependencies: ["MacHooSDK"]),
+        .executableTarget(name: "MacHooCLI", dependencies: ["MacHooSDK"]),
         .target(
             name: "PomodoroPlugin",
             dependencies: ["MacHooSDK"],
@@ -21,7 +25,7 @@ let package = Package(
         ),
         .testTarget(
             name: "MacHooSDKTests",
-            dependencies: ["MacHooSDK", "MacHooSDKTesting", "PomodoroPlugin"]
+            dependencies: ["MacHooSDK", "MacHooSDKTesting", "MacHooSimulator", "PomodoroPlugin"]
         )
     ]
 )

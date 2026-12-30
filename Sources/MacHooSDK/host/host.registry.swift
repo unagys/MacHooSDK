@@ -69,6 +69,17 @@ public final class MacHooRegistry {
     /// Active host display surface environment shared with all scoped plugin contexts.
     public var environment: HostEnvironmentInfo
 
+    /// Monotonically increasing counter incremented on every live hot-swap so SwiftUI hosts redraw cleanly.
+    public private(set) var reloadGeneration: UInt64 = 0
+
+    /// Host capabilities exposed to all registered plugins.
+    @ObservationIgnored
+    public let capabilities: any HostCapabilities
+
+    /// Signal emitted whenever `activeActivities` changes.
+    @ObservationIgnored
+    public let onActivitiesChanged = MacHooSignal<[NotchActivity]>()
+
     @ObservationIgnored
     private var entries: [String: PluginEntry] = [:]
 
@@ -84,9 +95,10 @@ public final class MacHooRegistry {
     @ObservationIgnored
     private let onOutboundAction: (@MainActor (PluginAction) async throws -> Void)?
 
-    /// Creates a host plugin registry with injectable storage and optional outbound action routing.
+    /// Creates a host plugin registry with injectable storage, capabilities, and optional outbound action routing.
     public init(
         environment: HostEnvironmentInfo = .default,
+        capabilities: any HostCapabilities = DefaultHostCapabilities(),
         storageFactory: @escaping @Sendable (String) -> any PluginStorage = {
             InMemoryPluginStorage(pluginID: $0)
         },
@@ -94,6 +106,7 @@ public final class MacHooRegistry {
     ) {
 
         self.environment      = environment
+        self.capabilities     = capabilities
         self.storageFactory   = storageFactory
         self.onOutboundAction = onOutboundAction
 
@@ -239,6 +252,84 @@ public final class MacHooRegistry {
         entries.removeValue(forKey: pluginID)
         registrationOrder.removeAll { $0 == pluginID }
         refreshPluginInfos()
+
+    }
+
+    /// Replaces a registered plugin in place without restarting the host, preserving scoped storage
+    /// and transferring ephemeral state via `captureReloadState()` / `restoreReloadState(_:in:)`.
+    @discardableResult
+    public func hotSwap(
+        pluginID: String,
+        with replacement: any MacHooPlugin
+    ) async throws -> PluginHotSwapResult {
+
+        try replacement.manifest.validate()
+
+        guard replacement.manifest.id == pluginID else {
+
+            throw MacHooError.pluginIDMismatch(expected: pluginID, actual: replacement.manifest.id)
+
+        }
+
+        guard let existing = entries[pluginID] else {
+
+            throw MacHooError.pluginNotFound(pluginID)
+
+        }
+
+        let wasActive     = existing.state == .active
+        let capturedState = wasActive ? existing.plugin.captureReloadState() : nil
+        let storage       = existing.context.storage
+
+        existing.generation &+= 1
+        existing.activationTask?.cancel()
+        existing.activationTask = nil
+
+        if wasActive {
+
+            await existing.plugin.deactivate()
+
+        }
+
+        dismissAllActivities(for: pluginID)
+
+        let freshContext = RegistryHostContext(
+            pluginID: pluginID,
+            storage: storage,
+            registry: self
+        )
+        let replacementEntry = PluginEntry(
+            plugin: replacement,
+            context: freshContext,
+            state: .registered
+        )
+        entries[pluginID] = replacementEntry
+        refreshPluginInfos()
+
+        var restored = false
+
+        if wasActive {
+
+            try await enable(pluginID: pluginID)
+
+            if let capturedState {
+
+                await replacement.restoreReloadState(capturedState, in: freshContext)
+                restored = true
+
+            }
+
+        }
+
+        reloadGeneration &+= 1
+        refreshPluginInfos()
+
+        return PluginHotSwapResult(
+            pluginID: pluginID,
+            generation: reloadGeneration,
+            restoredState: restored,
+            activeActivityCount: activities(for: pluginID).count
+        )
 
     }
 
@@ -504,6 +595,7 @@ public final class MacHooRegistry {
             if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
             return lhs.qualifiedID < rhs.qualifiedID
         }
+        onActivitiesChanged.emit(activeActivities)
 
     }
 
@@ -556,6 +648,12 @@ private final class RegistryHostContext: MacHooHostContext {
     var environment: HostEnvironmentInfo {
 
         registry?.environment ?? .default
+
+    }
+
+    var capabilities: any HostCapabilities {
+
+        registry?.capabilities ?? DefaultHostCapabilities.noop
 
     }
 

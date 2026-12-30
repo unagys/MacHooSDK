@@ -129,18 +129,23 @@ public struct HostEnvironmentInfo: Sendable, Hashable, Codable {
     /// Host appearance mode.
     public let appearance: AppearanceMode
 
+    /// Whether the host system is currently in Low Power Mode.
+    public let isLowPowerMode: Bool
+
     /// Creates a host environment snapshot.
     public init(
         surfaceKind: NotchSurfaceKind = .hardwareNotch,
         cameraCutout: CameraCutoutMetrics = .none,
         prefersReducedMotion: Bool = false,
-        appearance: AppearanceMode = .dark
+        appearance: AppearanceMode = .dark,
+        isLowPowerMode: Bool = false
     ) {
 
         self.surfaceKind          = surfaceKind
         self.cameraCutout         = cameraCutout
         self.prefersReducedMotion = prefersReducedMotion
         self.appearance           = appearance
+        self.isLowPowerMode       = isLowPowerMode
 
     }
 
@@ -149,9 +154,20 @@ public struct HostEnvironmentInfo: Sendable, Hashable, Codable {
 
 }
 
+private struct MacHooEnvironmentKey: EnvironmentKey {
+
+    static let defaultValue: HostEnvironmentInfo = .default
+
+}
+
 public extension EnvironmentValues {
 
     /// Current `MacHooSDK` host surface environment injected into plugin SwiftUI views.
-    @Entry var macHooEnvironment: HostEnvironmentInfo = .default
+    var macHooEnvironment: HostEnvironmentInfo {
+
+        get { self[MacHooEnvironmentKey.self] }
+        set { self[MacHooEnvironmentKey.self] = newValue }
+
+    }
 
 }

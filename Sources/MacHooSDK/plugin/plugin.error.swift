@@ -37,6 +37,12 @@ public enum MacHooError: Error, Sendable, Hashable, LocalizedError {
     /// An IPC payload or URL route could not be decoded or validated.
     case invalidWirePayload(reason: String)
 
+    /// An IPC socket transport operation failed.
+    case ipcTransportFailed(reason: String)
+
+    /// A hot-reload state envelope could not be decoded or did not match the target plugin.
+    case reloadStateInvalid(reason: String)
+
     public var errorDescription: String? {
 
         switch self {
@@ -62,6 +68,10 @@ public enum MacHooError: Error, Sendable, Hashable, LocalizedError {
             return "Unsupported wire protocol version \(received); host supports \(supported)."
         case .invalidWirePayload(let reason):
             return "Invalid wire payload: \(reason)"
+        case .ipcTransportFailed(let reason):
+            return "IPC transport failed: \(reason)"
+        case .reloadStateInvalid(let reason):
+            return "Invalid hot-reload state: \(reason)"
         }
 
     }
