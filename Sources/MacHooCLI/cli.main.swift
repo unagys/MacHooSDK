@@ -1339,7 +1339,7 @@ struct MacHooCLI {
               create            <slug> [--template <\(MacHooProjectTemplate.allCaseNames)>] [--dir <path>] [--name <Title>] [--id <rev-dns>] [--author <Author>] [--activation alwaysOn|onDemand] [--list-templates]
               build             [--project <path>] [--product <exec>] [-- <swift-build-args...>]
               test              [--project <path> | --package <dir>] [--filter <pattern>] [-- <swift-test-args...>]
-              preview           [--project <path>] [--scenario <id>] [--inspect] [--once] [--self-check] [--headless] [--socket <path>] [--sim-bin <path>]
+              preview           [--project <path> | --package <dir> --product <name>] [--scenario <id>] [--inspect] [--once] [--self-check] [--headless] [--socket <path>] [--sim-bin <path>]
               inspect           [--project <path>] [--scenario <id>] [--static] [--json] [--once] [--self-check] [--headless] [--socket <path>] [--sim-bin <path>]
               simulate          [<scenario>] [--project <path>] [--scenario <id>] [--inspect] [--list] [--once] [--self-check] [--headless] [--socket <path>] [--sim-bin <path>]
               dev               [--project <path>] [--package <dir> --product <exec>] [--watch <dir>] [--socket <path>] [--once] [-- <args...>]

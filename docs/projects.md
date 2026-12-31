@@ -90,6 +90,14 @@ The descriptor stores exact metadata preserved across `build`, `dev`, `preview`,
 - `manifest`: exact `PluginManifest` metadata (`id`, `name`, `version`, `summary`, `author`, `homepageURL`, `category`, `symbolName`, `minimumSDKVersion`, `requiredPermissions`, `keywords`, `activationPolicy`).
 - `bundle`: `bundleName`, `outputDirectory`, `backupSchema`, `idleTimeoutSeconds`, `maxMemoryMB`, `licenseFile`, and `readmeFile`.
 
+To preview an existing SwiftPM executable without generating a project descriptor, use
+`machoo preview --package . --product WidgetRunner --watch Sources/Widget -- --mode compact`.
+The simulator supplies the socket through `MACHOO_IPC_SOCKET`. Arguments after `--` go to the runner.
+The runner must acknowledge activation using the SDK lifecycle. `--headless` runs without a window.
+`--self-check` checks the simulator endpoint and build only, without starting the extension.
+Preview refuses the standard host socket even if the host is offline. Set `MACHOO_BUILD_JOBS`
+to a positive integer to limit SwiftPM parallelism for builds, tests and reloads.
+
 Project packing validates a staged bundle before atomically publishing it. An existing destination
 must be a valid build of the same extension with no extra files. Choose a new `--output` to preserve
 an edited, signed, damaged or unrelated directory. A failed build leaves the existing bundle intact.

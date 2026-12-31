@@ -366,6 +366,17 @@ struct MacHooProjectIntegrationTests {
         #expect(preview.stdout.contains("SELF-CHECK OK (preview)"))
         #expect(preview.stdout.contains("(isolated)"))
         #expect(!preview.stdout.contains(fakeDefaultHostSocket.path))
+        let explicitProduct = try env.runCLI(
+            useAlias: true,
+            arguments: [
+                "preview", "--package", workspace.path, "--product", "StandaloneRunner",
+                "--self-check", "--no-build", "--sim-bin", env.simBinaryURL.path
+            ],
+            workingDirectory: workspace
+        )
+        #expect(explicitProduct.status == 0, "\(explicitProduct.stderr)")
+        #expect(explicitProduct.stdout.contains("StandaloneRunner"))
+        #expect(explicitProduct.stdout.contains("(isolated)"))
         #expect(!FileManager.default.fileExists(atPath: fakeDefaultHostSocket.path))
 
         // Extract the isolated socket path and confirm its temp directory was cleaned up after exit.
