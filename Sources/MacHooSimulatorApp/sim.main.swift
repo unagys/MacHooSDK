@@ -53,6 +53,7 @@ struct MacHooSimulatorApp {
                 socketURL: options.socketURL,
                 inspectOnStart: options.inspect
             )
+            model.useLocalFixturePermissionProvider()
             do {
 
                 try model.start()
@@ -103,6 +104,7 @@ struct MacHooSimulatorApp {
             socketURL: options.socketURL,
             inspectOnStart: options.inspect
         )
+        model.useLocalFixturePermissionProvider()
 
         do {
 

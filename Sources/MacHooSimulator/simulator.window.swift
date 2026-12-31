@@ -18,6 +18,23 @@ public final class MacHooSimulatorModel {
     /// Opt-in development inspector store (zero background tasks or telemetry retention while closed).
     public let inspector: SimulatorInspectorStore
 
+    /// Per-plugin typed `MacHooBinding` projection store fed by `broadcastHostEvent(_:scenarioID:)`.
+    public let bindings: SimulatorBindingStore
+
+    /// Closed set of local fixture permissions eligible for automatic grants in the standalone
+    /// `machoo-sim` executable. Excludes real-host privileged capabilities such as `.surfaceOverride`,
+    /// `.secrets`, `.oauth`, `.files`, `.fileDialog`, `.windowControl`, `.aiAssist`, and `.openURL`.
+    public static let localFixturePermissions: Set<PluginPermission> = [
+        .ipc,
+        .expandedPanel, .shelfWidget, .menuBarExtra, .lockScreenWidget, .settingsForm,
+        .floatingPopover, .hudToast, .compactWing, .commandCenterTile, .pinnedMiniWidget, .overlay,
+        .mediaRead, .mediaControl, .mediaLyrics, .audioDevice,
+        .systemEvents, .activeApp, .weather, .devices, .calendar, .systemStats,
+        .clipboard, .focus, .network, .vpn, .drives, .sleepAssertion,
+        .launcher, .actionRing, .mcpTools, .notchDropActions, .extensionIntents,
+        .shortcuts, .runShortcuts, .urlRoutes, .notifications, .transfer, .haptics, .audioCue
+    ]
+
     /// Active display surface style previewed in `MacHooSimulatorView`.
     public var surfaceKind: NotchSurfaceKind = .dynamicIsland
 
@@ -100,8 +117,19 @@ public final class MacHooSimulatorModel {
     ) {
 
         self.hostProtocolVersion = protocolVersion
-        self.server              = MacHooIPCServer(socketURL: socketURL, protocolVersion: protocolVersion)
-        self.inspector           = SimulatorInspectorStore(server: self.server, hostWireVersion: protocolVersion)
+        let server               = MacHooIPCServer(socketURL: socketURL, protocolVersion: protocolVersion)
+        let inspector            = SimulatorInspectorStore(server: server, hostWireVersion: protocolVersion)
+        self.server              = server
+        self.inspector           = inspector
+        self.bindings            = SimulatorBindingStore(
+            server: server,
+            onNativeControlAudit: { pluginID, control, accepted in
+                inspector.recordNativeBindingControl(pluginID: pluginID, control: control, accepted: accepted)
+            }
+        )
+        self.bindings.onBroadcastEvent = { [weak self] event in
+            self?.broadcastHostEvent(event)
+        }
         installDefaultServerObservationHooks()
 
         if inspectOnStart {
@@ -109,6 +137,29 @@ public final class MacHooSimulatorModel {
             self.isInspectorVisible = true
             self.inspector.setEnabled(true)
 
+        }
+
+    }
+
+    // MARK: - Local Fixture Permissions (Opt-In)
+
+    /// Configures a local simulator-only permission provider on `server.resolvePermissions` that grants
+    /// each connecting plugin only the intersection of its declared permissions and `allowed`.
+    ///
+    /// Programmatic `MacHooSimulatorModel` instances leave `server.resolvePermissions` unset (`nil`)
+    /// by default so legacy unknown-permission behavior stays intact. Simulator grants never convey
+    /// authorization to a production host.
+    ///
+    /// - Parameter allowed: Upper bound of local fixture permissions eligible for simulator grants;
+    ///   defaults to `MacHooSimulatorModel.localFixturePermissions`.
+    public func useLocalFixturePermissionProvider(
+        allowing allowed: Set<PluginPermission> = MacHooSimulatorModel.localFixturePermissions
+    ) {
+
+        server.resolvePermissions = { handshake in
+            var declared = Set(handshake.requestedPermissions)
+            if declared.contains(.mediaControl) { declared.insert(.mediaRead) }
+            return declared.intersection(allowed)
         }
 
     }
@@ -123,6 +174,7 @@ public final class MacHooSimulatorModel {
         do {
 
             try server.start()
+            bindings.startObserving()
             inspector.recordServerLifecycle(running: true)
 
         } catch {
@@ -143,6 +195,7 @@ public final class MacHooSimulatorModel {
     public func stop() {
 
         inspector.recordServerLifecycle(running: false)
+        bindings.stop()
         server.stop()
         inspector.stop()
         if isInspectorVisible {
@@ -210,6 +263,7 @@ public final class MacHooSimulatorModel {
     public func broadcastHostEvent(_ event: HostEventPayload, scenarioID: String? = nil) {
 
         server.broadcastEvent(event)
+        bindings.ingest(event)
         if inspector.isEnabled {
 
             inspector.recordOutboundHostEvent(
@@ -633,6 +687,7 @@ public struct MacHooSimulatorView: View {
         }
         .frame(minWidth: model.isInspectorVisible ? 1_160 : 740, minHeight: 420)
         .background(Color(nsColor: .windowBackgroundColor))
+        .environment(\.simulatorBindingStore, model.bindings)
 
     }
 
@@ -682,7 +737,11 @@ public struct MacHooSimulatorView: View {
                         }
                     }
 
-                    MacHooNodeRendererView(node: surface.node, pluginID: surface.pluginID) { actionID, params in
+                    MacHooNodeRendererView(
+                        node: surface.node,
+                        pluginID: surface.pluginID,
+                        bindings: model.bindings
+                    ) { actionID, params in
                         model.triggerSurfaceAction(actionID, parameters: params, for: surface)
                     }
                     .padding(12)
