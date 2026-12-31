@@ -432,8 +432,18 @@ struct SettingsSimulatorControlsTests {
         #expect(form.values.accent == resetValues.accent)
         #expect(try store.verifyIntegrity().revision == resetRevision)
 
-        // Offscreen rasterization of the rendered MacHooNodeRendererView succeeds without crashing.
+        // AppKit supplies the backing scale and pixel format for the native color well and slider.
+        // A detached hosting view and a fixed 1x buffer do not describe the same drawing destination.
         _ = NSApplication.shared
+        let bounds = NSRect(x: 0, y: 0, width: 340, height: 280)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer {
+
+            window.contentView = nil
+            window.close()
+
+        }
         let host = NSHostingView(
             rootView: MacHooNodeRendererView(
                 node: try form.renderNode(),
@@ -442,25 +452,16 @@ struct SettingsSimulatorControlsTests {
             )
             .frame(width: 340, height: 280)
         )
-        host.frame = NSRect(x: 0, y: 0, width: 340, height: 280)
+        window.contentView = host
+        host.frame = bounds
         host.layoutSubtreeIfNeeded()
-        let rep = try #require(
-            NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: 340,
-                pixelsHigh: 280,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            )
-        )
-        rep.size = host.bounds.size
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: rep)
-        #expect(rep.cgImage != nil)
+        let image = try #require(rep.cgImage)
+        let pixels = host.convertToBacking(bounds)
+        #expect(image.width == Int(pixels.width))
+        #expect(image.height == Int(pixels.height))
+        #expect(!window.isVisible)
 
     }
 
