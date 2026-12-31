@@ -28,6 +28,12 @@ struct MacHooCLI {
                 try runPack(Array(args.dropFirst()))
             case "validate":
                 try runValidate(Array(args.dropFirst()))
+            case "keygen":
+                try runKeygen(Array(args.dropFirst()))
+            case "sign":
+                try runSign(Array(args.dropFirst()))
+            case "verify-signature":
+                try runVerifySignature(Array(args.dropFirst()))
             case "test":
                 try runTest(Array(args.dropFirst()))
             case "--help", "-h", "help":
@@ -294,6 +300,138 @@ struct MacHooCLI {
 
     }
 
+    private static func runKeygen(_ args: [String]) throws {
+
+        var keyID      = "publisher-default"
+        var outputPath: String?
+        var index      = 0
+        while index < args.count {
+
+            switch args[index] {
+            case "--key-id":
+                index += 1; if index < args.count { keyID = args[index] }
+            case "--output":
+                index += 1; if index < args.count { outputPath = args[index] }
+            default:
+                break
+            }
+            index += 1
+
+        }
+
+        let pair    = try ExtensionPublisherKeyPair.generate(keyID: keyID)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(pair)
+
+        if let outputPath {
+
+            let url = URL(fileURLWithPath: outputPath)
+            try data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            print("Generated Ed25519 keypair '\(pair.keyID)' -> \(outputPath) (mode 0600)")
+            print("Public Key: \(pair.publicKeyBase64)")
+
+        } else {
+
+            print(String(decoding: data, as: UTF8.self))
+
+        }
+
+    }
+
+    private static func runSign(_ args: [String]) throws {
+
+        var bundlePath     = ""
+        var keyID          = ""
+        var privateKey     = ""
+        var keyFilePath: String?
+
+        var index = 0
+        while index < args.count {
+
+            switch args[index] {
+            case "--bundle":
+                index += 1; if index < args.count { bundlePath = args[index] }
+            case "--key-id":
+                index += 1; if index < args.count { keyID = args[index] }
+            case "--private-key":
+                index += 1; if index < args.count { privateKey = args[index] }
+            case "--key-file":
+                index += 1; if index < args.count { keyFilePath = args[index] }
+            default:
+                break
+            }
+            index += 1
+
+        }
+
+        if let keyFilePath {
+
+            let data = try Data(contentsOf: URL(fileURLWithPath: keyFilePath))
+            let pair = try JSONDecoder().decode(ExtensionPublisherKeyPair.self, from: data)
+            if keyID.isEmpty { keyID = pair.keyID }
+            if privateKey.isEmpty { privateKey = pair.privateKeyBase64 }
+
+        }
+
+        guard !bundlePath.isEmpty, !keyID.isEmpty, !privateKey.isEmpty else {
+
+            throw MacHooError.invalidWirePayload(
+                reason: "Usage: machoo-dev sign --bundle <dir.machooext> (--key-file <keypair.json> | --key-id <id> --private-key <base64>)"
+            )
+
+        }
+
+        let sig = try ExtensionBundleSigner.signBundle(
+            at: URL(fileURLWithPath: bundlePath, isDirectory: true),
+            privateKeyBase64: privateKey,
+            keyID: keyID
+        )
+        print("SIGNED \(sig.pluginID) v\(sig.version) key=\(sig.keyID)")
+        print("Signature: \(sig.signatureBase64)")
+
+    }
+
+    private static func runVerifySignature(_ args: [String]) throws {
+
+        var bundlePath = ""
+        var keyID      = ""
+        var publicKey  = ""
+
+        var index = 0
+        while index < args.count {
+
+            switch args[index] {
+            case "--bundle":
+                index += 1; if index < args.count { bundlePath = args[index] }
+            case "--key-id":
+                index += 1; if index < args.count { keyID = args[index] }
+            case "--public-key":
+                index += 1; if index < args.count { publicKey = args[index] }
+            default:
+                break
+            }
+            index += 1
+
+        }
+
+        guard !bundlePath.isEmpty, !keyID.isEmpty, !publicKey.isEmpty else {
+
+            throw MacHooError.invalidWirePayload(
+                reason: "Usage: machoo-dev verify-signature --bundle <dir.machooext> --key-id <id> --public-key <base64>"
+            )
+
+        }
+
+        let verified = try ExtensionBundleVerifier.verifySignedBundle(
+            at: URL(fileURLWithPath: bundlePath, isDirectory: true),
+            trustedPublicKeys: [keyID: publicKey]
+        )
+        print("VERIFIED \(verified.manifest.plugin.id) v\(verified.manifest.plugin.version) by key '\(verified.signature.keyID)'")
+
+    }
+
     private static func runTest(_ args: [String]) throws {
 
         var packagePath = FileManager.default.currentDirectoryPath
@@ -327,9 +465,12 @@ struct MacHooCLI {
 
             Commands:
               dev       --package <dir> --product <exec> [--watch <dir>] [--socket <path>] [--once] [-- <args...>]
-              pack      --id <id> --name <name> --binary <path> --output <out.machooext> [--license <file>] [--readme <file>]
-              validate  <bundle.machooext>
-              test      [--package <dir>]
+              pack              --id <id> --name <name> --binary <path> --output <out.machooext> [--license <file>] [--readme <file>]
+              validate          <bundle.machooext>
+              keygen            [--key-id <id>] [--output <keypair.json>]
+              sign              --bundle <dir.machooext> (--key-file <keypair.json> | --key-id <id> --private-key <b64>)
+              verify-signature  --bundle <dir.machooext> --key-id <id> --public-key <b64>
+              test              [--package <dir>]
               status    [--socket <path>]
               init      <FeatureName> [--dir <path>]
             """

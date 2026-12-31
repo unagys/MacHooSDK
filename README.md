@@ -1,91 +1,66 @@
 # MacHooSDK
 
-A lightweight, zero-dependency Swift 6 SDK for building macOS 14+ notch, Dynamic Island, and overlay extensions with live, zero-relaunch hot-reload.
+A lightweight, zero-dependency Swift 6 SDK for building macOS 14+ notch, Dynamic Island, Shelf, Menu Bar, Launcher, Action Ring, Lock Screen, and MCP extensions with **live, zero-relaunch hot-reload** and **Ed25519 signed `.machooext` bundles**.
 
-`MacHooSDK` provides strongly typed SwiftUI and Foundation contracts for both **compile-time SwiftPM modules** and **out-of-process runtime extensions** (over same-user Unix domain sockets / NDJSON IPC), plus host-multiplexed capabilities so plugins never duplicate global OS monitors or polling timers.
+`MacHooSDK` keeps extensions out-of-process over same-user Unix domain sockets (`AF_UNIX`, `0600`, `getpeereid` verified) so plugins can hot-reload in ~1–2 seconds while the host app stays open, cannot crash the host process, and never share memory with host internals.
 
 ## Requirements
 
 - macOS 14.0+
 - Swift 6.0+ (strict concurrency enabled)
-- Zero external dependencies (`Foundation`, `SwiftUI`, `CryptoKit`, and standard POSIX sockets only)
+- Zero external dependencies (`Foundation`, `SwiftUI`, `CryptoKit`, and POSIX sockets only)
 
 ## Installation (Swift Package Manager)
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/unagys/MacHooSDK.git", from: "0.2.0")
+    .package(url: "https://github.com/unagys/MacHooSDK.git", from: "1.0.0")
 ]
-```
-
-Add `MacHooSDK` to your feature target and `MacHooSDKTesting` to your test target:
-
-```swift
-.target(
-    name: "MyFeature",
-    dependencies: [
-        .product(name: "MacHooSDK", package: "MacHooSDK")
-    ]
-),
-.testTarget(
-    name: "MyFeatureTests",
-    dependencies: [
-        "MyFeature",
-        .product(name: "MacHooSDK", package: "MacHooSDK"),
-        .product(name: "MacHooSDKTesting", package: "MacHooSDK")
-    ]
-)
 ```
 
 ## Products
 
 | Product | Type | Purpose |
 | --- | --- | --- |
-| `MacHooSDK` | Library | Core `MacHooPlugin` protocol, `MacHooRegistry`, 11 host-multiplexed capabilities, camera-cutout metrics, scoped storage, backup schema, `.machooext` bundle tools, and Unix socket IPC |
+| `MacHooSDK` | Library | `MacHooPlugin`, `MacHooUI` declarative native view DSL (`MacHooViewNode`), 9 host surface contracts, 20+ host-multiplexed capabilities, `.machooext` Ed25519 signing/verification, Store catalog, and Unix socket IPC |
 | `MacHooSDKTesting` | Library | `MockHostContext`, `MockHostCapabilities`, `MockClock`, `PluginTestHarness`, and 2× `MacHooSnapshotRenderer` with Dynamic Island camera-keepout checks |
 | `MacHooSimulator` | Library | `MacHooNotchPreview` and `MacHooSimulatorView` SwiftUI preview surfaces for Hardware Notch and Dynamic Island |
-| `machoo-dev` | CLI | Fast SwiftPM file watcher, live hot-reload orchestrator, and `.machooext` bundler (`dev`, `pack`, `validate`, `test`, `status`, `init`) |
-| `machoo-sim` | CLI / App | Standalone simulator host listening on a local Unix socket so extensions can be developed and hot-reloaded without launching a full host app |
+| `machoo-dev` | CLI | Live hot-reload watcher, bundler, Ed25519 keygen/signer/verifier, and test runner (`dev`, `pack`, `validate`, `keygen`, `sign`, `verify-signature`, `test`, `status`, `init`) |
+| `machoo-sim` | CLI / App | Standalone simulator host listening on a local Unix socket for host-free plugin development |
 
-## Architecture
+## 9 Supported Extension Surfaces
 
-| Layer | Folder | Key Types |
-| --- | --- | --- |
-| **Plugin & Bundles** | `Sources/MacHooSDK/plugin/` | `MacHooPlugin`, `PluginManifest`, `PluginPermission`, `PluginCommand`, `PluginReloadEnvelope`, `PluginHotSwapResult`, `ExtensionBundleManifest`, `ExtensionBundleTool`, `MacHooDynamicBundleLoader` |
-| **Host & Capabilities** | `Sources/MacHooSDK/host/` | `MacHooHostContext`, `MacHooRegistry`, `HostCapabilities`, `DefaultHostCapabilities`, `MacHooSignal`, `MacHooSubscription`, `SystemEventsCapability`, `NotificationBridgeCapability`, `TransferCapability`, `MediaCapability`, `WeatherCapability`, `VPNCapability`, `NetworkCapability`, `DriveCapability`, `SleepAssertionCapability`, `OverlayCapability`, `HapticsCapability` |
-| **Surfaces** | `Sources/MacHooSDK/notch/` | `NotchActivity`, `NotchContent`, `NotchViewSlot`, `CameraCutoutMetrics`, `CameraCutoutLayout`, `OverlaySurfaceDescriptor`, `WidgetSurfaceDescriptor` |
-| **Settings & Storage** | `Sources/MacHooSDK/settings/` | `SettingsPage`, `PluginStorage`, `PluginBackupSchema` |
-| **IPC & Live Runner** | `Sources/MacHooSDK/ipc/` | `MacHooWireMessage`, `MacHooWireCodec`, `MacHooIPCServer`, `MacHooIPCClient`, `MacHooOutOfProcessRunner` |
+1. **Live Activities & Dynamic Island** (`compact`, `banner`, `expanded`, camera-cutout safe)
+2. **Expanded Notch Panels** (`MacHooSurfaceKind.expandedPanel` with `MacHooUI` live hot-reload)
+3. **Shelf Widgets & File Drop Zones** (`MacHooSurfaceKind.shelfWidget` + `MacHooDropZone` + scoped `dropToken` leases)
+4. **Menu Bar Extras & Popovers** (`MacHooSurfaceKind.menuBarExtra`)
+5. **Lock Screen Widgets** (`MacHooSurfaceKind.lockScreenWidget`)
+6. **Dynamic Settings Forms** (`MacHooSurfaceKind.settingsForm` rendered live inside host Preferences)
+7. **Launcher Search & Commands** (`LauncherItemContribution`)
+8. **Action Ring Wedges** (`ActionRingItemContribution`)
+9. **MCP Tools & Deep-Link URL Routes** (`MCPToolContribution`, `MCPToolResultPayload`, `URLRouteEvent`)
 
 ## Live Hot-Reload (Zero Host Restart)
 
-Implement `captureReloadState()` and `restoreReloadState(_:in:)` on your `MacHooPlugin`:
+Write declarative native UI using `MacHooUI` (`MacHooGlassCard`, `MacHooCameraRow`, `MacHooVStack`, `MacHooSparkline`, `MacHooGauge`, `MacHooButton`, `MacHooToggle`, `MacHooSlider`, `MacHooPicker`, `MacHooTextField`, `MacHooDropZone`), implement `captureReloadState()` / `restoreReloadState(_:in:)`, and run `machoo-dev dev`. Every save compiles only your plugin target (~1–2s), hands off state via `SIGUSR1`, and updates the live host surfaces without restarting the host app.
 
-- **In-process:** `try await registry.hotSwap(pluginID: id, with: replacement)` captures ephemeral state, deactivates the previous instance, activates the replacement, restores state, and increments `reloadGeneration`.
-- **Out-of-process:** Run `machoo-dev dev --package <path> --product <runner>` against a running host socket (or `swift run machoo-sim`). On every save, `machoo-dev` rebuilds only the plugin target with SwiftPM, sends `SIGUSR1` so the runner saves an atomic `0600` reload envelope and emits `reload.notice(phase: .prepare)`, and swaps in the new binary without restarting the host app.
+## Signed Distribution (Ed25519 + SHA-256)
 
-## Security & Wire Contracts
-
-- **Same-user IPC:** Unix domain sockets use owner-only (`0600`) permissions and `getpeereid` verification.
-- **Request-bound tokens:** `NotificationRequestEvent.instanceToken` binds interactive consent actions (`notification.respond`) to a single host-issued request instance, and `MountedDriveEvent.connectionToken` binds `drive.eject` commands to a specific mount epoch so stale or replayed commands are rejected by strict hosts.
-- **Signed/Hashed `.machooext` bundles:** `ExtensionBundleTool.validateBundle(at:)` enforces `extension.json` schema checks, symlink rejection, path-traversal protection, executable bit checks, and SHA-256 verification.
+```bash
+swift run machoo-dev keygen --key-id publisher-2026 --output publisher.key.json
+swift run machoo-dev pack --id com.example.tool --name "Tool" --binary .build/debug/ToolRunner --output dist/Tool.machooext
+swift run machoo-dev sign --bundle dist/Tool.machooext --key-file publisher.key.json
+swift run machoo-dev verify-signature --bundle dist/Tool.machooext --key-id publisher-2026 --public-key <base64>
+```
 
 ## Documentation
 
 - [Architecture](docs/architecture.md)
 - [Host Capabilities](docs/capabilities.md)
 - [Live Hot-Reload](docs/hot_reload.md)
-- [`.machooext` Bundle Format](docs/bundle_format.md)
+- [`.machooext` Bundle Format & Ed25519 Signing](docs/bundle_format.md)
 - [Changelog](CHANGELOG.md)
 - [Examples](Examples/)
-
-## Build & Test
-
-```bash
-swift test
-swift build --product machoo-dev
-swift build --product machoo-sim
-```
 
 ## License
 

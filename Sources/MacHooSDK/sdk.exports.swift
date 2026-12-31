@@ -4,7 +4,7 @@ import Foundation
 public enum MacHooSDK {
 
     /// Current semantic version of the SDK package.
-    public static let version = "0.2.0"
+    public static let version = "1.0.0"
 
     /// Default URL scheme used by `MacHooURLRoute` when no host scheme is specified.
     public static let defaultURLScheme = "machoo"

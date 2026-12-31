@@ -99,6 +99,39 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
     /// Present standalone overlay or floating window surfaces.
     case overlay
 
+    /// Publish interactive widgets or drop targets to the host Shelf/Tray.
+    case shelfWidget
+
+    /// Contribute a status item or popover to the macOS Menu Bar.
+    case menuBarExtra
+
+    /// Contribute searchable commands or results to the host Launcher.
+    case launcher
+
+    /// Contribute radial actions to the host Action Ring.
+    case actionRing
+
+    /// Expose structured Model Context Protocol (MCP) tools through the host.
+    case mcpTools
+
+    /// Observe coarse read-only frontmost application metadata (no raw accessibility access).
+    case activeApp
+
+    /// Receive host-multiplexed CPU, memory, and thermal statistics.
+    case systemStats
+
+    /// Observe current Focus / Do Not Disturb state.
+    case focus
+
+    /// Observe current audio output device and mute state.
+    case audioDevice
+
+    /// Receive verified external deep-link URL routes targeting this plugin.
+    case urlRoutes
+
+    /// Request execution of a named Apple Shortcut via the host.
+    case runShortcuts
+
     public var id: String { rawValue }
 
     /// Short display label for permission disclosure UI.
@@ -116,6 +149,17 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
         case .systemEvents:  "System Events"
         case .transfer:      "File Transfers"
         case .overlay:       "Overlay Surfaces"
+        case .shelfWidget:   "Shelf Widgets"
+        case .menuBarExtra:  "Menu Bar Extras"
+        case .launcher:      "Launcher Commands"
+        case .actionRing:    "Action Ring"
+        case .mcpTools:      "MCP Tools"
+        case .activeApp:     "Active Application"
+        case .systemStats:   "System Statistics"
+        case .focus:         "Focus Status"
+        case .audioDevice:   "Audio Devices"
+        case .urlRoutes:     "URL Routes"
+        case .runShortcuts:  "Run Shortcuts"
         }
 
     }

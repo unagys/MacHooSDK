@@ -130,6 +130,43 @@ public final class MacHooOutOfProcessRunner {
                 arguments: ["surfaceID": surfaceID]
             )
         }
+        capabilities.onWriteClipboard = { [weak self] text in
+            try self?.sendCapabilityRequest(
+                pluginID: pluginID,
+                action: "clipboard.write",
+                arguments: ["text": text]
+            )
+        }
+        capabilities.onRunShortcut = { [weak self] name, input in
+            var arguments = ["name": name]
+            if let input { arguments["input"] = input }
+            try self?.sendCapabilityRequest(
+                pluginID: pluginID,
+                action: "shortcuts.run",
+                arguments: arguments
+            )
+        }
+        capabilities.onPublishSurface = { [weak self] surface in
+            try surface.validate()
+            try self?.client.send(MacHooWireMessage(payload: .surfaceUpsert(surface)))
+        }
+        capabilities.onDismissSurface = { [weak self] surfaceID, kind in
+            try self?.client.send(
+                MacHooWireMessage(
+                    payload: .surfaceDismiss(
+                        SurfaceDismissPayload(pluginID: pluginID, surfaceID: surfaceID, kind: kind)
+                    )
+                )
+            )
+        }
+        capabilities.onSyncContributions = { [weak self] payload in
+            try payload.validate()
+            try self?.client.send(MacHooWireMessage(payload: .contributionSync(payload)))
+        }
+        capabilities.onSubmitMCPResult = { [weak self] result in
+            try result.validate()
+            try self?.client.send(MacHooWireMessage(payload: .mcpResult(result)))
+        }
 
         let bridgeContext = IPCPluginContext(
             pluginID: manifest.id,
@@ -267,7 +304,8 @@ public final class MacHooOutOfProcessRunner {
         case .hostEvent(let event):
             applyHostEvent(event)
 
-        case .ack, .error, .handshake, .activityUpsert, .activityDismiss, .capabilityRequest, .reloadNotice:
+        case .ack, .error, .handshake, .activityUpsert, .activityDismiss, .capabilityRequest, .reloadNotice,
+             .surfaceUpsert, .surfaceDismiss, .contributionSync, .mcpResult:
             break
         }
 
@@ -358,6 +396,60 @@ public final class MacHooOutOfProcessRunner {
             if let value = try? event.decode(HostEnvironmentInfo.self) {
 
                 context?.environment = value
+
+            }
+        case .clipboardChanged:
+            if let value = try? event.decode(ClipboardEntrySnapshot.self) {
+
+                capabilities.pushClipboard(value)
+
+            }
+        case .activeAppChanged:
+            if let value = try? event.decode(ActiveAppSnapshot.self) {
+
+                capabilities.pushActiveApp(value)
+
+            }
+        case .systemStatsChanged:
+            if let value = try? event.decode(SystemStatsSnapshot.self) {
+
+                capabilities.pushSystemStats(value)
+
+            }
+        case .calendarChanged:
+            if let value = try? event.decode([CalendarEventSummary].self) {
+
+                capabilities.pushCalendarEvents(value)
+
+            }
+        case .focusChanged:
+            if let value = try? event.decode(FocusStateSnapshot.self) {
+
+                capabilities.pushFocus(value)
+
+            }
+        case .audioDeviceChanged:
+            if let value = try? event.decode(AudioDeviceSnapshot.self) {
+
+                capabilities.pushAudioDevice(value)
+
+            }
+        case .shelfFileDropped:
+            if let value = try? event.decode(ShelfFileDropEvent.self) {
+
+                capabilities.pushFileDrop(value)
+
+            }
+        case .urlRoute:
+            if let value = try? event.decode(URLRouteEvent.self) {
+
+                capabilities.pushURLRoute(value)
+
+            }
+        case .mcpToolInvoked:
+            if let value = try? event.decode(MCPToolInvocationEvent.self) {
+
+                capabilities.pushMCPInvocation(value)
 
             }
         }

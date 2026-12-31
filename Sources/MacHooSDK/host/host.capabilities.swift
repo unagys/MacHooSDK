@@ -507,6 +507,29 @@ public protocol HostCapabilities: AnyObject {
     var drives: any DriveCapability { get }
     var sleepAssertion: any SleepAssertionCapability { get }
     var overlay: any OverlayCapability { get }
+    var clipboard: any ClipboardCapability { get }
+    var activeApp: any ActiveAppCapability { get }
+    var systemStats: any SystemStatsCapability { get }
+    var calendar: any CalendarCapability { get }
+    var focus: any FocusCapability { get }
+    var audioDevice: any AudioDeviceCapability { get }
+    var urlRoutes: any URLRouteCapability { get }
+    var shortcuts: any ShortcutsCapability { get }
+    var surfaces: any SurfacePublishingCapability { get }
+
+}
+
+public extension HostCapabilities {
+
+    var clipboard: any ClipboardCapability { DefaultHostCapabilities.noop }
+    var activeApp: any ActiveAppCapability { DefaultHostCapabilities.noop }
+    var systemStats: any SystemStatsCapability { DefaultHostCapabilities.noop }
+    var calendar: any CalendarCapability { DefaultHostCapabilities.noop }
+    var focus: any FocusCapability { DefaultHostCapabilities.noop }
+    var audioDevice: any AudioDeviceCapability { DefaultHostCapabilities.noop }
+    var urlRoutes: any URLRouteCapability { DefaultHostCapabilities.noop }
+    var shortcuts: any ShortcutsCapability { DefaultHostCapabilities.noop }
+    var surfaces: any SurfacePublishingCapability { DefaultHostCapabilities.noop }
 
 }
 
@@ -524,7 +547,16 @@ public final class DefaultHostCapabilities:
     NetworkCapability,
     DriveCapability,
     SleepAssertionCapability,
-    OverlayCapability
+    OverlayCapability,
+    ClipboardCapability,
+    ActiveAppCapability,
+    SystemStatsCapability,
+    CalendarCapability,
+    FocusCapability,
+    AudioDeviceCapability,
+    URLRouteCapability,
+    ShortcutsCapability,
+    SurfacePublishingCapability
 {
 
     /// Shared no-op fallback instance for minimal contexts that do not wire capabilities.
@@ -541,6 +573,15 @@ public final class DefaultHostCapabilities:
     public var drives: any DriveCapability { self }
     public var sleepAssertion: any SleepAssertionCapability { self }
     public var overlay: any OverlayCapability { self }
+    public var clipboard: any ClipboardCapability { self }
+    public var activeApp: any ActiveAppCapability { self }
+    public var systemStats: any SystemStatsCapability { self }
+    public var calendar: any CalendarCapability { self }
+    public var focus: any FocusCapability { self }
+    public var audioDevice: any AudioDeviceCapability { self }
+    public var urlRoutes: any URLRouteCapability { self }
+    public var shortcuts: any ShortcutsCapability { self }
+    public var surfaces: any SurfacePublishingCapability { self }
 
     // System
     public private(set) var isCapsLockEnabled: Bool?
@@ -598,6 +639,43 @@ public final class DefaultHostCapabilities:
     public let onOverlayChanged = MacHooSignal<OverlaySurfaceUpdate>()
     public var onPresentOverlay: (@MainActor (OverlaySurfaceDescriptor, [String: String]) async throws -> Void)?
     public var onDismissOverlay: (@MainActor (String) async throws -> Void)?
+
+    // Clipboard
+    public private(set) var latestEntry: ClipboardEntrySnapshot?
+    public let onClipboardChanged = MacHooSignal<ClipboardEntrySnapshot>()
+    public var onWriteClipboard: (@MainActor (String) async throws -> Void)?
+
+    // Active App
+    public private(set) var currentApp: ActiveAppSnapshot?
+    public let onActiveAppChanged = MacHooSignal<ActiveAppSnapshot>()
+
+    // System Stats
+    public private(set) var currentStats: SystemStatsSnapshot?
+    public let onStatsChanged = MacHooSignal<SystemStatsSnapshot>()
+
+    // Calendar
+    public private(set) var upcomingEvents: [CalendarEventSummary] = []
+    public let onEventsChanged = MacHooSignal<[CalendarEventSummary]>()
+
+    // Focus
+    public private(set) var currentFocus: FocusStateSnapshot?
+    public let onFocusChanged = MacHooSignal<FocusStateSnapshot>()
+
+    // Audio Device
+    public private(set) var currentOutput: AudioDeviceSnapshot?
+    public let onAudioDeviceChanged = MacHooSignal<AudioDeviceSnapshot>()
+
+    // URL Routes & Shortcuts
+    public let onURLRoute = MacHooSignal<URLRouteEvent>()
+    public var onRunShortcut: (@MainActor (String, String?) async throws -> Void)?
+
+    // Declarative Surfaces & Automation Contributions
+    public let onFileDropped    = MacHooSignal<ShelfFileDropEvent>()
+    public let onMCPToolInvoked = MacHooSignal<MCPToolInvocationEvent>()
+    public var onPublishSurface: (@MainActor (SurfaceUpsertPayload) async throws -> Void)?
+    public var onDismissSurface: (@MainActor (String?, MacHooSurfaceKind?) async throws -> Void)?
+    public var onSyncContributions: (@MainActor (ContributionSyncPayload) async throws -> Void)?
+    public var onSubmitMCPResult: (@MainActor (MCPToolResultPayload) async throws -> Void)?
 
     public init() {}
 
@@ -829,6 +907,105 @@ public final class DefaultHostCapabilities:
             try await onDismissOverlay(surfaceID)
 
         }
+
+    }
+
+    public func pushClipboard(_ entry: ClipboardEntrySnapshot) {
+
+        latestEntry = entry
+        onClipboardChanged.emit(entry)
+
+    }
+
+    public func writeText(_ text: String) async throws {
+
+        if let onWriteClipboard { try await onWriteClipboard(text) }
+
+    }
+
+    public func pushActiveApp(_ app: ActiveAppSnapshot) {
+
+        currentApp = app
+        onActiveAppChanged.emit(app)
+
+    }
+
+    public func pushSystemStats(_ stats: SystemStatsSnapshot) {
+
+        currentStats = stats
+        onStatsChanged.emit(stats)
+
+    }
+
+    public func pushCalendarEvents(_ events: [CalendarEventSummary]) {
+
+        upcomingEvents = events
+        onEventsChanged.emit(events)
+
+    }
+
+    public func pushFocus(_ focus: FocusStateSnapshot) {
+
+        currentFocus = focus
+        onFocusChanged.emit(focus)
+
+    }
+
+    public func pushAudioDevice(_ audio: AudioDeviceSnapshot) {
+
+        currentOutput = audio
+        onAudioDeviceChanged.emit(audio)
+
+    }
+
+    public func pushURLRoute(_ route: URLRouteEvent) {
+
+        onURLRoute.emit(route)
+
+    }
+
+    public func runShortcut(named name: String, input: String?) async throws {
+
+        if let onRunShortcut { try await onRunShortcut(name, input) }
+
+    }
+
+    public func pushFileDrop(_ event: ShelfFileDropEvent) {
+
+        onFileDropped.emit(event)
+
+    }
+
+    public func pushMCPInvocation(_ event: MCPToolInvocationEvent) {
+
+        onMCPToolInvoked.emit(event)
+
+    }
+
+    public func publishSurface(_ surface: SurfaceUpsertPayload) async throws {
+
+        try surface.validate()
+        if let onPublishSurface { try await onPublishSurface(surface) }
+
+    }
+
+    public func dismissSurface(id surfaceID: String?, kind: MacHooSurfaceKind?) async throws {
+
+        if let onDismissSurface { try await onDismissSurface(surfaceID, kind) }
+
+    }
+
+    public func syncContributions(_ payload: ContributionSyncPayload) async throws {
+
+        try payload.validate()
+        if let onSyncContributions { try await onSyncContributions(payload) }
+
+    }
+
+    public func submitMCPResult(_ result: MCPToolResultPayload) async throws {
+
+        try result.validate()
+        if let onSubmitMCPResult { try await onSubmitMCPResult(result) }
 
     }
 

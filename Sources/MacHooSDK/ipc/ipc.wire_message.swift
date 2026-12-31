@@ -291,6 +291,15 @@ public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
     case driveEvent
     case overlayChanged
     case environmentChanged
+    case clipboardChanged
+    case activeAppChanged
+    case systemStatsChanged
+    case calendarChanged
+    case focusChanged
+    case audioDeviceChanged
+    case shelfFileDropped
+    case urlRoute
+    case mcpToolInvoked
 
 }
 
@@ -420,6 +429,10 @@ public struct MacHooWireMessage: Sendable, Hashable {
         case hostEvent(HostEventPayload)
         case capabilityRequest(CapabilityRequestPayload)
         case reloadNotice(ReloadNoticePayload)
+        case surfaceUpsert(SurfaceUpsertPayload)
+        case surfaceDismiss(SurfaceDismissPayload)
+        case contributionSync(ContributionSyncPayload)
+        case mcpResult(MCPToolResultPayload)
         case ack(WireAckPayload)
         case error(WireErrorPayload)
 
@@ -520,6 +533,18 @@ public struct MacHooWireMessage: Sendable, Hashable {
         case .reloadNotice(let notice):
             try PluginManifest.validatePluginID(notice.pluginID)
 
+        case .surfaceUpsert(let surface):
+            try surface.validate()
+
+        case .surfaceDismiss(let dismiss):
+            try PluginManifest.validatePluginID(dismiss.pluginID)
+
+        case .contributionSync(let sync):
+            try sync.validate()
+
+        case .mcpResult(let result):
+            try result.validate()
+
         case .ack(let ack):
             if ack.inReplyTo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 
@@ -550,6 +575,10 @@ extension MacHooWireMessage: Codable {
         case hostEvent         = "host.event"
         case capabilityRequest = "capability.request"
         case reloadNotice      = "reload.notice"
+        case surfaceUpsert     = "surface.upsert"
+        case surfaceDismiss    = "surface.dismiss"
+        case contributionSync  = "contribution.sync"
+        case mcpResult         = "mcp.result"
         case ack
         case error
 
@@ -590,6 +619,14 @@ extension MacHooWireMessage: Codable {
             )
         case .reloadNotice:
             self.payload = .reloadNotice(try container.decode(ReloadNoticePayload.self, forKey: .payload))
+        case .surfaceUpsert:
+            self.payload = .surfaceUpsert(try container.decode(SurfaceUpsertPayload.self, forKey: .payload))
+        case .surfaceDismiss:
+            self.payload = .surfaceDismiss(try container.decode(SurfaceDismissPayload.self, forKey: .payload))
+        case .contributionSync:
+            self.payload = .contributionSync(try container.decode(ContributionSyncPayload.self, forKey: .payload))
+        case .mcpResult:
+            self.payload = .mcpResult(try container.decode(MCPToolResultPayload.self, forKey: .payload))
         case .ack:
             self.payload = .ack(try container.decode(WireAckPayload.self, forKey: .payload))
         case .error:
@@ -626,6 +663,18 @@ extension MacHooWireMessage: Codable {
             try container.encode(value, forKey: .payload)
         case .reloadNotice(let value):
             try container.encode(MessageType.reloadNotice, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .surfaceUpsert(let value):
+            try container.encode(MessageType.surfaceUpsert, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .surfaceDismiss(let value):
+            try container.encode(MessageType.surfaceDismiss, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .contributionSync(let value):
+            try container.encode(MessageType.contributionSync, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .mcpResult(let value):
+            try container.encode(MessageType.mcpResult, forKey: .type)
             try container.encode(value, forKey: .payload)
         case .ack(let value):
             try container.encode(MessageType.ack, forKey: .type)

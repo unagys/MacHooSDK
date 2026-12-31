@@ -1,15 +1,19 @@
 # Changelog
 
+## 1.0.0
+
+- **Phase 1 — `MacHooUI` Declarative Native View Tree:** Added bounded, serializable `MacHooViewNode` AST and SwiftUI-style `@MacHooUIBuilder` DSL (`MacHooVStack`, `MacHooHStack`, `MacHooZStack`, `MacHooGlassCard`, `MacHooCameraRow`, `MacHooText`, `MacHooSymbol`, `MacHooBadge`, `MacHooProgress`, `MacHooGauge`, `MacHooSparkline`, `MacHooButton`, `MacHooToggle`, `MacHooSlider`, `MacHooPicker`, `MacHooTextField`, `MacHooDropZone`) plus `SurfaceUpsertPayload` / `SurfaceDismissPayload` for zero-relaunch live UI hot-reload.
+- **Phase 2 — 9-Surface Platform:** Added `MacHooSurfaceKind` (`.expandedPanel`, `.shelfWidget`, `.menuBarExtra`, `.lockScreenWidget`, `.settingsForm`, `.floatingPopover`), `ShelfFileDropEvent` (scoped `dropToken`), `LauncherItemContribution`, `ActionRingItemContribution`, `MCPToolContribution`, `MCPToolInvocationEvent`, `MCPToolResultPayload`, and `ContributionSyncPayload`.
+- **Phase 3 — Extended Host-Mediated Capabilities:** Added `ClipboardCapability` (concealed-filtered), `ActiveAppCapability` (read-only metadata, zero raw accessibility), `SystemStatsCapability`, `CalendarCapability`, `FocusCapability`, `AudioDeviceCapability`, `URLRouteCapability`, `ShortcutsCapability`, and `SurfacePublishingCapability`, plus corresponding `PluginPermission` cases and `MockHostCapabilities` simulation hooks.
+- **Phase 4 — Signed Distribution & Extension Store:** Added CryptoKit Ed25519 signing/verification (`ExtensionPublisherKeyPair`, `ExtensionBundleSigner`, `ExtensionBundleVerifier`, `ExtensionSignatureEnvelope`), HTTPS-only `ExtensionStoreCatalog` / `ExtensionStoreListing`, and `machoo-dev` `keygen`, `sign`, and `verify-signature` commands.
+
+## 0.2.1
+
+- Replaced Swift 6.2-only `isolated deinit` with Swift 6.0-compatible `deinit` cleanup for full Xcode 16 / Swift 6.0+ and `macos-15` CI compatibility.
+
 ## 0.2.0
 
-- Added host-multiplexed capability protocols (`SystemEventsCapability`, `NotificationBridgeCapability`, `TransferCapability`, `MediaCapability`, `WeatherCapability`, `VPNCapability`, `NetworkCapability`, `DriveCapability`, `SleepAssertionCapability`, `OverlayCapability`, `HapticsCapability`) and multicast `MacHooSignal` / `MacHooSubscription`.
-- Added request-bound `instanceToken` on `NotificationRequestEvent` / `NotificationBridgeCapability.respond(to:instanceToken:actionID:)` and mount-epoch `connectionToken` on `MountedDriveEvent` / `DriveCapability.ejectDrive(volumeUUID:connectionToken:)`.
-- Added live stateful hot-reload (`MacHooRegistry.hotSwap`, `PluginReloadEnvelope`, `PluginReloadStateStore`, `MacHooDynamicBundleLoader`, and flicker-free `reload.notice` IPC coordination).
-- Added real same-user `AF_UNIX` NDJSON `MacHooIPCServer`, `MacHooIPCClient`, and `MacHooOutOfProcessRunner`.
-- Added `.machooext` bundle manifest, self-launching `arguments`, SHA-256 packer, and validator (`ExtensionBundleManifest`, `ExtensionBundleTool`).
-- Added `MacHooSimulator` (`MacHooNotchPreview`, `MacHooSimulatorView`, `machoo-sim` executable) and `machoo-dev` CLI (`dev`, `pack`, `validate`, `test`, `status`, `init`).
-- Added `MacHooSDKTesting` `MockHostCapabilities`, `MockClock`, and 2× `MacHooSnapshotRenderer` with `isCameraKeepoutClear`.
-- Replaced `@Entry` macro with standard `EnvironmentKey` for seamless CommandLineTools and Xcode compatibility.
+- Added host-multiplexed capability protocols (`SystemEventsCapability`, `NotificationBridgeCapability`, `TransferCapability`, `MediaCapability`, `WeatherCapability`, `VPNCapability`, `NetworkCapability`, `DriveCapability`, `SleepAssertionCapability`, `OverlayCapability`, `HapticsCapability`), request-bound `instanceToken`, mount-epoch `connectionToken`, live `AF_UNIX` IPC, `.machooext` bundler, `MacHooSimulator`, and `machoo-dev` CLI.
 
 ## 0.1.0
 

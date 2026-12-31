@@ -52,6 +52,18 @@ public final class MacHooIPCServer {
     @ObservationIgnored
     public var onPluginAction: (@MainActor (PluginAction) async throws -> Void)?
 
+    /// Live declarative `MacHooUI` surfaces published by connected plugins.
+    public private(set) var activeSurfaces: [SurfaceUpsertPayload] = []
+
+    /// Registered Launcher, Action Ring, and MCP contributions keyed by plugin ID.
+    public private(set) var contributionsByPlugin: [String: ContributionSyncPayload] = [:]
+
+    /// Callback invoked when a plugin returns an MCP tool result.
+    @ObservationIgnored
+    public var onMCPResult: (@MainActor (MCPToolResultPayload) async throws -> Void)?
+
+    @ObservationIgnored private var surfacesByKey: [String: SurfaceUpsertPayload] = [:]
+
     @ObservationIgnored private let codec: MacHooWireCodec
     @ObservationIgnored private nonisolated(unsafe) var listenFD: Int32 = -1
     @ObservationIgnored private nonisolated(unsafe) var acceptSource: DispatchSourceRead?
@@ -585,6 +597,86 @@ public final class MacHooIPCServer {
 
             sendAck(to: conn.fd, inReplyTo: message.requestID, message: notice.phase.rawValue)
 
+        case .surfaceUpsert(let surface):
+            guard conn.pluginID == surface.pluginID else {
+
+                sendError(
+                    to: conn.fd,
+                    inReplyTo: message.requestID,
+                    code: .unauthorizedPlugin,
+                    message: "Client is not authorized for '\(surface.pluginID)'."
+                )
+                return
+
+            }
+            let key = "\(surface.pluginID):\(surface.kind.rawValue):\(surface.surfaceID)"
+            surfacesByKey[key] = surface
+            reloadGeneration &+= 1
+            activeSurfaces = surfacesByKey.values.sorted {
+                ($0.pluginID, $0.kind.rawValue, $0.surfaceID) < ($1.pluginID, $1.kind.rawValue, $1.surfaceID)
+            }
+            sendAck(to: conn.fd, inReplyTo: message.requestID)
+
+        case .surfaceDismiss(let dismiss):
+            guard conn.pluginID == dismiss.pluginID else {
+
+                sendError(
+                    to: conn.fd,
+                    inReplyTo: message.requestID,
+                    code: .unauthorizedPlugin,
+                    message: "Client is not authorized for '\(dismiss.pluginID)'."
+                )
+                return
+
+            }
+            surfacesByKey = surfacesByKey.filter { _, value in
+                guard value.pluginID == dismiss.pluginID else { return true }
+                let idMatch   = dismiss.surfaceID == nil || value.surfaceID == dismiss.surfaceID
+                let kindMatch = dismiss.kind == nil || value.kind == dismiss.kind
+                return !(idMatch && kindMatch)
+            }
+            activeSurfaces = surfacesByKey.values.sorted {
+                ($0.pluginID, $0.kind.rawValue, $0.surfaceID) < ($1.pluginID, $1.kind.rawValue, $1.surfaceID)
+            }
+            sendAck(to: conn.fd, inReplyTo: message.requestID)
+
+        case .contributionSync(let sync):
+            guard conn.pluginID == sync.pluginID else {
+
+                sendError(
+                    to: conn.fd,
+                    inReplyTo: message.requestID,
+                    code: .unauthorizedPlugin,
+                    message: "Client is not authorized for '\(sync.pluginID)'."
+                )
+                return
+
+            }
+            contributionsByPlugin[sync.pluginID] = sync
+            reloadGeneration &+= 1
+            sendAck(to: conn.fd, inReplyTo: message.requestID)
+
+        case .mcpResult(let result):
+            guard conn.pluginID == result.pluginID else {
+
+                sendError(
+                    to: conn.fd,
+                    inReplyTo: message.requestID,
+                    code: .unauthorizedPlugin,
+                    message: "Client is not authorized for '\(result.pluginID)'."
+                )
+                return
+
+            }
+            sendAck(to: conn.fd, inReplyTo: message.requestID)
+            if let handler = onMCPResult {
+
+                Task { @MainActor in
+                    try? await handler(result)
+                }
+
+            }
+
         case .hostEvent, .ack, .error:
             break
         }
@@ -620,6 +712,11 @@ public final class MacHooIPCServer {
             refreshActiveActivities()
 
         }
+        surfacesByKey = surfacesByKey.filter { $0.value.pluginID != pluginID }
+        activeSurfaces = surfacesByKey.values.sorted {
+            ($0.pluginID, $0.kind.rawValue, $0.surfaceID) < ($1.pluginID, $1.kind.rawValue, $1.surfaceID)
+        }
+        contributionsByPlugin.removeValue(forKey: pluginID)
 
     }
 
