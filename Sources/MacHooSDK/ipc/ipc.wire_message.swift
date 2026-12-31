@@ -291,6 +291,7 @@ public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
     case driveEvent
     case overlayChanged
     case environmentChanged
+    case systemControlLevels
 
 }
 

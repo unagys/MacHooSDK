@@ -507,6 +507,7 @@ public protocol HostCapabilities: AnyObject {
     var drives: any DriveCapability { get }
     var sleepAssertion: any SleepAssertionCapability { get }
     var overlay: any OverlayCapability { get }
+    var systemControls: any SystemControlCapability { get }
 
 }
 
@@ -524,7 +525,8 @@ public final class DefaultHostCapabilities:
     NetworkCapability,
     DriveCapability,
     SleepAssertionCapability,
-    OverlayCapability
+    OverlayCapability,
+    SystemControlCapability
 {
 
     /// Shared no-op fallback instance for minimal contexts that do not wire capabilities.
@@ -541,6 +543,7 @@ public final class DefaultHostCapabilities:
     public var drives: any DriveCapability { self }
     public var sleepAssertion: any SleepAssertionCapability { self }
     public var overlay: any OverlayCapability { self }
+    public var systemControls: any SystemControlCapability { self }
 
     // System
     public private(set) var isCapsLockEnabled: Bool?
@@ -598,6 +601,12 @@ public final class DefaultHostCapabilities:
     public let onOverlayChanged = MacHooSignal<OverlaySurfaceUpdate>()
     public var onPresentOverlay: (@MainActor (OverlaySurfaceDescriptor, [String: String]) async throws -> Void)?
     public var onDismissOverlay: (@MainActor (String) async throws -> Void)?
+
+    // System Controls
+    public private(set) var currentLevels = SystemControlLevels()
+    public let onLevelsChanged            = MacHooSignal<SystemControlLevels>()
+    public var onSetSystemControlLevel: (@MainActor (SystemControlKind, Double) async throws -> Void)?
+    public var onStepSystemControl: (@MainActor (SystemControlKind, Int) async throws -> Void)?
 
     public init() {}
 
@@ -693,6 +702,13 @@ public final class DefaultHostCapabilities:
             activeOverlays.removeAll { $0.id == update.descriptor.id }
         }
         onOverlayChanged.emit(update)
+
+    }
+
+    public func pushSystemControlLevels(_ levels: SystemControlLevels) {
+
+        currentLevels = levels
+        onLevelsChanged.emit(levels)
 
     }
 
@@ -827,6 +843,28 @@ public final class DefaultHostCapabilities:
         if let onDismissOverlay {
 
             try await onDismissOverlay(surfaceID)
+
+        }
+
+    }
+
+    public func setLevel(_ kind: SystemControlKind, value: Double) async throws {
+
+        let clamped = value.isFinite ? min(max(value, 0.0), 1.0) : 0.0
+        if let onSetSystemControlLevel {
+
+            try await onSetSystemControlLevel(kind, clamped)
+
+        }
+
+    }
+
+    public func step(_ kind: SystemControlKind, delta: Int) async throws {
+
+        guard delta != 0 else { return }
+        if let onStepSystemControl {
+
+            try await onStepSystemControl(kind, delta)
 
         }
 
