@@ -10,10 +10,10 @@ public struct MacHooNodeRendererView: View {
 
     // MARK: - Properties
 
-    @Environment(\.simulatorPresentation) private var presentation
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.simulatorBindingStore) private var environmentBindings
     private let node: MacHooViewNode
     private let pluginID: String
+    private let explicitBindings: SimulatorBindingStore?
     private let onAction: (String, [String: String]) -> Void
 
     // MARK: - Lifecycle
@@ -22,19 +22,88 @@ public struct MacHooNodeRendererView: View {
     ///
     /// - Parameters:
     ///   - node: Declarative AST subtree to render.
-    ///   - pluginID: Owning plugin reverse-DNS identifier for action callbacks.
+    ///   - pluginID: Owning plugin reverse-DNS identifier for action callbacks and binding authorization.
+    ///   - bindings: Optional simulator binding store; falls back to `@Environment(\.simulatorBindingStore)`.
     ///   - onAction: Callback receiving `(actionID, parameters)` when the user interacts with a control.
     public init(
         node: MacHooViewNode,
         pluginID: String,
+        bindings: SimulatorBindingStore? = nil,
         onAction: @escaping (String, [String: String]) -> Void
     ) {
 
-        self.node     = node
-        self.pluginID = pluginID
-        self.onAction = onAction
+        self.node             = node
+        self.pluginID         = pluginID
+        self.explicitBindings = bindings
+        self.onAction         = onAction
 
     }
+
+    // MARK: - View Body
+
+    /// Validates cross-branch binding requirements once at the root and renders `node` natively.
+    public var body: some View {
+
+        let activeBindings = explicitBindings ?? environmentBindings
+        switch Result(catching: { try node.validatedBindingRequirements() }) {
+        case .failure:
+            SimulatorBoundUnavailableView(
+                symbolName: "exclamationmark.triangle",
+                title: "Bound Surface Invalid",
+                subtitle: "Binding layout validation failed."
+            )
+
+        case .success(let requirements) where requirements.hasBindings:
+            if let activeBindings {
+
+                SimulatorBoundSurfaceGateView(
+                    pluginID: pluginID,
+                    requirements: requirements,
+                    bindings: activeBindings
+                ) {
+
+                    SimulatorNodeBodyView(
+                        node: node,
+                        pluginID: pluginID,
+                        bindings: activeBindings,
+                        onAction: onAction
+                    )
+
+                }
+
+            } else {
+
+                SimulatorBoundUnavailableView(
+                    symbolName: "lock.shield",
+                    title: "Permissions Required",
+                    subtitle: "Bound surfaces require effective host grants."
+                )
+
+            }
+
+        case .success:
+            SimulatorNodeBodyView(
+                node: node,
+                pluginID: pluginID,
+                bindings: activeBindings,
+                onAction: onAction
+            )
+        }
+
+    }
+
+}
+
+// MARK: - Internal Recursive AST Body Renderer
+
+private struct SimulatorNodeBodyView: View {
+
+    @Environment(\.simulatorPresentation) private var presentation
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let node: MacHooViewNode
+    let pluginID: String
+    let bindings: SimulatorBindingStore?
+    let onAction: (String, [String: String]) -> Void
 
     private static func clockLabel(_ position: Double) -> String {
 
@@ -43,10 +112,7 @@ public struct MacHooNodeRendererView: View {
 
     }
 
-    // MARK: - View Body
-
-    /// Renders `node` recursively using native macOS SwiftUI views.
-    public var body: some View {
+    var body: some View {
 
         render(node)
 
@@ -59,29 +125,36 @@ public struct MacHooNodeRendererView: View {
 
         switch current {
 
+        case .binding(let spec, let content, let alternate):
+            if let bindings {
+
+                renderBinding(spec: spec, content: content, alternate: alternate, bindings: bindings)
+
+            }
+
         case .vstack(let spacing, let alignment, let children):
             VStack(alignment: horizontalAlignment(alignment), spacing: CGFloat(spacing)) {
                 ForEach(Array(children.enumerated()), id: \.offset) { _, child in
-                    MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+                    SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
                 }
             }
 
         case .hstack(let spacing, let alignment, let children):
             HStack(alignment: verticalAlignment(alignment), spacing: CGFloat(spacing)) {
                 ForEach(Array(children.enumerated()), id: \.offset) { _, child in
-                    MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+                    SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
                 }
             }
 
         case .zstack(let alignment, let children):
             ZStack(alignment: zAlignment(alignment)) {
                 ForEach(Array(children.enumerated()), id: \.offset) { _, child in
-                    MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+                    SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
                 }
             }
 
         case .glassCard(let cornerRadius, let padding, let accentHex, let child):
-            MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+            SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
                 .padding(CGFloat(padding))
                 .background(
                     RoundedRectangle(cornerRadius: CGFloat(cornerRadius), style: .continuous)
@@ -99,21 +172,21 @@ public struct MacHooNodeRendererView: View {
             VStack(spacing: 4) {
                 HStack(alignment: .center, spacing: 8) {
                     if let leading {
-                        MacHooNodeRendererView(node: leading, pluginID: pluginID, onAction: onAction)
+                        SimulatorNodeBodyView(node: leading, pluginID: pluginID, bindings: bindings, onAction: onAction)
                     }
                     Spacer(minLength: CGFloat(CameraCutoutMetrics.standardPill.keepoutWidth))
                     if let trailing {
-                        MacHooNodeRendererView(node: trailing, pluginID: pluginID, onAction: onAction)
+                        SimulatorNodeBodyView(node: trailing, pluginID: pluginID, bindings: bindings, onAction: onAction)
                     }
                 }
                 if let centerBelowCamera {
-                    MacHooNodeRendererView(node: centerBelowCamera, pluginID: pluginID, onAction: onAction)
+                    SimulatorNodeBodyView(node: centerBelowCamera, pluginID: pluginID, bindings: bindings, onAction: onAction)
                 }
             }
 
         case .scroll(let axis, let maxHeight, let child):
             ScrollView(axis == .horizontal ? .horizontal : .vertical) {
-                MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+                SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
             }
             .frame(maxHeight: maxHeight.map { CGFloat($0) })
 
@@ -270,7 +343,7 @@ public struct MacHooNodeRendererView: View {
             Spacer(minLength: minLength.map { CGFloat($0) })
 
         case .padded(let top, let leading, let bottom, let trailing, let child):
-            MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+            SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
                 .padding(
                     EdgeInsets(
                         top: CGFloat(top),
@@ -281,7 +354,7 @@ public struct MacHooNodeRendererView: View {
                 )
 
         case .keyed(let id, let child):
-            MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+            SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
                 .id(id)
 
         case .liveTimer(let referenceEpochSeconds, let style, _, let fontStyle, let color):
@@ -348,7 +421,7 @@ public struct MacHooNodeRendererView: View {
             let gridItems = Array(repeating: GridItem(.flexible(), spacing: CGFloat(spacing)), count: max(1, columns))
             LazyVGrid(columns: gridItems, spacing: CGFloat(spacing)) {
                 ForEach(Array(children.enumerated()), id: \.offset) { _, child in
-                    MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+                    SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
                 }
             }
 
@@ -373,7 +446,7 @@ public struct MacHooNodeRendererView: View {
                     }
                 )
             ) {
-                MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+                SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
             } label: {
                 HStack(spacing: 5) {
                     if let symbolName { Image(systemName: symbolName) }
@@ -489,7 +562,7 @@ public struct MacHooNodeRendererView: View {
             }
 
         case .animated(_, let child):
-            MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+            SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
 
         case .localizedText(let content, let style, let weight, let color, let lineLimit):
             Text(content.resolve(for: Locale.current.identifier))
@@ -503,7 +576,7 @@ public struct MacHooNodeRendererView: View {
             let borderWidth, let clipped, let child
         ):
             let shape = RoundedRectangle(cornerRadius: CGFloat(cornerRadius ?? 0), style: .continuous)
-            MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+            SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
                 .frame(
                     minWidth: minWidth.map { CGFloat($0) },
                     maxWidth: maxWidth.map { CGFloat($0) },
@@ -524,13 +597,20 @@ public struct MacHooNodeRendererView: View {
                 .opacity(opacity)
 
         case .presentation(let style, let child, let detail):
-            SimulatorPresentation(style: style, child: child, detail: detail, pluginID: pluginID, onAction: onAction)
+            SimulatorPresentation(
+                style: style,
+                child: child,
+                detail: detail,
+                pluginID: pluginID,
+                bindings: bindings,
+                onAction: onAction
+            )
 
         case .hoverOverlay(let scrimOpacity, _, let content, let overlay):
             SimulatorHoverOverlayView(
                 scrimOpacity: scrimOpacity,
-                content: MacHooNodeRendererView(node: content, pluginID: pluginID, onAction: onAction),
-                overlay: MacHooNodeRendererView(node: overlay, pluginID: pluginID, onAction: onAction)
+                content: SimulatorNodeBodyView(node: content, pluginID: pluginID, bindings: bindings, onAction: onAction),
+                overlay: SimulatorNodeBodyView(node: overlay, pluginID: pluginID, bindings: bindings, onAction: onAction)
             )
 
         case .mediaArtwork(let base64Data, _, let size, let cornerRadius):
@@ -580,7 +660,7 @@ public struct MacHooNodeRendererView: View {
             }
 
         case .contextMenu(let items, let child):
-            MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+            SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
                 .contextMenu {
                     ForEach(items) { item in
                         Button(role: item.role == .destructive ? .destructive : nil) {
@@ -645,6 +725,119 @@ public struct MacHooNodeRendererView: View {
             )
             .font(.caption)
 
+        }
+
+    }
+
+    // MARK: - Typed Binding Dispatch
+
+    @ViewBuilder
+    private func renderBinding(
+        spec: MacHooBinding,
+        content: MacHooViewNode?,
+        alternate: MacHooViewNode?,
+        bindings: SimulatorBindingStore
+    ) -> some View {
+
+        switch spec {
+        case .text(let source, let style, let weight, let color, let lineLimit):
+            SimulatorBoundTextLeafView(
+                source: source,
+                style: style,
+                weight: weight,
+                color: color,
+                lineLimit: lineLimit,
+                pluginID: pluginID,
+                bindings: bindings
+            )
+
+        case .image(let source, let size, let cornerRadius):
+            SimulatorBoundImageLeafView(
+                source: source,
+                size: size,
+                cornerRadius: cornerRadius,
+                pluginID: pluginID,
+                bindings: bindings
+            )
+
+        case .symbol(let source, let size, let color):
+            SimulatorBoundSymbolLeafView(
+                source: source,
+                size: size,
+                color: color,
+                pluginID: pluginID,
+                bindings: bindings
+            )
+
+        case .progress(let source, let color):
+            SimulatorBoundProgressLeafView(
+                source: source,
+                color: color,
+                pluginID: pluginID,
+                bindings: bindings
+            )
+
+        case .list(let source, let limit):
+            SimulatorBoundListLeafView(
+                source: source,
+                limit: limit,
+                pluginID: pluginID,
+                bindings: bindings
+            )
+
+        case .action(let command, let title):
+            SimulatorBoundActionLeafView(
+                command: command,
+                title: title,
+                pluginID: pluginID,
+                bindings: bindings
+            )
+
+        case .toggle(let control, let title):
+            SimulatorBoundToggleLeafView(
+                control: control,
+                title: title,
+                pluginID: pluginID,
+                bindings: bindings
+            )
+
+        case .when(let condition):
+            SimulatorBoundWhenBranchView(
+                condition: condition,
+                content: content,
+                alternate: alternate,
+                pluginID: pluginID,
+                bindings: bindings,
+                onAction: onAction
+            )
+
+        case .enabled(let condition):
+            if let content {
+
+                SimulatorBoundEnabledModifierView(
+                    condition: condition,
+                    content: content,
+                    pluginID: pluginID,
+                    bindings: bindings,
+                    onAction: onAction
+                )
+
+            }
+
+        case .tint(let condition, let active, let inactive):
+            if let content {
+
+                SimulatorBoundTintModifierView(
+                    condition: condition,
+                    active: active,
+                    inactive: inactive,
+                    content: content,
+                    pluginID: pluginID,
+                    bindings: bindings,
+                    onAction: onAction
+                )
+
+            }
         }
 
     }
@@ -885,6 +1078,545 @@ private struct SimulatorTextAreaRow: View {
 private extension EnvironmentValues {
 
     @Entry var simulatorPresentation: MacHooPresentation?
+    @Entry var simulatorBindingTint: Color?
+
+}
+
+// MARK: - Shared Token Helpers for Bound Leaves
+
+private func simulatorFontWeight(_ weight: MacHooFontWeight) -> Font.Weight {
+
+    switch weight {
+    case .regular:  .regular
+    case .medium:   .medium
+    case .semibold: .semibold
+    }
+
+}
+
+private func simulatorFont(style: MacHooFontStyle, weight: MacHooFontWeight) -> Font {
+
+    let w = simulatorFontWeight(weight)
+    switch style {
+    case .title:           return .system(size: 18, weight: w)
+    case .headline:        return .system(size: 14, weight: w)
+    case .subheadline:     return .system(size: 12, weight: w)
+    case .body:            return .system(size: 13, weight: w)
+    case .caption:         return .system(size: 11, weight: w)
+    case .monospaced:      return .system(size: 12, weight: w, design: .monospaced)
+    case .monospacedDigit: return .system(size: 13, weight: w).monospacedDigit()
+    }
+
+}
+
+private func simulatorColorFromHex(_ hex: String) -> Color? {
+
+    let stripped = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+    guard stripped.count == 6 || stripped.count == 8, let raw = UInt64(stripped, radix: 16) else {
+
+        return nil
+
+    }
+    if stripped.count == 6 {
+
+        return Color(
+            red: Double((raw >> 16) & 0xFF) / 255.0,
+            green: Double((raw >> 8) & 0xFF) / 255.0,
+            blue: Double(raw & 0xFF) / 255.0
+        )
+
+    }
+    return Color(
+        red: Double((raw >> 24) & 0xFF) / 255.0,
+        green: Double((raw >> 16) & 0xFF) / 255.0,
+        blue: Double((raw >> 8) & 0xFF) / 255.0,
+        opacity: Double(raw & 0xFF) / 255.0
+    )
+
+}
+
+private func simulatorResolveColorToken(_ token: MacHooColorToken) -> Color {
+
+    switch token {
+    case .primary:           .primary
+    case .secondary:         .secondary
+    case .tertiary:          Color.primary.opacity(0.45)
+    case .accent:            .accentColor
+    case .positive:          .green
+    case .warning:           .orange
+    case .destructive:       .red
+    case .info:              .blue
+    case .custom(let hex):   simulatorColorFromHex(hex) ?? .primary
+    }
+
+}
+
+// MARK: - Bound Surface Authorization Gate & Dedicated Leaf Views
+
+private struct SimulatorBoundUnavailableView: View {
+
+    let symbolName: String
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+
+        HStack(spacing: 8) {
+
+            Image(systemName: symbolName)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .symbolRenderingMode(.hierarchical)
+
+            VStack(alignment: .leading, spacing: 2) {
+
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Text(subtitle)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+
+            }
+
+            Spacer(minLength: 0)
+
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+
+    }
+
+}
+
+private struct SimulatorBoundSurfaceGateView<Content: View>: View {
+
+    let pluginID: String
+    let requirements: MacHooBindingRequirements
+    let bindings: SimulatorBindingStore
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+
+        // Reads ONLY `auth.effectiveGrants` so live domain updates never re-evaluate this gate.
+        switch bindings.authorization(for: requirements, pluginID: pluginID) {
+        case .notBound, .authorized:
+            content()
+
+        case .missingGrants(_, let granted):
+            SimulatorBoundUnavailableView(
+                symbolName: "lock.shield",
+                title: "Bound Surface Locked",
+                subtitle: granted == nil
+                    ? "No local permission provider is configured."
+                    : "Effective permission grants are required."
+            )
+
+        case .invalidTree:
+            SimulatorBoundUnavailableView(
+                symbolName: "exclamationmark.triangle",
+                title: "Bound Surface Invalid",
+                subtitle: "Binding layout validation failed."
+            )
+        }
+
+    }
+
+}
+
+private struct SimulatorBoundTextLeafView: View {
+
+    @Environment(\.locale) private var locale
+    @Environment(\.simulatorBindingTint) private var bindingTint
+    let source: MacHooTextSource
+    let style: MacHooFontStyle
+    let weight: MacHooFontWeight
+    let color: MacHooColorToken
+    let lineLimit: Int
+    let pluginID: String
+    let bindings: SimulatorBindingStore
+
+    private var usesMonospacedDigits: Bool {
+
+        switch source {
+        case .batteryPercentage, .temperatureCelsius, .temperatureFahrenheit, .cpuPercentage, .memoryPercentage:
+            true
+        case .musicTitle, .musicArtist, .musicAlbum, .activeAppName, .weatherLocation, .weatherCondition:
+            false
+        }
+
+    }
+
+    var body: some View {
+
+        let value = bindings.text(source, for: pluginID, locale: locale)
+        let baseFont = simulatorFont(style: style, weight: weight)
+        Text(value ?? "—")
+            .font(usesMonospacedDigits ? baseFont.monospacedDigit() : baseFont)
+            .foregroundStyle(value == nil ? .secondary : (bindingTint ?? simulatorResolveColorToken(color)))
+            .lineLimit(lineLimit)
+
+    }
+
+}
+
+private struct SimulatorBoundImageLeafView: View {
+
+    let source: MacHooImageSource
+    let size: Double
+    let cornerRadius: Double
+    let pluginID: String
+    let bindings: SimulatorBindingStore
+
+    var body: some View {
+
+        let dim    = CGFloat(size)
+        let radius = CGFloat(cornerRadius)
+        let shape  = RoundedRectangle(cornerRadius: radius, style: .continuous)
+
+        Group {
+            switch source {
+            case .musicArtwork:
+                if let data = bindings.artworkData(for: pluginID),
+                   let image = bindings.imageCache.artworkImage(from: data, pointSize: size)
+                {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    placeholderTile(symbolName: "music.note", shape: shape)
+                }
+
+            case .activeAppIcon:
+                if let bundleID = bindings.activeAppBundleID(for: pluginID),
+                   let image = bindings.imageCache.appIcon(forBundleID: bundleID, pointSize: size)
+                {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    placeholderTile(symbolName: "macwindow", shape: shape)
+                }
+            }
+        }
+        .frame(width: dim, height: dim)
+        .clipShape(shape)
+
+    }
+
+    private func placeholderTile(symbolName: String, shape: RoundedRectangle) -> some View {
+
+        ZStack {
+            shape.fill(Color.white.opacity(0.10))
+            Image(systemName: symbolName)
+                .font(.system(size: max(10, CGFloat(size) * 0.36), weight: .medium))
+                .foregroundStyle(.secondary)
+                .symbolRenderingMode(.hierarchical)
+        }
+
+    }
+
+}
+
+private struct SimulatorBoundSymbolLeafView: View {
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.simulatorBindingTint) private var bindingTint
+    let source: MacHooSymbolSource
+    let size: Double
+    let color: MacHooColorToken
+    let pluginID: String
+    let bindings: SimulatorBindingStore
+
+    var body: some View {
+
+        let name = bindings.symbolName(source, for: pluginID)
+        Image(systemName: name)
+            .font(.system(size: CGFloat(size), weight: .medium))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(bindingTint ?? simulatorResolveColorToken(color))
+            .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+            .animation(reduceMotion ? nil : .default, value: name)
+
+    }
+
+}
+
+private struct SimulatorBoundProgressLeafView: View {
+
+    @Environment(\.simulatorBindingTint) private var bindingTint
+    let source: MacHooProgressSource
+    let color: MacHooColorToken
+    let pluginID: String
+    let bindings: SimulatorBindingStore
+
+    var body: some View {
+
+        let tintColor = bindingTint ?? simulatorResolveColorToken(color)
+        switch source {
+        case .playback:
+            let timeline = bindings.playbackTimeline(for: pluginID)
+            if let timeline, timeline.shouldAdvanceLiveClock {
+
+                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                    let fraction = timeline.fraction(at: nil, now: context.date) ?? 0
+                    ProgressView(value: fraction, total: 1.0)
+                        .tint(tintColor)
+                }
+
+            } else {
+
+                let fraction = timeline?.fraction(at: nil)
+                ProgressView(value: fraction ?? 0, total: 1.0)
+                    .tint(tintColor)
+                    .opacity(fraction == nil ? 0.45 : 1.0)
+
+            }
+
+        case .battery, .cpu, .memory:
+            let fraction = bindings.progress(source, for: pluginID)
+            ProgressView(value: fraction ?? 0, total: 1.0)
+                .tint(tintColor)
+                .opacity(fraction == nil ? 0.45 : 1.0)
+        }
+
+    }
+
+}
+
+private struct SimulatorBoundListLeafView: View {
+
+    @Environment(\.locale) private var locale
+    let source: MacHooListSource
+    let limit: Int
+    let pluginID: String
+    let bindings: SimulatorBindingStore
+
+    private var emptyLabel: String {
+
+        switch source {
+        case .queue:    "No upcoming tracks"
+        case .devices:  "No connected devices"
+        case .calendar: "No upcoming events"
+        }
+
+    }
+
+    var body: some View {
+
+        let rows = bindings.listRows(source, limit: limit, for: pluginID, locale: locale)
+        VStack(alignment: .leading, spacing: 4) {
+
+            if rows.isEmpty {
+
+                Text(emptyLabel)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+            } else {
+
+                ForEach(rows) { row in
+
+                    HStack(spacing: 6) {
+
+                        if let symbolName = row.symbolName {
+
+                            Image(systemName: symbolName)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .symbolRenderingMode(.hierarchical)
+                                .frame(width: 14)
+
+                        }
+
+                        VStack(alignment: .leading, spacing: 1) {
+
+                            Text(row.title)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+
+                            if let subtitle = row.subtitle, !subtitle.isEmpty {
+
+                                Text(subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+
+                            }
+
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if row.detail != nil || row.detailSymbolName != nil {
+
+                            HStack(spacing: 3) {
+
+                                if let detail = row.detail, !detail.isEmpty {
+
+                                    Text(detail)
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+
+                                }
+                                if let detailSymbol = row.detailSymbolName {
+
+                                    Image(systemName: detailSymbol)
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(.green)
+                                        .symbolRenderingMode(.hierarchical)
+
+                                }
+
+                            }
+
+                        }
+
+                    }
+
+                }
+
+            }
+
+        }
+
+    }
+
+}
+
+private struct SimulatorBoundActionLeafView: View {
+
+    let command: MacHooNativeAction
+    let title: String
+    let pluginID: String
+    let bindings: SimulatorBindingStore
+
+    private var symbolName: String {
+
+        switch command {
+        case .playPause:     bindings.symbolName(.playPause, for: pluginID)
+        case .nextTrack:     "forward.fill"
+        case .previousTrack: "backward.fill"
+        }
+
+    }
+
+    var body: some View {
+
+        let canControl = bindings.canPerformNativeMediaControl(for: pluginID)
+        Button {
+            _ = bindings.performNativeAction(command, for: pluginID)
+        } label: {
+            Label(title, systemImage: symbolName)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(!canControl)
+        .accessibilityLabel(title)
+
+    }
+
+}
+
+private struct SimulatorBoundToggleLeafView: View {
+
+    let control: MacHooNativeToggle
+    let title: String
+    let pluginID: String
+    let bindings: SimulatorBindingStore
+
+    var body: some View {
+
+        let canControl = bindings.canPerformNativeMediaControl(for: pluginID)
+        let isOn       = bindings.toggleValue(control, for: pluginID)
+        Toggle(title, isOn: Binding(
+            get: { isOn },
+            set: { desired in
+                _ = bindings.performNativeToggle(control, desiredValue: desired, for: pluginID)
+            }
+        ))
+        .font(.caption)
+        .disabled(!canControl)
+        .accessibilityLabel(title)
+
+    }
+
+}
+
+private struct SimulatorBoundWhenBranchView: View {
+
+    let condition: MacHooCondition
+    let content: MacHooViewNode?
+    let alternate: MacHooViewNode?
+    let pluginID: String
+    let bindings: SimulatorBindingStore
+    let onAction: (String, [String: String]) -> Void
+
+    var body: some View {
+
+        if bindings.evaluate(condition, for: pluginID) {
+
+            if let content {
+
+                SimulatorNodeBodyView(node: content, pluginID: pluginID, bindings: bindings, onAction: onAction)
+
+            }
+
+        } else if let alternate {
+
+            SimulatorNodeBodyView(node: alternate, pluginID: pluginID, bindings: bindings, onAction: onAction)
+
+        }
+
+    }
+
+}
+
+private struct SimulatorBoundEnabledModifierView: View {
+
+    let condition: MacHooCondition
+    let content: MacHooViewNode
+    let pluginID: String
+    let bindings: SimulatorBindingStore
+    let onAction: (String, [String: String]) -> Void
+
+    var body: some View {
+
+        let holds = bindings.evaluate(condition, for: pluginID)
+        SimulatorNodeBodyView(node: content, pluginID: pluginID, bindings: bindings, onAction: onAction)
+            .disabled(!holds)
+
+    }
+
+}
+
+private struct SimulatorBoundTintModifierView: View {
+
+    let condition: MacHooCondition
+    let active: MacHooColorToken
+    let inactive: MacHooColorToken
+    let content: MacHooViewNode
+    let pluginID: String
+    let bindings: SimulatorBindingStore
+    let onAction: (String, [String: String]) -> Void
+
+    var body: some View {
+
+        let holds = bindings.evaluate(condition, for: pluginID)
+        let color = simulatorResolveColorToken(holds ? active : inactive)
+        // Ternary tint keeps child view identity, focus, and scroll position stable across state flips.
+        SimulatorNodeBodyView(node: content, pluginID: pluginID, bindings: bindings, onAction: onAction)
+            .tint(color)
+            .environment(\.simulatorBindingTint, color)
+
+    }
 
 }
 
@@ -894,12 +1626,13 @@ private struct SimulatorPresentation: View {
     let child: MacHooViewNode
     let detail: MacHooViewNode?
     let pluginID: String
+    let bindings: SimulatorBindingStore?
     let onAction: (String, [String: String]) -> Void
     @State private var showing = false
 
     var body: some View {
 
-        let content = MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+        let content = SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
             .environment(\.simulatorPresentation, style)
             .frame(
                 maxWidth: style.fillWidth == true ? .infinity : nil,
@@ -930,7 +1663,7 @@ private struct SimulatorPresentation: View {
 
                         VStack {
 
-                            MacHooNodeRendererView(node: detail, pluginID: pluginID, onAction: onAction)
+                            SimulatorNodeBodyView(node: detail, pluginID: pluginID, bindings: bindings, onAction: onAction)
                             if style.dialog == .alert {
 
                                 Button("OK") { showing = false }.keyboardShortcut(.defaultAction)

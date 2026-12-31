@@ -307,6 +307,13 @@ public enum SimulatorScenarioCatalog {
             eventKinds: [.focusChanged]
         ),
         SimulatorScenarioDescriptor(
+            id: "weather",
+            title: "Cached Weather Snapshot",
+            category: .desktop,
+            summary: "Broadcasts a deterministic synthetic WeatherSnapshot for location, condition, symbol, and temperature bindings.",
+            eventKinds: [.weather]
+        ),
+        SimulatorScenarioDescriptor(
             id: "connectivity",
             title: "Network & VPN Transitions",
             category: .system,
@@ -630,6 +637,16 @@ public enum SimulatorScenarioCatalog {
         case "focus":
             let focus = FocusStateSnapshot(isActive: true, name: "Deep Work", symbolName: "moon.fill")
             return [try makeStep(kind: .focusChanged, label: "focus.active", value: focus)]
+
+        case "weather":
+            let weather = WeatherSnapshot(
+                locationName: "Cupertino",
+                temperatureCelsius: 20.0,
+                conditionSymbol: "sun.max.fill",
+                conditionSummary: "Clear",
+                updatedAt: referenceDate
+            )
+            return [try makeStep(kind: .weather, label: "weather.clear", value: weather)]
 
         case "connectivity":
             let online = NetworkStatusSnapshot(
