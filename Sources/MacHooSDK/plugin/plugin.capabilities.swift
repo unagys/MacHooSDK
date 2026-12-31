@@ -94,6 +94,12 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
     /// Permits reading calendar events or reminders.
     case calendar
 
+    /// Permits subscribing to playback snapshots without transport control.
+    case mediaRead
+
+    /// Requests a separate user decision before taking over a host surface.
+    case surfaceOverride
+
     /// Permits inspecting or controlling media playback through public APIs.
     case mediaControl
 
@@ -218,6 +224,8 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
         case .files:         "File Access"
         case .clipboard:     "Clipboard"
         case .calendar:      "Calendar"
+        case .mediaRead:     "Media Playback"
+        case .surfaceOverride: "Surface Handoff"
         case .mediaControl:  "Media Control"
         case .shortcuts:     "Keyboard Shortcuts"
         case .ipc:           "Local Process IPC"

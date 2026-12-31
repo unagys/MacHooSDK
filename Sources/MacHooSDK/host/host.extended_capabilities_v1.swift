@@ -293,6 +293,25 @@ public protocol FocusCapability: AnyObject {
 /// Represents a snapshot of the host's default audio output device and volume state.
 public struct AudioDeviceSnapshot: Sendable, Hashable, Codable {
 
+    /// Available routes. Pass the selected identifier to selectOutputDevice.
+    public let outputDevices: [Output]?
+
+    public struct Output: Sendable, Hashable, Codable, Identifiable {
+
+        public let id: String
+        public let name: String
+        public let isCurrent: Bool
+
+        public init(id: String, name: String, isCurrent: Bool) {
+
+            self.id        = id
+            self.name      = name
+            self.isCurrent = isCurrent
+
+        }
+
+    }
+
     // MARK: - Properties
 
     /// The user-visible name of the active audio output device.
@@ -312,7 +331,9 @@ public struct AudioDeviceSnapshot: Sendable, Hashable, Codable {
     ///   - outputDeviceName: The name of the active output device.
     ///   - volume: The normalized output volume level.
     ///   - isMuted: `true` if audio output is muted.
-    public init(outputDeviceName: String, volume: Double, isMuted: Bool) {
+    public init(outputDeviceName: String, volume: Double, isMuted: Bool, outputDevices: [Output]? = nil) {
+
+        self.outputDevices    = outputDevices
 
         self.outputDeviceName = outputDeviceName
         self.volume           = volume

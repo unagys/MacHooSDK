@@ -6,6 +6,16 @@ import path from "node:path";
 import test from "node:test";
 import { MacHooClient, MacHooUI } from "../src/index.mjs";
 
+test("Media hints keep the anchor and validate the detail pair", () => {
+
+  const lyrics = MacHooUI.timedLyrics([], 50, 4, { playbackRate: 1.5 });
+  const node   = MacHooUI.presentation(lyrics, { lyricLines: 2, lyricSeekActionID: "line" });
+  assert.equal(node.presentation.child.timedLyrics.playbackRate, 1.5);
+  assert.equal("detail" in node.presentation, false);
+  assert.throws(() => MacHooUI.presentation(lyrics, { dialog: "popover" }));
+
+});
+
 test("MacHooUI builders match Swift Codable AST shape", () => {
   const tree = MacHooUI.vstack([
     MacHooUI.keyed("count", MacHooUI.text("4 pods")),

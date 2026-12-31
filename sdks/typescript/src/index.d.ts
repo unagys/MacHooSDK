@@ -31,6 +31,30 @@ export declare const MacHooUI: {
   copyableCode(text: string, options?: { label?: string; masked?: boolean }): MacHooViewNodeJSON;
   styled(child: MacHooViewNodeJSON, options?: { minWidth?: number; maxWidth?: number; minHeight?: number; maxHeight?: number; opacity?: number; cornerRadius?: number; clipped?: boolean }): MacHooViewNodeJSON;
   hoverOverlay(content: MacHooViewNodeJSON, overlay: MacHooViewNodeJSON, options?: { scrimOpacity?: number; transition?: string }): MacHooViewNodeJSON;
+  presentation(
+    child: MacHooViewNodeJSON,
+    style: {
+      fillWidth?: boolean;
+      fillHeight?: boolean;
+      liquidGlass?: boolean;
+      replaceSymbols?: boolean;
+      compactProgress?: boolean;
+      liveSpectrum?: boolean;
+      lyricLines?: 1 | 2;
+      lyricSeekActionID?: string;
+      swipeLeftActionID?: string;
+      swipeRightActionID?: string;
+      backdropData?: string;
+      dialog?: "popover" | "alert";
+    },
+    detail?: MacHooViewNodeJSON
+  ): MacHooViewNodeJSON;
+  timedLyrics(
+    lines: Record<string, unknown>[],
+    clockAnchorEpoch: number,
+    elapsedAtAnchor: number,
+    options?: { playbackRate?: number; isPlaying?: boolean; showRomanization?: boolean }
+  ): MacHooViewNodeJSON;
   mediaArtwork(options?: { base64Data?: string; motionReference?: string; size?: number; cornerRadius?: number }): MacHooViewNodeJSON;
   mediaProgress(clockAnchorEpoch: number, elapsedAtAnchor: number, duration: number, options?: { playbackRate?: number; isPlaying?: boolean; seekActionID?: string }): MacHooViewNodeJSON;
   link(title: string, url: string, options?: { symbolName?: string }): MacHooViewNodeJSON;

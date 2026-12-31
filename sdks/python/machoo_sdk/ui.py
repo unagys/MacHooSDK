@@ -177,6 +177,39 @@ def hover_overlay(
     }
 
 
+def presentation(
+    child: dict[str, Any],
+    style: dict[str, Any],
+    detail: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Wrap a node with wire-format presentation hints and an optional anchored detail."""
+    if (style.get("dialog") is not None) != (detail is not None):
+        raise ValueError("Pair dialog and detail")
+    body = {"style": style, "child": child}
+    if detail is not None:
+        body["detail"] = detail
+    return {"presentation": body}
+
+
+def timed_lyrics(
+    lines: list[dict[str, Any]],
+    clock_anchor_epoch: float,
+    elapsed_at_anchor: float,
+    *,
+    playback_rate: float = 1,
+    is_playing: bool = True,
+    show_romanization: bool = True,
+) -> dict[str, Any]:
+    return {"timedLyrics": {
+        "lines": lines,
+        "clockAnchorEpoch": clock_anchor_epoch,
+        "elapsedAtAnchor": elapsed_at_anchor,
+        "playbackRate": playback_rate,
+        "isPlaying": is_playing,
+        "showRomanization": show_romanization,
+    }}
+
+
 def media_artwork(
     *,
     base64_data: str | None = None,

@@ -4,7 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-export const PROTOCOL_VERSION = "1.6.0";
+export const PROTOCOL_VERSION = "1.7.0";
 export const MAX_FRAME_BYTES = 1_048_576;
 
 export const MacHooUI = {
@@ -57,6 +57,18 @@ export const MacHooUI = {
   },
   hoverOverlay(content, overlay, { scrimOpacity = 0.4, transition = "smooth" } = {}) {
     return { hoverOverlay: { scrimOpacity, transition, content, overlay } };
+  },
+  presentation(child, style, detail) {
+
+    if ((style.dialog != null) !== (detail != null)) throw new TypeError("Pair dialog and detail");
+    return { presentation: { child, style, ...(detail == null ? {} : { detail }) } };
+
+  },
+  timedLyrics(lines, clockAnchorEpoch, elapsedAtAnchor, options = {}) {
+
+    const { playbackRate = 1, isPlaying = true, showRomanization = true } = options;
+    return { timedLyrics: { lines, clockAnchorEpoch, elapsedAtAnchor, playbackRate, isPlaying, showRomanization } };
+
   },
   mediaArtwork({ base64Data, motionReference, size = 216, cornerRadius = 12 } = {}) {
     const body = { size, cornerRadius };

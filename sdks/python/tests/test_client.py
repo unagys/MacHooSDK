@@ -14,6 +14,8 @@ from machoo_sdk import (
     live_timer,
     media_artwork,
     media_progress,
+    presentation,
+    timed_lyrics,
     styled,
     text,
     vstack,
@@ -21,6 +23,14 @@ from machoo_sdk import (
 
 
 class PythonThinSDKTests(unittest.TestCase):
+    def test_presentation(self) -> None:
+        lyrics = timed_lyrics([], 50, 4, playback_rate=1.5)
+        node = presentation(lyrics, {"lyricLines": 2, "lyricSeekActionID": "line"})
+        self.assertEqual(node["presentation"]["child"]["timedLyrics"]["playbackRate"], 1.5)
+        self.assertNotIn("detail", node["presentation"])
+        with self.assertRaises(ValueError):
+            presentation(lyrics, {"dialog": "popover"})
+
     def test_ui_builders_match_swift_codable_shape(self) -> None:
         node = vstack([
             keyed("status", text("Running")),

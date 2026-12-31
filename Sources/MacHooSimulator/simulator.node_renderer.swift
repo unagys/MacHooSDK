@@ -10,6 +10,8 @@ public struct MacHooNodeRendererView: View {
 
     // MARK: - Properties
 
+    @Environment(\.simulatorPresentation) private var presentation
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let node: MacHooViewNode
     private let pluginID: String
     private let onAction: (String, [String: String]) -> Void
@@ -31,6 +33,13 @@ public struct MacHooNodeRendererView: View {
         self.node     = node
         self.pluginID = pluginID
         self.onAction = onAction
+
+    }
+
+    private static func clockLabel(_ position: Double) -> String {
+
+        let seconds = position.isFinite ? Int(min(max(0, position), 86_400)) : 0
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
 
     }
 
@@ -116,6 +125,8 @@ public struct MacHooNodeRendererView: View {
 
         case .symbol(let name, let size, let weight, let colorHex):
             Image(systemName: name)
+                .contentTransition(presentation?.replaceSymbols == true && !reduceMotion ? .symbolEffect(.replace) : .identity)
+                .animation(presentation?.replaceSymbols == true && !reduceMotion ? .default : nil, value: name)
                 .font(.system(size: CGFloat(size), weight: fontWeight(weight)))
                 .foregroundStyle(colorHex.flatMap(colorFromHex) ?? .primary)
 
@@ -423,20 +434,58 @@ public struct MacHooNodeRendererView: View {
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.08)))
 
         case .timedLyrics(let lines, _, let elapsedAtAnchor, _, _, let showRomanization, let accent):
-            let activeLine = lines.last(where: { elapsedAtAnchor >= $0.startSeconds }) ?? lines.first
-            VStack(alignment: .leading, spacing: 3) {
-                if let activeLine {
-                    Text(activeLine.text)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(accent.map(resolveColorToken) ?? .primary)
-                    if showRomanization, let rom = activeLine.romanization, !rom.isEmpty {
-                        Text(rom)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+            let index = lines.lastIndex(where: { elapsedAtAnchor >= $0.startSeconds }) ?? 0
+            let compact = presentation?.lyricLines ?? (presentation == nil ? 1 : nil)
+            let start = compact == nil ? 0 : index
+            let count = compact ?? lines.count
+            let rows = LazyVStack(alignment: .leading, spacing: 3) {
+
+                ForEach(lines.dropFirst(start).prefix(max(0, count))) { line in
+
+                    let label = VStack(alignment: .leading, spacing: 3) {
+
+                        Text(verbatim: line.text)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(line.id == lines[index].id ? accent.map(resolveColorToken) ?? .primary : .secondary)
+                        if showRomanization, let rom = line.romanization, !rom.isEmpty {
+
+                            Text(verbatim: rom).font(.caption).foregroundStyle(.secondary)
+
+                        }
+
                     }
-                } else {
-                    Text("No timed lyrics").font(.caption).foregroundStyle(.secondary)
+                    if let action = presentation?.lyricSeekActionID {
+
+                        Button { onAction(action, ["seconds": String(line.startSeconds)]) } label: { label }
+                            .buttonStyle(.plain)
+
+                    } else {
+
+                        label
+
+                    }
+
                 }
+                if lines.isEmpty { Text("No timed lyrics").font(.caption).foregroundStyle(.secondary) }
+
+            }
+            if compact == nil {
+
+                ScrollViewReader { reader in
+
+                    ScrollView { rows }
+                        .onChange(of: lines.indices.contains(index) ? lines[index].id : nil, initial: true) { _, id in
+
+                            if let id { reader.scrollTo(id, anchor: .center) }
+
+                        }
+
+                }
+
+            } else {
+
+                rows
+
             }
 
         case .animated(_, let child):
@@ -473,6 +522,9 @@ public struct MacHooNodeRendererView: View {
                 }
                 .clipShape(clipped ? AnyShape(shape) : AnyShape(Rectangle()))
                 .opacity(opacity)
+
+        case .presentation(let style, let child, let detail):
+            SimulatorPresentation(style: style, child: child, detail: detail, pluginID: pluginID, onAction: onAction)
 
         case .hoverOverlay(let scrimOpacity, _, let content, let overlay):
             SimulatorHoverOverlayView(
@@ -513,6 +565,18 @@ public struct MacHooNodeRendererView: View {
             } else {
                 ProgressView(value: min(max(elapsedAtAnchor, 0), total), total: total)
                     .tint(color.map(resolveColorToken) ?? .accentColor)
+            }
+
+            if let presentation, presentation.compactProgress != true {
+
+                HStack {
+
+                    Text(Self.clockLabel(elapsedAtAnchor))
+                    Spacer()
+                    Text("-\(Self.clockLabel(max(0, duration - elapsedAtAnchor)))")
+
+                }.font(.caption.monospacedDigit())
+
             }
 
         case .contextMenu(let items, let child):
@@ -813,6 +877,92 @@ private struct SimulatorTextAreaRow: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
         }
+
+    }
+
+}
+
+private extension EnvironmentValues {
+
+    @Entry var simulatorPresentation: MacHooPresentation?
+
+}
+
+private struct SimulatorPresentation: View {
+
+    let style: MacHooPresentation
+    let child: MacHooViewNode
+    let detail: MacHooViewNode?
+    let pluginID: String
+    let onAction: (String, [String: String]) -> Void
+    @State private var showing = false
+
+    var body: some View {
+
+        let content = MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
+            .environment(\.simulatorPresentation, style)
+            .frame(
+                maxWidth: style.fillWidth == true ? .infinity : nil,
+                maxHeight: style.fillHeight == true ? .infinity : nil
+            )
+            .background {
+
+                if let raw = style.backdropData, let bytes = Data(base64Encoded: raw), let image = NSImage(data: bytes) {
+
+                    Image(nsImage: image).resizable().scaledToFill().blur(radius: 20).clipped()
+
+                }
+                if style.liquidGlass == true {
+
+                    RoundedRectangle(cornerRadius: 14).fill(.ultraThinMaterial)
+
+                }
+
+            }
+
+        Group {
+
+            if let detail {
+
+                Button { showing.toggle() } label: { content }
+                    .buttonStyle(.plain)
+                    .popover(isPresented: $showing) {
+
+                        VStack {
+
+                            MacHooNodeRendererView(node: detail, pluginID: pluginID, onAction: onAction)
+                            if style.dialog == .alert {
+
+                                Button("OK") { showing = false }.keyboardShortcut(.defaultAction)
+
+                            }
+
+                        }
+                        .padding()
+
+                    }
+
+            } else {
+
+                content
+
+            }
+
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12).onEnded { drag in
+
+                let delta = drag.translation
+                guard abs(delta.width) >= 36, abs(delta.width) > abs(delta.height) * 1.5 else { return }
+                if let id = delta.width < 0 ? style.swipeLeftActionID : style.swipeRightActionID {
+
+                    onAction(id, [:])
+
+                }
+
+            },
+            including: style.swipeLeftActionID != nil || style.swipeRightActionID != nil ? .all : .subviews
+        )
 
     }
 

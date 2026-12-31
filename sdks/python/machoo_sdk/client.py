@@ -10,7 +10,7 @@ import stat
 import uuid
 from typing import Any
 
-PROTOCOL_VERSION = "1.6.0"
+PROTOCOL_VERSION = "1.7.0"
 MAX_FRAME_BYTES = 1_048_576
 
 

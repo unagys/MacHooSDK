@@ -623,6 +623,15 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
     /// Optional upcoming queue items exposed by the active player.
     public let queue: [MediaQueueItem]?
 
+    /// Use with expectedSessionID. Optional flags describe the provider, never an authorization grant.
+    public let sessionID: String?
+    public let isHiResLossless: Bool?
+    public let isExplicit: Bool?
+    public let canSeek: Bool?
+    public let canFavorite: Bool?
+    public let canRepeat: Bool?
+    public let canShuffle: Bool?
+
     // MARK: - Lifecycle
 
     /// Creates a media playback snapshot.
@@ -668,7 +677,14 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
         isFavorite: Bool? = nil,
         volume: Double? = nil,
         activeOutputDeviceID: String? = nil,
-        queue: [MediaQueueItem]? = nil
+        queue: [MediaQueueItem]? = nil,
+        sessionID: String? = nil,
+        isHiResLossless: Bool? = nil,
+        isExplicit: Bool? = nil,
+        canSeek: Bool? = nil,
+        canFavorite: Bool? = nil,
+        canRepeat: Bool? = nil,
+        canShuffle: Bool? = nil
     ) {
 
         self.trackID               = trackID
@@ -691,6 +707,13 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
         self.volume                = volume
         self.activeOutputDeviceID  = activeOutputDeviceID
         self.queue                 = queue
+        self.sessionID             = sessionID
+        self.isHiResLossless       = isHiResLossless
+        self.isExplicit            = isExplicit
+        self.canSeek               = canSeek
+        self.canFavorite           = canFavorite
+        self.canRepeat             = canRepeat
+        self.canShuffle            = canShuffle
 
     }
 
@@ -1620,12 +1643,12 @@ public final class DefaultHostCapabilities:
 
     }
 
-    /// Stores `audio` in `currentOutput` and emits it on `onAudioDeviceChanged`.
+    /// Emits the route list even when it has no default. Legacy events keep their single output.
     ///
     /// - Parameter audio: The latest default audio output snapshot.
     public func pushAudioDevice(_ audio: AudioDeviceSnapshot) {
 
-        currentOutput = audio
+        currentOutput = audio.outputDevices?.contains(where: \.isCurrent) == false ? nil : audio
         onAudioDeviceChanged.emit(audio)
 
     }

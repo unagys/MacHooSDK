@@ -227,6 +227,13 @@ extension MacHooViewNode {
                 overlay: overlay.applyRecursive(patchMap: patchMap, matched: &matched)
             )
 
+        case .presentation(let style, let child, let detail):
+            return .presentation(
+                style: style,
+                child: child.applyRecursive(patchMap: patchMap, matched: &matched),
+                detail: detail?.applyRecursive(patchMap: patchMap, matched: &matched)
+            )
+
         case .contextMenu(let items, let child):
             return .contextMenu(
                 items: items,

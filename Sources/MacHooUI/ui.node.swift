@@ -234,6 +234,9 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
     /// Attaches a native macOS right-click context menu (`1...16` items) to a child subtree.
     case contextMenu(items: [MacHooMenuItem], child: MacHooViewNode)
 
+    /// Presents an optional anchored detail when the user activates the child.
+    case presentation(style: MacHooPresentation, child: MacHooViewNode, detail: MacHooViewNode? = nil)
+
     /// Renders a clickable native link restricted to safe URL schemes (`https`, `http`, `mailto`, `machoo`).
     case link(
         title: String,
@@ -975,6 +978,25 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
             }
             if let seekActionID { try Self.validateIdentifier(seekActionID, field: "mediaProgress seekActionID") }
             try color?.validate()
+
+        case .presentation(let style, let child, let detail):
+            guard (style.dialog != nil) == (detail != nil), (1...2).contains(style.lyricLines ?? 1) else {
+
+                throw .invalidPayload(reason: "Pair dialog and detail. Compact lyrics show one or two lines.")
+
+            }
+            for id in style.actionIDs { try Self.validateIdentifier(id, field: "presentation actionID") }
+            if let data = style.backdropData {
+
+                guard let bytes = Data(base64Encoded: data), !bytes.isEmpty, bytes.count <= 65_536 else {
+
+                    throw .invalidPayload(reason: "Backdrop requires up to 64 KiB of image data.")
+
+                }
+
+            }
+            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+            try detail?.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
 
         case .contextMenu(let items, let child):
             guard !items.isEmpty, items.count <= MacHooUIValidationLimits.maxContextMenuItems else {
