@@ -154,7 +154,7 @@ public extension MacHooEvents where Value == SystemBatterySnapshot {
         guard (1...100).contains(threshold) else { return .inert }
         return crossing(initial: false) { snapshot in
 
-            if onlyWhileDischarging && snapshot.isCharging { return false }
+            if onlyWhileDischarging && snapshot.isOnExternalPower { return false }
             return snapshot.percentage < threshold
 
         }
@@ -181,7 +181,7 @@ public extension MacHooEvents where Value == SystemBatterySnapshot? {
         return crossing(initial: false) { snapshot in
 
             guard let snapshot else { return false }
-            if onlyWhileDischarging && snapshot.isCharging { return false }
+            if onlyWhileDischarging && snapshot.isOnExternalPower { return false }
             return snapshot.percentage < threshold
 
         }
@@ -301,7 +301,7 @@ public extension MacHooState where Value == SystemBatterySnapshot? {
         return entering { snapshot in
 
             guard let snapshot else { return false }
-            if onlyWhileDischarging && snapshot.isCharging { return false }
+            if onlyWhileDischarging && snapshot.isOnExternalPower { return false }
             return snapshot.percentage < threshold
 
         }
@@ -331,6 +331,13 @@ public extension MacHooState where Value == SystemBatterySnapshot? {
     var chargingChanged: MacHooEvents<Bool> {
 
         map { $0?.isCharging }.changes.compactMap { $0 }
+
+    }
+
+    /// Emits adapter connection changes when the host reports them independently of charging.
+    var pluggedChanged: MacHooEvents<Bool> {
+
+        map { $0?.isPlugged }.changes.compactMap { $0 }
 
     }
 
@@ -789,8 +796,17 @@ public struct MacHooPower {
     /// Returns the latest battery charge percentage (`0...100`), or `nil` when unavailable or unauthorized.
     public var percentage: Int? { currentBattery?.percentage }
 
-    /// Returns whether external power is connected, or `nil` when unavailable or unauthorized.
+    /// Returns whether the battery is actively charging, or nil when unavailable or unauthorized.
     public var isCharging: Bool? { currentBattery?.isCharging }
+
+    /// Returns the adapter connection state, or nil when the host cannot report it.
+    public var isPlugged: Bool? { currentBattery?.isPlugged }
+
+    /// Estimated time remaining on battery in seconds, when reported.
+    public var timeRemainingSeconds: TimeInterval? { currentBattery?.timeRemainingSeconds }
+
+    /// Emits changes in external power without treating paused charging as an unplug.
+    public var pluggedChanged: MacHooEvents<Bool> { battery.pluggedChanged }
 
     /// Returns whether macOS Low Power Mode is enabled, or `nil` when unavailable or unauthorized.
     public var isLowPowerMode: Bool? { currentBattery?.isLowPowerMode }

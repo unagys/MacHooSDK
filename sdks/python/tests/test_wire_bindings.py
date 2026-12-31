@@ -429,6 +429,16 @@ class PythonWire18BindingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_node(pres_node, protocol_version="1.6.0")
 
+    def test_battery_event_preserves_optional_power_fields(self) -> None:
+        legacy = {"percentage": 80, "isCharging": False, "isLowPowerMode": False}
+        for value in (
+            legacy,
+            {**legacy, "isPlugged": True, "chargeFraction": 0.803},
+            {**legacy, "isPlugged": False, "timeRemainingSeconds": 1800},
+        ):
+            data = base64.b64encode(json.dumps(value).encode()).decode()
+            self.assertEqual(decode_host_event_data({"kind": "batteryChanged", "data": data}), value)
+
     def test_permission_report_optional_semantics_and_weather_alias(self) -> None:
         report = PermissionReport(["ipc", "systemEvents", "mediaControl", "surfaceOverride"])
         # Nil grants mean unknown, never denied.

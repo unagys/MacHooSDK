@@ -65,6 +65,24 @@ When a host reports grants, it sends a targeted `host.event` with `kind: "permis
 - **Fail-closed malformed updates:** an undecodable or oversized (`> 128` items) `permissionsChanged` update fails closed to an empty grant set (distinct from `nil`/unknown).
 - **Correlated reply safety:** hosts may send `host.event` (including the initial `permissionsChanged`) before replying with `ack` to `handshake`. Clients must match replies by `inReplyTo` rather than assuming the next frame on the socket is an `ack`.
 
+### Battery events
+
+`batteryChanged` requires `systemEvents`. Its decoded body retains the original `percentage` (integer
+from 0 to 100), `isCharging` and `isLowPowerMode` fields. Clients accept these optional additions.
+
+| Field | Meaning when present |
+| --- | --- |
+| `isPlugged` | External power is connected. Charging may be paused even while connected. |
+| `chargeFraction` | Raw charge in 0 through 1, rounded to the same displayed percentage. |
+| `timeRemainingSeconds` | Positive, finite estimate of remaining runtime on battery. |
+
+Omission means unknown. A legacy client can ignore the additional keys. For example, the following
+sample shows a laptop on external power while charging is paused.
+
+```json
+{"percentage":80,"isCharging":false,"isLowPowerMode":false,"isPlugged":true,"chargeFraction":0.803}
+```
+
 ## Typed Service Bindings (`.binding`, Wire 1.8.0)
 
 Wire `1.8.0` adds the closed `MacHooViewNode.binding` case so extensions can render host-resolved service data and controls without per-sample IPC subscriptions, arbitrary expression evaluation, or dynamic function lookup.

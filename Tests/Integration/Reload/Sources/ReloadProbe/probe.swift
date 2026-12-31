@@ -35,6 +35,15 @@ struct ProbeMain {
                 let reading: SystemBatterySnapshot
                 if let initial = state.current { reading = initial }
                 else { reading = try await state.changes.compactMap { $0 }.wait(timeout: .seconds(5)) }
+                if let report = ProcessInfo.processInfo.environment["MACHOO_POWER_SNAPSHOT"] {
+
+                    try JSONEncoder().encode(reading).write(to: URL(fileURLWithPath: report), options: .atomic)
+                    try await services.show(
+                        .expandedPanel, id: "live", title: "Power",
+                        node: .binding(spec: .text(source: .batteryPercentage))
+                    )
+
+                }
                 try await services.show(
                     .expandedPanel, id: "charge", title: "Battery", node: .text(value: "\(reading.percentage)%")
                 )

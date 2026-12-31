@@ -61,6 +61,14 @@ The local server leaves decisions unknown when no provider is configured.
 The convenience states `services.battery` and `services.connectedDevices` enforce the same permissions
 as `services.power.battery` and `services.accessories.all`.
 
+The provider reports active charging and adapter connection independently. A full battery or an
+optimized charging pause can have `isPlugged == true` and `isCharging == false`. Use
+`services.power.pluggedChanged` for cable transitions and `chargingChanged` for charging transitions.
+An older host may omit the adapter state. In that case `isPlugged` stays nil and
+`below(_:onlyWhileDischarging:)` falls back to the older charging flag. When available,
+`chargeFraction` preserves the unrounded reading and `timeRemainingSeconds` estimates time on battery.
+Neither field starts a second power observer.
+
 ## Subscription lifetime
 
 - **Lazy subscriptions:** Constructing facades or chained projections attaches zero listeners to host signals until `.connect`, `.once`, `.connectAsync`, `.wait`, or `.observe` is called.
