@@ -533,6 +533,9 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
 
     // MARK: - Properties
 
+    /// Optional stable host-assigned track identifier used to correlate commands and detect track changes.
+    public let trackID: String?
+
     /// Indicates whether playback is actively progressing.
     public let isPlaying: Bool
 
@@ -548,11 +551,47 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
     /// The total item duration in seconds.
     public let duration: TimeInterval
 
-    /// The current playback position in seconds.
+    /// The current playback position in seconds at `clockAnchorEpoch` (when set).
     public let elapsed: TimeInterval
 
-    /// The optional compressed artwork image bytes kept in memory only.
+    /// Optional Unix epoch timestamp when `elapsed` was sampled, enabling zero-IPC local clock progression.
+    public let clockAnchorEpoch: Double?
+
+    /// Playback speed multiplier (`1.0` for normal speed, `0.0` when paused).
+    public let playbackRate: Double?
+
+    /// Monotonic counter incremented on seeks or timeline discontinuities so local clocks resync immediately.
+    public let discontinuitySequence: UInt64?
+
+    /// The optional compressed artwork image bytes kept in memory only (host-bounded size).
     public let artworkData: Data?
+
+    /// Optional opaque host reference for animated/motion artwork (for example a stream or cache key).
+    public let artworkMotionReference: String?
+
+    /// Indicates whether the active track is playing in Lossless audio quality.
+    public let isLossless: Bool?
+
+    /// Indicates whether the active track is playing in Spatial Audio / Dolby Atmos.
+    public let isDolbyAtmos: Bool?
+
+    /// Optional active repeat mode reported by the media controller.
+    public let repeatMode: MediaRepeatMode?
+
+    /// Optional shuffle state reported by the media controller.
+    public let isShuffled: Bool?
+
+    /// Optional favorite/loved status for the current track.
+    public let isFavorite: Bool?
+
+    /// Optional player output volume (`0.0...1.0`).
+    public let volume: Double?
+
+    /// Optional active audio output device identifier.
+    public let activeOutputDeviceID: String?
+
+    /// Optional upcoming queue items exposed by the active player.
+    public let queue: [MediaQueueItem]?
 
     // MARK: - Lifecycle
 
@@ -566,6 +605,19 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
     ///   - duration: The total duration in seconds; defaults to `0`.
     ///   - elapsed: The elapsed playback time in seconds; defaults to `0`.
     ///   - artworkData: Optional compressed artwork image data.
+    ///   - artworkMotionReference: Optional opaque host reference for animated/motion artwork.
+    ///   - trackID: Optional stable track identifier for command correlation and change detection.
+    ///   - clockAnchorEpoch: Optional Unix epoch timestamp anchoring `elapsed` for zero-IPC clock ticks.
+    ///   - playbackRate: Optional playback rate multiplier.
+    ///   - discontinuitySequence: Optional seek/discontinuity counter.
+    ///   - isLossless: Optional Lossless badge flag.
+    ///   - isDolbyAtmos: Optional Dolby Atmos badge flag.
+    ///   - repeatMode: Optional active repeat mode.
+    ///   - isShuffled: Optional shuffle toggle state.
+    ///   - isFavorite: Optional track favorite state.
+    ///   - volume: Optional normalized player volume (`0...1`).
+    ///   - activeOutputDeviceID: Optional active audio output device identifier.
+    ///   - queue: Optional upcoming queue items.
     public init(
         isPlaying: Bool,
         title: String,
@@ -573,16 +625,42 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
         album: String? = nil,
         duration: TimeInterval = 0,
         elapsed: TimeInterval = 0,
-        artworkData: Data? = nil
+        artworkData: Data? = nil,
+        artworkMotionReference: String? = nil,
+        trackID: String? = nil,
+        clockAnchorEpoch: Double? = nil,
+        playbackRate: Double? = nil,
+        discontinuitySequence: UInt64? = nil,
+        isLossless: Bool? = nil,
+        isDolbyAtmos: Bool? = nil,
+        repeatMode: MediaRepeatMode? = nil,
+        isShuffled: Bool? = nil,
+        isFavorite: Bool? = nil,
+        volume: Double? = nil,
+        activeOutputDeviceID: String? = nil,
+        queue: [MediaQueueItem]? = nil
     ) {
 
-        self.isPlaying   = isPlaying
-        self.title       = title
-        self.artist      = artist
-        self.album       = album
-        self.duration    = duration
-        self.elapsed     = elapsed
-        self.artworkData = artworkData
+        self.trackID               = trackID
+        self.isPlaying             = isPlaying
+        self.title                 = title
+        self.artist                = artist
+        self.album                 = album
+        self.duration              = duration
+        self.elapsed               = elapsed
+        self.clockAnchorEpoch      = clockAnchorEpoch
+        self.playbackRate          = playbackRate
+        self.discontinuitySequence = discontinuitySequence
+        self.artworkData           = artworkData
+        self.artworkMotionReference = artworkMotionReference
+        self.isLossless            = isLossless
+        self.isDolbyAtmos          = isDolbyAtmos
+        self.repeatMode            = repeatMode
+        self.isShuffled            = isShuffled
+        self.isFavorite            = isFavorite
+        self.volume                = volume
+        self.activeOutputDeviceID  = activeOutputDeviceID
+        self.queue                 = queue
 
     }
 
@@ -602,7 +680,7 @@ public enum MediaTransportCommand: String, CaseIterable, Sendable, Hashable, Cod
 
 }
 
-/// Provides host-observed media playback state and transport control dispatch.
+/// Provides host-observed media playback state, word-timed lyrics, and confirmed transport control dispatch.
 @MainActor
 public protocol MediaCapability: AnyObject {
 
@@ -612,12 +690,64 @@ public protocol MediaCapability: AnyObject {
     /// Emits whenever the host's playback snapshot updates or clears.
     var onPlaybackChanged: MacHooSignal<MediaPlaybackSnapshot?> { get }
 
-    /// Sends a transport command to the host's active media controller.
+    /// The latest word-timed lyrics snapshot for the active track, or `nil` when unavailable.
+    var currentLyrics: MediaLyricsSnapshot? { get }
+
+    /// Emits whenever word-timed lyrics load, update, or clear on track change.
+    var onLyricsChanged: MacHooSignal<MediaLyricsSnapshot?> { get }
+
+    /// Emits confirmed readback results for correlated `MediaCommandRequest` invocations.
+    var onCommandResult: MacHooSignal<MediaCommandResult> { get }
+
+    /// Sends a legacy transport command to the host's active media controller.
     ///
     /// - Parameter command: The transport action to trigger.
     ///
     /// - Throws: Any host or IPC error if the command fails to dispatch.
     func sendTransportCommand(_ command: MediaTransportCommand) async throws
+
+    /// Sends a correlated typed `MediaCommandRequest` and awaits confirmed readback without automatic retries.
+    ///
+    /// - Parameter request: Correlated command request carrying optional `expectedTrackID` guard.
+    ///
+    /// - Returns: The host's confirmed `MediaCommandResult`.
+    func sendCommand(_ request: MediaCommandRequest) async throws -> MediaCommandResult
+
+}
+
+public extension MediaCapability {
+
+    /// Default `nil` lyrics snapshot for v1.x conformers.
+    var currentLyrics: MediaLyricsSnapshot? { nil }
+
+    /// Default no-op lyrics signal for v1.x conformers.
+    var onLyricsChanged: MacHooSignal<MediaLyricsSnapshot?> { DefaultHostCapabilities.noop.onLyricsChanged }
+
+    /// Default no-op command readback signal for v1.x conformers.
+    var onCommandResult: MacHooSignal<MediaCommandResult> { DefaultHostCapabilities.noop.onCommandResult }
+
+    /// Default adapter routing basic transport commands through `sendTransportCommand(_:)`.
+    func sendCommand(_ request: MediaCommandRequest) async throws -> MediaCommandResult {
+
+        switch request.action {
+        case .playPause:
+            try await sendTransportCommand(.playPause)
+            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+        case .nextTrack:
+            try await sendTransportCommand(.nextTrack)
+            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+        case .previousTrack:
+            try await sendTransportCommand(.previousTrack)
+            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+        default:
+            return MediaCommandResult(
+                requestID: request.requestID,
+                status: .rejected,
+                reason: "Host media bridge does not support extended command \(request.action)."
+            )
+        }
+
+    }
 
 }
 
@@ -779,14 +909,38 @@ public protocol HostCapabilities: AnyObject {
     /// The declarative surface, contribution, and MCP publishing capability.
     var surfaces: any SurfacePublishingCapability { get }
 
+    /// The plugin-scoped macOS Keychain secrets capability.
+    var secrets: any SecretsCapability { get }
+
+    /// The host-mediated OAuth2 PKCE authentication capability.
+    var oauth: any OAuthCapability { get }
+
+    /// The centralized global hotkey registration capability.
+    var hotkeys: any HotkeyCapability { get }
+
+    /// The scoped active-window inspection and snap/tile capability.
+    var windowControl: any WindowControlCapability { get }
+
+    /// The host-mediated native file dialog capability.
+    var fileDialog: any FileDialogCapability { get }
+
+    /// The read-only connected Bluetooth/USB/Thunderbolt devices capability.
+    var devices: any DevicesCapability { get }
+
+    /// The opt-in on-device AI text assist capability.
+    var aiAssist: any AIAssistCapability { get }
+
+    /// The typed inter-extension intent broker capability.
+    var extensionIntents: any ExtensionIntentsCapability { get }
+
 }
 
 // MARK: - HostCapabilities Defaults
 
 public extension HostCapabilities {
 
-    // Default v1.1 capabilities to the shared no-op instance so existing v1.0 host conformers
-    // stay source-compatible without writing nine empty stub implementations.
+    // Default v1.1+ and v2.0 capabilities to the shared no-op instance so existing host conformers
+    // stay source-compatible without writing empty stub implementations.
 
     /// Returns the shared no-op clipboard capability fallback.
     var clipboard: any ClipboardCapability { DefaultHostCapabilities.noop }
@@ -814,6 +968,30 @@ public extension HostCapabilities {
 
     /// Returns the shared no-op declarative surface publishing capability fallback.
     var surfaces: any SurfacePublishingCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op Keychain secrets capability fallback.
+    var secrets: any SecretsCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op OAuth2 PKCE capability fallback.
+    var oauth: any OAuthCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op global hotkeys capability fallback.
+    var hotkeys: any HotkeyCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op window control capability fallback.
+    var windowControl: any WindowControlCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op file dialog capability fallback.
+    var fileDialog: any FileDialogCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op connected devices capability fallback.
+    var devices: any DevicesCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op on-device AI assist capability fallback.
+    var aiAssist: any AIAssistCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op inter-extension intents capability fallback.
+    var extensionIntents: any ExtensionIntentsCapability { DefaultHostCapabilities.noop }
 
 }
 
@@ -843,7 +1021,15 @@ public final class DefaultHostCapabilities:
     AudioDeviceCapability,
     URLRouteCapability,
     ShortcutsCapability,
-    SurfacePublishingCapability
+    SurfacePublishingCapability,
+    SecretsCapability,
+    OAuthCapability,
+    HotkeyCapability,
+    WindowControlCapability,
+    FileDialogCapability,
+    DevicesCapability,
+    AIAssistCapability,
+    ExtensionIntentsCapability
 {
 
     // MARK: - Shared Fallback
@@ -913,6 +1099,30 @@ public final class DefaultHostCapabilities:
     /// Returns `self` as `SurfacePublishingCapability`.
     public var surfaces: any SurfacePublishingCapability { self }
 
+    /// Returns `self` as `SecretsCapability`.
+    public var secrets: any SecretsCapability { self }
+
+    /// Returns `self` as `OAuthCapability`.
+    public var oauth: any OAuthCapability { self }
+
+    /// Returns `self` as `HotkeyCapability`.
+    public var hotkeys: any HotkeyCapability { self }
+
+    /// Returns `self` as `WindowControlCapability`.
+    public var windowControl: any WindowControlCapability { self }
+
+    /// Returns `self` as `FileDialogCapability`.
+    public var fileDialog: any FileDialogCapability { self }
+
+    /// Returns `self` as `DevicesCapability`.
+    public var devices: any DevicesCapability { self }
+
+    /// Returns `self` as `AIAssistCapability`.
+    public var aiAssist: any AIAssistCapability { self }
+
+    /// Returns `self` as `ExtensionIntentsCapability`.
+    public var extensionIntents: any ExtensionIntentsCapability { self }
+
     // MARK: - System Events State & Signals
 
     /// The latest observed Caps Lock state, or `nil` if unobserved.
@@ -971,6 +1181,69 @@ public final class DefaultHostCapabilities:
 
     /// The hook invoked by `sendTransportCommand(_:)`.
     public var onMediaCommand: (@MainActor (MediaTransportCommand) async throws -> Void)?
+
+    /// The latest word-timed lyrics snapshot, or `nil` when unavailable.
+    public private(set) var currentLyrics: MediaLyricsSnapshot?
+
+    /// Emits when `pushMediaLyrics(_:)` updates `currentLyrics`.
+    public let onLyricsChanged = MacHooSignal<MediaLyricsSnapshot?>()
+
+    /// Emits when `pushMediaCommandResult(_:)` delivers confirmed readback for a media write.
+    public let onCommandResult = MacHooSignal<MediaCommandResult>()
+
+    /// The hook invoked by `sendCommand(_:)`.
+    public var onMediaCommandRequest: (@MainActor (MediaCommandRequest) async throws -> MediaCommandResult)?
+
+    // MARK: - Power Capabilities v2 State, Signals & Hooks
+
+    /// Emits when `pushLauncherQuery(_:)` delivers a debounced live Launcher search query.
+    public let onLauncherQuery = MacHooSignal<LauncherQueryEvent>()
+
+    /// The hook invoked by `submitLauncherResults(_:)`.
+    public var onSubmitLauncherResults: (@MainActor (LauncherQueryResultPayload) async throws -> Void)?
+
+    /// The hooks invoked by `SecretsCapability`.
+    public var onReadSecret: (@MainActor (String) async throws -> String?)?
+    public var onWriteSecret: (@MainActor (String, String) async throws -> Void)?
+    public var onDeleteSecret: (@MainActor (String) async throws -> Void)?
+
+    /// The hooks invoked by `OAuthCapability`.
+    public var onAuthorizeOAuth: (@MainActor (OAuthTokenRequest) async throws -> OAuthTokenStatus)?
+    public var onOAuthStatus: (@MainActor (String) async throws -> OAuthTokenStatus)?
+    public var onRevokeOAuth: (@MainActor (String) async throws -> Void)?
+
+    /// Emits when `pushHotkeyTriggered(_:)` fires a registered global hotkey.
+    public let onHotkeyTriggered = MacHooSignal<HotkeyTriggeredEvent>()
+
+    /// The hooks invoked by `HotkeyCapability`.
+    public var onRegisterHotkey: (@MainActor (HotkeyBinding) async throws -> Void)?
+    public var onUnregisterHotkey: (@MainActor (String) async throws -> Void)?
+
+    /// The hooks invoked by `WindowControlCapability`.
+    public var onQueryActiveWindow: (@MainActor () async throws -> WindowFrameSnapshot?)?
+    public var onPerformWindowSnap: (@MainActor (WindowSnapAction) async throws -> Void)?
+
+    /// The hook invoked by `FileDialogCapability`.
+    public var onPresentFileDialog: (@MainActor (FileDialogRequest) async throws -> FileDialogResult)?
+
+    /// Currently connected accessories reported by `pushConnectedDevices(_:)`.
+    public private(set) var connectedDevices: [ConnectedDeviceSnapshot] = []
+
+    /// Emits when `pushConnectedDevices(_:)` updates `connectedDevices`.
+    public let onDevicesChanged = MacHooSignal<[ConnectedDeviceSnapshot]>()
+
+    /// Indicates whether on-device AI assist is available in this host environment.
+    public var isAvailable: Bool = false
+
+    /// The hook invoked by `AIAssistCapability.run(_:)`.
+    public var onRunAIAssist: (@MainActor (AIAssistRequest) async throws -> AIAssistResponse)?
+
+    /// Emits when `pushExtensionIntent(_:)` routes an incoming inter-extension intent.
+    public let onIntentInvoked = MacHooSignal<ExtensionIntentInvocation>()
+
+    /// The hooks invoked by `ExtensionIntentsCapability`.
+    public var onInvokeExtensionIntent: (@MainActor (ExtensionIntentInvocation) async throws -> ExtensionIntentResult)?
+    public var onSubmitExtensionIntentResult: (@MainActor (ExtensionIntentResult) async throws -> Void)?
 
     // MARK: - Weather & Haptics State, Signals & Hooks
 
@@ -1615,6 +1888,205 @@ public final class DefaultHostCapabilities:
 
         try result.validate()
         if let onSubmitMCPResult { try await onSubmitMCPResult(result) }
+
+    }
+
+    /// Validates `payload` and invokes `onSubmitLauncherResults`.
+    ///
+    /// - Parameter payload: Dynamic Launcher query results payload.
+    public func submitLauncherResults(_ payload: LauncherQueryResultPayload) async throws {
+
+        try payload.validate()
+        if let onSubmitLauncherResults { try await onSubmitLauncherResults(payload) }
+
+    }
+
+    /// Dispatches a correlated `MediaCommandRequest` through `onMediaCommandRequest` or legacy transport fallback.
+    ///
+    /// - Parameter request: Typed media command request.
+    ///
+    /// - Returns: Confirmed `MediaCommandResult`.
+    public func sendCommand(_ request: MediaCommandRequest) async throws -> MediaCommandResult {
+
+        if let onMediaCommandRequest {
+
+            let result = try await onMediaCommandRequest(request)
+            onCommandResult.emit(result)
+            return result
+
+        }
+        switch request.action {
+        case .playPause:
+            try await sendTransportCommand(.playPause)
+            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+        case .nextTrack:
+            try await sendTransportCommand(.nextTrack)
+            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+        case .previousTrack:
+            try await sendTransportCommand(.previousTrack)
+            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+        default:
+            return MediaCommandResult(
+                requestID: request.requestID,
+                status: .rejected,
+                reason: "Host media bridge has no extended command handler."
+            )
+        }
+
+    }
+
+    /// Stores `lyrics` in `currentLyrics` and emits it on `onLyricsChanged`.
+    public func pushMediaLyrics(_ lyrics: MediaLyricsSnapshot?) {
+
+        currentLyrics = lyrics
+        onLyricsChanged.emit(lyrics)
+
+    }
+
+    /// Emits a confirmed `MediaCommandResult` on `onCommandResult`.
+    public func pushMediaCommandResult(_ result: MediaCommandResult) {
+
+        onCommandResult.emit(result)
+
+    }
+
+    /// Emits a live Launcher search query on `onLauncherQuery`.
+    public func pushLauncherQuery(_ event: LauncherQueryEvent) {
+
+        onLauncherQuery.emit(event)
+
+    }
+
+    /// Emits a global hotkey event on `onHotkeyTriggered`.
+    public func pushHotkeyTriggered(_ event: HotkeyTriggeredEvent) {
+
+        onHotkeyTriggered.emit(event)
+
+    }
+
+    /// Replaces `connectedDevices` and emits on `onDevicesChanged`.
+    public func pushConnectedDevices(_ devices: [ConnectedDeviceSnapshot]) {
+
+        connectedDevices = devices
+        onDevicesChanged.emit(devices)
+
+    }
+
+    /// Emits an incoming inter-extension intent invocation on `onIntentInvoked`.
+    public func pushExtensionIntent(_ invocation: ExtensionIntentInvocation) {
+
+        onIntentInvoked.emit(invocation)
+
+    }
+
+    /// Reads a scoped secret via `onReadSecret`.
+    public func readSecret(forKey key: String) async throws -> String? {
+
+        try await onReadSecret?(key)
+
+    }
+
+    /// Writes a scoped secret via `onWriteSecret`.
+    public func writeSecret(_ value: String, forKey key: String) async throws {
+
+        try await onWriteSecret?(value, key)
+
+    }
+
+    /// Deletes a scoped secret via `onDeleteSecret`.
+    public func deleteSecret(forKey key: String) async throws {
+
+        try await onDeleteSecret?(key)
+
+    }
+
+    /// Initiates OAuth2 PKCE authorization via `onAuthorizeOAuth`.
+    public func authorize(_ request: OAuthTokenRequest) async throws -> OAuthTokenStatus {
+
+        try request.validate()
+        if let onAuthorizeOAuth { return try await onAuthorizeOAuth(request) }
+        return OAuthTokenStatus(providerID: request.providerID, isAuthorized: false)
+
+    }
+
+    /// Queries OAuth token status via `onOAuthStatus`.
+    public func tokenStatus(for providerID: String) async throws -> OAuthTokenStatus {
+
+        if let onOAuthStatus { return try await onOAuthStatus(providerID) }
+        return OAuthTokenStatus(providerID: providerID, isAuthorized: false)
+
+    }
+
+    /// Revokes OAuth tokens via `onRevokeOAuth`.
+    public func revoke(providerID: String) async throws {
+
+        try await onRevokeOAuth?(providerID)
+
+    }
+
+    /// Validates and registers a global hotkey via `onRegisterHotkey`.
+    public func registerHotkey(_ binding: HotkeyBinding) async throws {
+
+        try binding.validate()
+        try await onRegisterHotkey?(binding)
+
+    }
+
+    /// Unregisters a global hotkey via `onUnregisterHotkey`.
+    public func unregisterHotkey(id: String) async throws {
+
+        try await onUnregisterHotkey?(id)
+
+    }
+
+    /// Queries active window geometry via `onQueryActiveWindow`.
+    public func activeWindowFrame() async throws -> WindowFrameSnapshot? {
+
+        try await onQueryActiveWindow?()
+
+    }
+
+    /// Applies a window snap command via `onPerformWindowSnap`.
+    public func performSnap(_ action: WindowSnapAction) async throws {
+
+        try await onPerformWindowSnap?(action)
+
+    }
+
+    /// Presents a scoped file dialog via `onPresentFileDialog`.
+    public func presentFileDialog(_ request: FileDialogRequest) async throws -> FileDialogResult {
+
+        if let onPresentFileDialog { return try await onPresentFileDialog(request) }
+        return FileDialogResult(cancelled: true)
+
+    }
+
+    /// Validates and runs an on-device AI assist task via `onRunAIAssist`.
+    public func run(_ request: AIAssistRequest) async throws -> AIAssistResponse {
+
+        try request.validate()
+        if let onRunAIAssist { return try await onRunAIAssist(request) }
+        return AIAssistResponse(outputText: "", isOnDevice: false)
+
+    }
+
+    /// Invokes a peer extension intent via `onInvokeExtensionIntent`.
+    public func invokeIntent(_ invocation: ExtensionIntentInvocation) async throws -> ExtensionIntentResult {
+
+        if let onInvokeExtensionIntent { return try await onInvokeExtensionIntent(invocation) }
+        return ExtensionIntentResult(
+            invocationID: invocation.invocationID,
+            pluginID: invocation.targetPluginID,
+            isError: true,
+            errorMessage: "No inter-extension intent router is attached to this host."
+        )
+
+    }
+
+    /// Submits an inter-extension intent result via `onSubmitExtensionIntentResult`.
+    public func submitIntentResult(_ result: ExtensionIntentResult) async throws {
+
+        try await onSubmitExtensionIntentResult?(result)
 
     }
 

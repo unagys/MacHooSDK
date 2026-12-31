@@ -372,6 +372,9 @@ public protocol SurfacePublishingCapability: AnyObject {
     /// Emits when the host invokes an MCP tool registered by this plugin.
     var onMCPToolInvoked: MacHooSignal<MCPToolInvocationEvent> { get }
 
+    /// Emits when the host broadcasts a debounced live Launcher search query.
+    var onLauncherQuery: MacHooSignal<LauncherQueryEvent> { get }
+
     /// Publishes or replaces a full declarative surface tree in the host.
     ///
     /// - Parameter surface: The validated surface upsert payload.
@@ -395,7 +398,7 @@ public protocol SurfacePublishingCapability: AnyObject {
     /// - Throws: Any host or IPC transport error.
     func dismissSurface(id surfaceID: String?, kind: MacHooSurfaceKind?) async throws
 
-    /// Synchronizes the plugin's full set of launcher, action-ring, and MCP tool contributions.
+    /// Synchronizes the plugin's full set of launcher, action-ring, MCP tool, drop-action, and intent contributions.
     ///
     /// - Parameter payload: The validated contribution sync snapshot.
     ///
@@ -408,5 +411,22 @@ public protocol SurfacePublishingCapability: AnyObject {
     ///
     /// - Throws: `MacHooError` if validation fails, or any host/IPC transport error.
     func submitMCPResult(_ result: MCPToolResultPayload) async throws
+
+    /// Submits dynamic search results in response to a live `LauncherQueryEvent`.
+    ///
+    /// - Parameter payload: The validated Launcher query result payload.
+    ///
+    /// - Throws: `MacHooError` if validation fails, or any host/IPC transport error.
+    func submitLauncherResults(_ payload: LauncherQueryResultPayload) async throws
+
+}
+
+public extension SurfacePublishingCapability {
+
+    /// Default no-op Launcher query signal for v1.x conformers.
+    var onLauncherQuery: MacHooSignal<LauncherQueryEvent> { DefaultHostCapabilities.noop.onLauncherQuery }
+
+    /// Default no-op dynamic Launcher submission for v1.x conformers.
+    func submitLauncherResults(_ payload: LauncherQueryResultPayload) async throws {}
 
 }

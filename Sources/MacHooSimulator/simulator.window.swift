@@ -24,6 +24,94 @@ public final class MacHooSimulatorModel {
     /// A Boolean value indicating whether Reduced Motion is enabled in the simulated environment.
     public var prefersReducedMotion = false
 
+    /// Simulated battery percentage pushed to connected plugins (`0...100`).
+    public var simulatedBatteryPercent: Double = 82
+
+    /// Simulated CPU percentage pushed to connected plugins (`0...100`).
+    public var simulatedCPUPercent: Double = 14
+
+    /// Simulated screen-lock toggle pushed to connected plugins.
+    public var simulatedScreenLocked = false
+
+    /// Simulated display-sleep toggle pushed to connected plugins.
+    public var simulatedDisplayAsleep = false
+
+    /// Live Launcher query text broadcast to plugins supporting dynamic search.
+    public var launcherQueryText = ""
+
+    /// Flags `true` when an active Dynamic Island activity requests an unsafe layout across the camera pill.
+    public var hasCameraCutoutCollisionWarning: Bool {
+
+        guard surfaceKind == .dynamicIsland else { return false }
+        return server.activeActivities.contains { $0.cameraCutoutLayout == .automatic && tier == .compact }
+
+    }
+
+    /// Broadcasts the current simulated battery snapshot to connected plugins.
+    public func broadcastSimulatedBattery() {
+
+        if let event = try? HostEventPayload.encode(
+            kind: .batteryChanged,
+            value: SystemBatterySnapshot(percentage: Int(simulatedBatteryPercent.rounded()), isCharging: false)
+        ) {
+
+            server.broadcastEvent(event)
+
+        }
+
+    }
+
+    /// Broadcasts the current simulated CPU/memory stats snapshot to connected plugins.
+    public func broadcastSimulatedStats() {
+
+        if let event = try? HostEventPayload.encode(
+            kind: .systemStatsChanged,
+            value: SystemStatsSnapshot(
+                cpuPercent: simulatedCPUPercent,
+                memoryUsedMB: 6_400,
+                memoryTotalMB: 16_384,
+                thermalState: simulatedCPUPercent > 80 ? "serious" : "nominal"
+            )
+        ) {
+
+            server.broadcastEvent(event)
+
+        }
+
+    }
+
+    /// Broadcasts a debounced live Launcher query event to connected plugins.
+    public func broadcastLauncherQuery() {
+
+        let trimmed = launcherQueryText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let event = try? HostEventPayload.encode(kind: .launcherQuery, value: LauncherQueryEvent(query: trimmed)) {
+
+            server.broadcastEvent(event)
+
+        }
+
+    }
+
+    /// Broadcasts a synthetic file-drop event to connected plugins for rapid Shelf testing.
+    public func broadcastSyntheticFileDrop() {
+
+        if let event = try? HostEventPayload.encode(
+            kind: .shelfFileDropped,
+            value: ShelfFileDropEvent(
+                surfaceID: "shelf",
+                dropZoneID: "drop",
+                dropToken: UUID().uuidString,
+                filePaths: ["/tmp/machoo-sim-sample.png"]
+            )
+        ) {
+
+            server.broadcastEvent(event)
+
+        }
+
+    }
+
     // MARK: - Lifecycle
 
     /// Creates a simulator model configured to listen on the specified Unix domain socket URL.
@@ -145,6 +233,7 @@ public struct MacHooSimulatorView: View {
 
                         Text("Hardware Notch").tag(NotchSurfaceKind.hardwareNotch)
                         Text("Dynamic Island").tag(NotchSurfaceKind.dynamicIsland)
+                        Text("Notchless").tag(NotchSurfaceKind.floating)
 
                     }
                     .pickerStyle(.segmented)
@@ -164,6 +253,13 @@ public struct MacHooSimulatorView: View {
 
                     Toggle("Camera Cutout Guide", isOn: $model.showCameraGuide)
                     Toggle("Reduce Motion", isOn: $model.prefersReducedMotion)
+                    if model.hasCameraCutoutCollisionWarning {
+
+                        Label("Camera Keepout Risk", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.red)
+
+                    }
                     Spacer()
                     Text("Connected: \(model.server.connectedPlugins.count) · Gen #\(model.server.reloadGeneration)")
                         .font(.system(size: 11, design: .monospaced))
@@ -171,11 +267,72 @@ public struct MacHooSimulatorView: View {
 
                 }
 
+                Divider()
+
+                // Interactive host-event simulation controls (Simulator v2)
+                HStack(spacing: 12) {
+
+                    HStack(spacing: 6) {
+
+                        Text("Battery \(Int(model.simulatedBatteryPercent))%")
+                            .font(.caption.monospacedDigit())
+                        Slider(value: $model.simulatedBatteryPercent, in: 5...100, step: 1)
+                            .frame(width: 90)
+                            .onChange(of: model.simulatedBatteryPercent) { _, _ in model.broadcastSimulatedBattery() }
+
+                    }
+
+                    HStack(spacing: 6) {
+
+                        Text("CPU \(Int(model.simulatedCPUPercent))%")
+                            .font(.caption.monospacedDigit())
+                        Slider(value: $model.simulatedCPUPercent, in: 0...100, step: 1)
+                            .frame(width: 90)
+                            .onChange(of: model.simulatedCPUPercent) { _, _ in model.broadcastSimulatedStats() }
+
+                    }
+
+                    Toggle("Locked", isOn: $model.simulatedScreenLocked)
+                        .onChange(of: model.simulatedScreenLocked) { _, locked in
+                            if let event = try? HostEventPayload.encode(kind: .screenLockChanged, value: locked) {
+
+                                model.server.broadcastEvent(event)
+
+                            }
+                        }
+
+                    Toggle("Asleep", isOn: $model.simulatedDisplayAsleep)
+                        .onChange(of: model.simulatedDisplayAsleep) { _, asleep in
+                            if let event = try? HostEventPayload.encode(kind: .displaySleepChanged, value: asleep) {
+
+                                model.server.broadcastEvent(event)
+
+                            }
+                        }
+
+                }
+
+                HStack(spacing: 10) {
+
+                    TextField("Simulate Launcher query…", text: $model.launcherQueryText)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { model.broadcastLauncherQuery() }
+
+                    Button("Query") { model.broadcastLauncherQuery() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                    Button("Drop Sample File") { model.broadcastSyntheticFileDrop() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                }
+
             }
             .padding(16)
 
         }
-        .frame(minWidth: 540, minHeight: 280)
+        .frame(minWidth: 620, minHeight: 380)
 
     }
 

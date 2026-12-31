@@ -204,6 +204,40 @@ public final class MacHooOutOfProcessRunner {
             try result.validate()
             try self?.client.send(MacHooWireMessage(payload: .mcpResult(result)))
         }
+        capabilities.onSubmitLauncherResults = { [weak self] payload in
+            try payload.validate()
+            try self?.client.send(MacHooWireMessage(payload: .launcherResult(payload)))
+        }
+        capabilities.onSubmitExtensionIntentResult = { [weak self] result in
+            try self?.client.send(MacHooWireMessage(payload: .extensionIntentResult(result)))
+        }
+        capabilities.onRegisterHotkey = { [weak self] binding in
+            try binding.validate()
+            try self?.sendCapabilityRequest(
+                pluginID: pluginID,
+                action: "hotkey.register",
+                arguments: [
+                    "id": binding.id,
+                    "title": binding.title,
+                    "key": binding.key,
+                    "modifiers": binding.modifiers.joined(separator: ",")
+                ]
+            )
+        }
+        capabilities.onUnregisterHotkey = { [weak self] id in
+            try self?.sendCapabilityRequest(
+                pluginID: pluginID,
+                action: "hotkey.unregister",
+                arguments: ["id": id]
+            )
+        }
+        capabilities.onPerformWindowSnap = { [weak self] snap in
+            try self?.sendCapabilityRequest(
+                pluginID: pluginID,
+                action: "window.snap",
+                arguments: ["action": snap.rawValue]
+            )
+        }
 
         let bridgeContext = IPCPluginContext(
             pluginID: manifest.id,
@@ -279,14 +313,33 @@ public final class MacHooOutOfProcessRunner {
         // runs, and skip .activityDismiss on reload so the notch keeps painting across process exit.
         if preparingForReload {
 
-            if let reloadStateURL, let stateData = plugin.captureReloadState() {
+            if let stateData = plugin.captureReloadState() {
 
-                let envelope = PluginReloadEnvelope(
-                    pluginID: pluginID,
-                    generation: generation,
-                    payload: stateData
-                )
-                try? PluginReloadStateStore.write(envelope, to: reloadStateURL)
+                if stateData.count <= ReloadStatePayload.maxStateBytes {
+
+                    try? client.send(
+                        MacHooWireMessage(
+                            payload: .reloadSaveState(
+                                ReloadStatePayload(
+                                    pluginID: pluginID,
+                                    generation: generation,
+                                    stateData: stateData
+                                )
+                            )
+                        )
+                    )
+
+                }
+                if let reloadStateURL {
+
+                    let envelope = PluginReloadEnvelope(
+                        pluginID: pluginID,
+                        generation: generation,
+                        payload: stateData
+                    )
+                    try? PluginReloadStateStore.write(envelope, to: reloadStateURL)
+
+                }
 
             }
 
@@ -354,8 +407,25 @@ public final class MacHooOutOfProcessRunner {
         case .hostEvent(let event):
             applyHostEvent(event)
 
+        case .reloadRestoreState(let saved):
+            guard saved.pluginID == plugin.manifest.id, let context else { return }
+            if let stateData = try? saved.decodedStateData() {
+
+                Task { @MainActor in
+                    await plugin.restoreReloadState(stateData, in: context)
+                }
+
+            }
+
+        case .hibernateNotice(let notice):
+            guard notice.pluginID == plugin.manifest.id else { return }
+            Task { @MainActor in
+                await stop(preparingForReload: true)
+            }
+
         case .ack, .error, .handshake, .activityUpsert, .activityDismiss, .capabilityRequest, .reloadNotice,
-             .surfaceUpsert, .surfacePatch, .surfaceDismiss, .contributionSync, .mcpResult:
+             .surfaceUpsert, .surfacePatch, .surfaceDismiss, .contributionSync, .mcpResult,
+             .reloadSaveState, .launcherResult, .extensionIntentResult:
             break
         }
 
@@ -409,23 +479,28 @@ public final class MacHooOutOfProcessRunner {
 
             }
         case .mediaPlayback:
-            if let value = try? event.decode(MediaPlaybackSnapshot?.self) {
+            // Avoid `try?` on optional decoding — Swift's SE-0230 flattens `Optional<T?>` and
+            // silently swallows explicit JSON `null` playback-clear payloads.
+            do {
 
+                let value = try event.decode(MediaPlaybackSnapshot?.self)
                 capabilities.pushMediaPlayback(value)
 
-            }
+            } catch {}
         case .weather:
-            if let value = try? event.decode(WeatherSnapshot?.self) {
+            do {
 
+                let value = try event.decode(WeatherSnapshot?.self)
                 capabilities.pushWeather(value)
 
-            }
+            } catch {}
         case .vpnChanged:
-            if let value = try? event.decode(VPNSnapshot?.self) {
+            do {
 
+                let value = try event.decode(VPNSnapshot?.self)
                 capabilities.pushVPN(value)
 
-            }
+            } catch {}
         case .networkChanged:
             if let value = try? event.decode(NetworkStatusSnapshot.self) {
 
@@ -502,6 +577,43 @@ public final class MacHooOutOfProcessRunner {
             if let value = try? event.decode(MCPToolInvocationEvent.self) {
 
                 capabilities.pushMCPInvocation(value)
+
+            }
+        case .mediaLyrics:
+            do {
+
+                let value = try event.decode(MediaLyricsSnapshot?.self)
+                capabilities.pushMediaLyrics(value)
+
+            } catch {}
+        case .mediaCommandResult:
+            if let value = try? event.decode(MediaCommandResult.self) {
+
+                capabilities.pushMediaCommandResult(value)
+
+            }
+        case .launcherQuery:
+            if let value = try? event.decode(LauncherQueryEvent.self) {
+
+                capabilities.pushLauncherQuery(value)
+
+            }
+        case .hotkeyTriggered:
+            if let value = try? event.decode(HotkeyTriggeredEvent.self) {
+
+                capabilities.pushHotkeyTriggered(value)
+
+            }
+        case .devicesChanged:
+            if let value = try? event.decode([ConnectedDeviceSnapshot].self) {
+
+                capabilities.pushConnectedDevices(value)
+
+            }
+        case .extensionIntentInvoked:
+            if let value = try? event.decode(ExtensionIntentInvocation.self) {
+
+                capabilities.pushExtensionIntent(value)
 
             }
         }

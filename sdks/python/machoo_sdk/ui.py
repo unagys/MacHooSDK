@@ -1,0 +1,135 @@
+"""Declarative MacHooUI AST builders emitting Swift Codable-compatible JSON objects."""
+
+from __future__ import annotations
+from typing import Any
+
+
+def text(
+    value: str,
+    *,
+    style: str = "body",
+    weight: str = "regular",
+    color_hex: str | None = None,
+    line_limit: int | None = None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"value": value, "style": style, "weight": weight}
+    if color_hex is not None:
+        body["colorHex"] = color_hex
+    if line_limit is not None:
+        body["lineLimit"] = line_limit
+    return {"text": body}
+
+
+def symbol(
+    name: str,
+    *,
+    size: float = 16.0,
+    weight: str = "medium",
+    color_hex: str | None = None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"name": name, "size": size, "weight": weight}
+    if color_hex is not None:
+        body["colorHex"] = color_hex
+    return {"symbol": body}
+
+
+def progress(
+    value: float | None = None,
+    *,
+    label: str | None = None,
+    color_hex: str | None = None,
+    circular: bool = False,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"circular": circular}
+    if value is not None:
+        body["value"] = value
+    if label is not None:
+        body["label"] = label
+    if color_hex is not None:
+        body["colorHex"] = color_hex
+    return {"progress": body}
+
+
+def button(
+    action_id: str,
+    title: str,
+    *,
+    symbol_name: str | None = None,
+    role: str = "standard",
+    parameters: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "id": action_id,
+        "title": title,
+        "role": role,
+        "parameters": parameters or {},
+    }
+    if symbol_name is not None:
+        body["symbolName"] = symbol_name
+    return {"button": body}
+
+
+def vstack(
+    children: list[dict[str, Any]],
+    *,
+    spacing: float = 8.0,
+    alignment: str = "leading",
+) -> dict[str, Any]:
+    return {"vstack": {"spacing": spacing, "alignment": alignment, "children": children}}
+
+
+def hstack(
+    children: list[dict[str, Any]],
+    *,
+    spacing: float = 8.0,
+    alignment: str = "center",
+) -> dict[str, Any]:
+    return {"hstack": {"spacing": spacing, "alignment": alignment, "children": children}}
+
+
+def glass_card(
+    child: dict[str, Any],
+    *,
+    corner_radius: float = 16.0,
+    padding: float = 12.0,
+    accent_hex: str | None = None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"cornerRadius": corner_radius, "padding": padding, "child": child}
+    if accent_hex is not None:
+        body["accentHex"] = accent_hex
+    return {"glassCard": body}
+
+
+def keyed(node_id: str, child: dict[str, Any]) -> dict[str, Any]:
+    return {"keyed": {"id": node_id, "child": child}}
+
+
+def live_timer(
+    reference_epoch_seconds: float,
+    *,
+    style: str = "timer",
+    counting_down: bool = False,
+    font_style: str = "monospacedDigit",
+) -> dict[str, Any]:
+    return {
+        "liveTimer": {
+            "referenceEpochSeconds": reference_epoch_seconds,
+            "style": style,
+            "countingDown": counting_down,
+            "fontStyle": font_style,
+        }
+    }
+
+
+def markdown(content: str, *, max_lines: int | None = None) -> dict[str, Any]:
+    body: dict[str, Any] = {"text": content}
+    if max_lines is not None:
+        body["maxLines"] = max_lines
+    return {"markdown": body}
+
+
+def copyable_code(value: str, *, label: str | None = None, masked: bool = False) -> dict[str, Any]:
+    body: dict[str, Any] = {"text": value, "masked": masked}
+    if label is not None:
+        body["label"] = label
+    return {"copyableCode": body}

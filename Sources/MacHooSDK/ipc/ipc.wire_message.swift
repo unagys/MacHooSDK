@@ -433,6 +433,24 @@ public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
     /// Carries an `MCPToolInvocationEvent` payload.
     case mcpToolInvoked
 
+    /// Carries an optional `MediaLyricsSnapshot` payload (word-timed lyrics + romanization).
+    case mediaLyrics
+
+    /// Carries a `MediaCommandResult` confirmed readback payload.
+    case mediaCommandResult
+
+    /// Carries a debounced `LauncherQueryEvent` live search query.
+    case launcherQuery
+
+    /// Carries a `HotkeyTriggeredEvent` global hotkey press.
+    case hotkeyTriggered
+
+    /// Carries an array of `ConnectedDeviceSnapshot` accessories.
+    case devicesChanged
+
+    /// Carries an incoming `ExtensionIntentInvocation` from a peer extension or host App Intent.
+    case extensionIntentInvoked
+
 }
 
 /// Represents a wire payload carrying a JSON-encoded host capability event.
@@ -597,6 +615,95 @@ public struct ReloadNoticePayload: Sendable, Hashable, Codable {
 
 }
 
+/// Carries an opaque plugin reload snapshot (capped at `64 KiB` raw bytes) held in host RAM across hot-reload.
+public struct ReloadStatePayload: Sendable, Hashable, Codable {
+
+    // MARK: - Constants
+
+    /// Maximum decoded byte size permitted for stateful hot-reload snapshots (`64 KiB`).
+    public static let maxStateBytes = 65_536
+
+    // MARK: - Properties
+
+    /// Reverse-DNS identifier of the owning plugin.
+    public let pluginID: String
+
+    /// Monotonic hot-reload generation number.
+    public let generation: UInt64
+
+    /// Base64-encoded opaque state snapshot captured via `MacHooPlugin.captureReloadState()`.
+    public let stateBase64: String
+
+    // MARK: - Lifecycle
+
+    /// Creates a wire reload-state snapshot payload.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Reverse-DNS plugin identifier.
+    ///   - generation: Monotonic reload generation counter.
+    ///   - stateData: Raw state bytes (must not exceed `maxStateBytes`).
+    public init(pluginID: String, generation: UInt64, stateData: Data) {
+
+        self.pluginID    = pluginID
+        self.generation  = generation
+        self.stateBase64 = stateData.base64EncodedString()
+
+    }
+
+    /// Decodes and validates `stateBase64`, enforcing the `64 KiB` ceiling.
+    ///
+    /// - Returns: Decoded state bytes.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload(reason:)` if base64 decoding fails or exceeds `64 KiB`.
+    public func decodedStateData() throws(MacHooError) -> Data {
+
+        // Check encoded length before allocating decoded buffer (~88 KiB ceiling for 64 KiB raw).
+        guard stateBase64.count <= 90_000,
+              let data = Data(base64Encoded: stateBase64),
+              data.count <= Self.maxStateBytes
+        else {
+
+            throw .invalidWirePayload(reason: "ReloadStatePayload exceeded 64 KiB or contained invalid base64.")
+
+        }
+        return data
+
+    }
+
+}
+
+/// Notifies an on-demand plugin that the host is entering idle hibernation so it can flush reload state and exit to 0 MB RAM.
+public struct HibernateNoticePayload: Sendable, Hashable, Codable {
+
+    // MARK: - Properties
+
+    /// Reverse-DNS identifier of the plugin being hibernated.
+    public let pluginID: String
+
+    /// Human-readable reason (for example `"idleTimeout"` or `"resourceBudget"`).
+    public let reason: String
+
+    /// Grace window in milliseconds before the host terminates the child process.
+    public let gracePeriodMilliseconds: Int
+
+    // MARK: - Lifecycle
+
+    /// Creates a hibernation notice payload.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Target plugin identifier.
+    ///   - reason: Short machine-readable reason tag.
+    ///   - gracePeriodMilliseconds: Grace period clamped to `100...10_000` ms; defaults to `1_500`.
+    public init(pluginID: String, reason: String = "idleTimeout", gracePeriodMilliseconds: Int = 1_500) {
+
+        self.pluginID                = pluginID
+        self.reason                  = reason
+        self.gracePeriodMilliseconds = max(100, min(10_000, gracePeriodMilliseconds))
+
+    }
+
+}
+
 // MARK: - Wire Message Envelope
 
 /// Wraps every out-of-process plugin IPC frame in a versioned, language-agnostic JSON envelope.
@@ -646,6 +753,21 @@ public struct MacHooWireMessage: Sendable, Hashable {
 
         /// Returns the execution result of a host-invoked MCP tool.
         case mcpResult(MCPToolResultPayload)
+
+        /// Deposits bounded ephemeral state (`<= 64 KiB`) with the host prior to a hot-reload or hibernation exit.
+        case reloadSaveState(ReloadStatePayload)
+
+        /// Delivers previously saved ephemeral state back to a reconnected plugin after hot-reload or wake.
+        case reloadRestoreState(ReloadStatePayload)
+
+        /// Instructs an on-demand plugin to flush ephemeral state and exit cleanly to 0 MB idle RAM.
+        case hibernateNotice(HibernateNoticePayload)
+
+        /// Returns dynamic search rows for a live `LauncherQueryEvent`.
+        case launcherResult(LauncherQueryResultPayload)
+
+        /// Returns the execution result of an incoming `ExtensionIntentInvocation`.
+        case extensionIntentResult(ExtensionIntentResult)
 
         /// Acknowledges successful receipt and handling of a prior wire message.
         case ack(WireAckPayload)
@@ -779,6 +901,29 @@ public struct MacHooWireMessage: Sendable, Hashable {
         case .mcpResult(let result):
             try result.validate()
 
+        case .reloadSaveState(let state), .reloadRestoreState(let state):
+            try PluginManifest.validatePluginID(state.pluginID)
+            _ = try state.decodedStateData()
+
+        case .hibernateNotice(let notice):
+            try PluginManifest.validatePluginID(notice.pluginID)
+            if notice.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+
+                throw .invalidWirePayload(reason: "HibernateNotice reason must not be empty.")
+
+            }
+
+        case .launcherResult(let result):
+            try result.validate()
+
+        case .extensionIntentResult(let result):
+            try PluginManifest.validatePluginID(result.pluginID)
+            if result.invocationID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+
+                throw .invalidWirePayload(reason: "ExtensionIntentResult invocationID must not be empty.")
+
+            }
+
         case .ack(let ack):
             if ack.inReplyTo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 
@@ -818,6 +963,11 @@ extension MacHooWireMessage: Codable {
         case surfaceDismiss    = "surface.dismiss"
         case contributionSync  = "contribution.sync"
         case mcpResult         = "mcp.result"
+        case reloadSaveState   = "reload.saveState"
+        case reloadRestoreState = "reload.restoreState"
+        case hibernateNotice   = "lifecycle.hibernateNotice"
+        case launcherResult    = "launcher.result"
+        case extensionIntentResult = "extensionIntent.result"
         case ack
         case error
 
@@ -873,6 +1023,16 @@ extension MacHooWireMessage: Codable {
             self.payload = .contributionSync(try container.decode(ContributionSyncPayload.self, forKey: .payload))
         case .mcpResult:
             self.payload = .mcpResult(try container.decode(MCPToolResultPayload.self, forKey: .payload))
+        case .reloadSaveState:
+            self.payload = .reloadSaveState(try container.decode(ReloadStatePayload.self, forKey: .payload))
+        case .reloadRestoreState:
+            self.payload = .reloadRestoreState(try container.decode(ReloadStatePayload.self, forKey: .payload))
+        case .hibernateNotice:
+            self.payload = .hibernateNotice(try container.decode(HibernateNoticePayload.self, forKey: .payload))
+        case .launcherResult:
+            self.payload = .launcherResult(try container.decode(LauncherQueryResultPayload.self, forKey: .payload))
+        case .extensionIntentResult:
+            self.payload = .extensionIntentResult(try container.decode(ExtensionIntentResult.self, forKey: .payload))
         case .ack:
             self.payload = .ack(try container.decode(WireAckPayload.self, forKey: .payload))
         case .error:
@@ -929,6 +1089,21 @@ extension MacHooWireMessage: Codable {
             try container.encode(value, forKey: .payload)
         case .mcpResult(let value):
             try container.encode(MessageType.mcpResult, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .reloadSaveState(let value):
+            try container.encode(MessageType.reloadSaveState, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .reloadRestoreState(let value):
+            try container.encode(MessageType.reloadRestoreState, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .hibernateNotice(let value):
+            try container.encode(MessageType.hibernateNotice, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .launcherResult(let value):
+            try container.encode(MessageType.launcherResult, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .extensionIntentResult(let value):
+            try container.encode(MessageType.extensionIntentResult, forKey: .type)
             try container.encode(value, forKey: .payload)
         case .ack(let value):
             try container.encode(MessageType.ack, forKey: .type)

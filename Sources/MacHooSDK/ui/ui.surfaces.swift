@@ -51,6 +51,18 @@ public enum MacHooSurfaceKind: String, CaseIterable, Sendable, Hashable, Codable
     /// Standalone floating glass popover surface.
     case floatingPopover
 
+    /// Auto-dismissing compact system HUD pill (e.g. volume, Caps Lock, VPN status, copied toast).
+    case hudToast
+
+    /// Ambient compact wings flanking the hardware notch or Dynamic Island camera keepout.
+    case compactWing
+
+    /// Interactive toggle, slider, or quick-action tile placed inside the host Command Center grid.
+    case commandCenterTile
+
+    /// User-pinnable floating mini-widget / PiP surface supporting dragging, edge stashing, and size presets.
+    case pinnedMiniWidget
+
 }
 
 // MARK: - Surface Upsert Payload
@@ -102,6 +114,12 @@ public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
     /// Arbitrary string metadata forwarded alongside the surface registration.
     public let metadata: [String: String]
 
+    /// Optional interactive floating placement, resize-preset, edge-stash, and visual dialog-anchor policy.
+    public let floatingPolicy: MacHooFloatingSurfacePolicy?
+
+    /// Optional opt-in surface handoff policy claiming a built-in host surface domain while active.
+    public let handoffPolicy: MacHooSurfaceHandoffPolicy?
+
     // MARK: - Initialization
 
     /// Creates a wire payload to publish or live-update a declarative surface.
@@ -121,6 +139,8 @@ public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
     ///   - acceptedFileTypes: Accepted Uniform Type Identifiers. Defaults to `[]`.
     ///   - node: Root declarative UI node for the surface.
     ///   - metadata: Optional string key-value metadata. Defaults to `[:]`.
+    ///   - floatingPolicy: Optional interactive floating placement and edge-stash policy. Defaults to `nil`.
+    ///   - handoffPolicy: Optional built-in surface handoff claim. Defaults to `nil`.
     public init(
         pluginID: String,
         surfaceID: String,
@@ -135,7 +155,9 @@ public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
         acceptsFileDrops: Bool = false,
         acceptedFileTypes: [String] = [],
         node: MacHooViewNode,
-        metadata: [String: String] = [:]
+        metadata: [String: String] = [:],
+        floatingPolicy: MacHooFloatingSurfacePolicy? = nil,
+        handoffPolicy: MacHooSurfaceHandoffPolicy? = nil
     ) {
 
         self.pluginID           = pluginID
@@ -152,6 +174,8 @@ public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
         self.acceptedFileTypes  = acceptedFileTypes
         self.node               = node
         self.metadata           = metadata
+        self.floatingPolicy     = floatingPolicy
+        self.handoffPolicy      = handoffPolicy
 
     }
 
@@ -188,6 +212,19 @@ public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
 
         }
         try node.validate()
+        if let handoffPolicy {
+
+            do {
+
+                try handoffPolicy.validate()
+
+            } catch let error {
+
+                throw .invalidWirePayload(reason: error.errorDescription ?? "Invalid handoffPolicy.")
+
+            }
+
+        }
 
     }
 

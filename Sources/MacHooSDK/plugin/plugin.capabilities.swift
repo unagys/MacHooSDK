@@ -157,6 +157,45 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
     /// Permits requesting execution of a named Apple Shortcut via the host.
     case runShortcuts
 
+    /// Permits publishing auto-dismissing system HUD toast pills.
+    case hudToast
+
+    /// Permits contributing ambient compact wings flanking the notch or Dynamic Island camera cutout.
+    case compactWing
+
+    /// Permits contributing interactive toggle, slider, or action tiles to the host Command Center.
+    case commandCenterTile
+
+    /// Permits presenting interactive, draggable, edge-stashing floating mini-widgets.
+    case pinnedMiniWidget
+
+    /// Permits registering contextual drag-to-action handlers when files are dropped onto the notch.
+    case notchDropActions
+
+    /// Permits storing and reading plugin-scoped secrets in the macOS Keychain via the host.
+    case secrets
+
+    /// Permits initiating host-mediated OAuth2 PKCE authentication flows.
+    case oauth
+
+    /// Permits inspecting active window geometry and issuing snap/tile commands via the host.
+    case windowControl
+
+    /// Permits presenting host-mediated open/save file dialogs returning scoped leases.
+    case fileDialog
+
+    /// Permits reading connected Bluetooth battery and USB/Thunderbolt accessory snapshots.
+    case devices
+
+    /// Permits requesting opt-in on-device text assist (summarize/classify/extract) from the host.
+    case aiAssist
+
+    /// Permits exposing or invoking typed inter-extension intents and host App Intents.
+    case extensionIntents
+
+    /// Permits observing word-timed lyrics and romanization snapshots for active media playback.
+    case mediaLyrics
+
     // MARK: - Identifiable
 
     /// Returns the stable permission identifier matching `rawValue`.
@@ -192,8 +231,21 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
         case .systemStats:   "System Statistics"
         case .focus:         "Focus Status"
         case .audioDevice:   "Audio Devices"
-        case .urlRoutes:     "URL Routes"
-        case .runShortcuts:  "Run Shortcuts"
+        case .urlRoutes:         "URL Routes"
+        case .runShortcuts:      "Run Shortcuts"
+        case .hudToast:          "HUD Toasts"
+        case .compactWing:       "Compact Wings"
+        case .commandCenterTile: "Command Center Tiles"
+        case .pinnedMiniWidget:  "Pinned Mini-Widgets"
+        case .notchDropActions:  "Notch Drop Actions"
+        case .secrets:           "Keychain Secrets"
+        case .oauth:             "OAuth Sign-In"
+        case .windowControl:     "Window Control"
+        case .fileDialog:        "File Picker"
+        case .devices:           "Connected Devices"
+        case .aiAssist:          "On-Device AI Assist"
+        case .extensionIntents:  "Extension Intents"
+        case .mediaLyrics:       "Timed Media Lyrics"
         }
 
     }

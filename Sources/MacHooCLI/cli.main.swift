@@ -26,6 +26,14 @@ struct MacHooCLI {
                 try runDev(Array(args.dropFirst()))
             case "status":
                 try runStatus(Array(args.dropFirst()))
+            case "doctor":
+                try runDoctor(Array(args.dropFirst()))
+            case "install":
+                try runInstall(Array(args.dropFirst()))
+            case "uninstall":
+                try runUninstall(Array(args.dropFirst()))
+            case "logs":
+                try runLogs(Array(args.dropFirst()))
             case "init":
                 try runInit(Array(args.dropFirst()))
             case "pack":
@@ -157,10 +165,16 @@ struct MacHooCLI {
 
         var destination = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appending(path: name.lowercased(), directoryHint: .isDirectory)
+        var template = "notch"
 
         if let idx = args.firstIndex(of: "--dir"), idx + 1 < args.count {
 
             destination = URL(fileURLWithPath: args[idx + 1], isDirectory: true)
+
+        }
+        if let idx = args.firstIndex(of: "--template"), idx + 1 < args.count {
+
+            template = args[idx + 1].lowercased()
 
         }
 
@@ -169,6 +183,81 @@ struct MacHooCLI {
         let testsDir   = destination.appending(path: "Tests", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: sourcesDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: testsDir, withIntermediateDirectories: true)
+
+        let permissionList: String
+        let activationSnippet: String
+        switch template {
+        case "shelf":
+            permissionList = "[.ipc, .shelfWidget]"
+            activationSnippet = """
+                try await context.capabilities.surfaces.publishSurface(
+                    SurfaceUpsertPayload(
+                        pluginID: manifest.id,
+                        surfaceID: "shelf",
+                        kind: .shelfWidget,
+                        title: "\(name)",
+                        acceptsFileDrops: true,
+                        acceptedFileTypes: ["public.data"],
+                        node: MacHooDropZone(id: "drop", title: "Drop files for \(name)", actionID: "handle-drop")
+                    )
+                )
+            """
+        case "launcher":
+            permissionList = "[.ipc, .launcher]"
+            activationSnippet = """
+                try await context.capabilities.surfaces.syncContributions(
+                    ContributionSyncPayload(
+                        pluginID: manifest.id,
+                        launcherItems: [
+                            LauncherItemContribution(id: "open", title: "Run \(name)", actionID: "run")
+                        ],
+                        supportsLiveLauncherQuery: true
+                    )
+                )
+            """
+        case "menubar":
+            permissionList = "[.ipc, .menuBarExtra]"
+            activationSnippet = """
+                try await context.capabilities.surfaces.publishSurface(
+                    SurfaceUpsertPayload(
+                        pluginID: manifest.id,
+                        surfaceID: "menubar",
+                        kind: .menuBarExtra,
+                        title: "\(name)",
+                        symbolName: "sparkles",
+                        node: MacHooText("\(name) ready")
+                    )
+                )
+            """
+        case "mcp":
+            permissionList = "[.ipc, .mcpTools]"
+            activationSnippet = """
+                try await context.capabilities.surfaces.syncContributions(
+                    ContributionSyncPayload(
+                        pluginID: manifest.id,
+                        mcpTools: [
+                            MCPToolContribution(
+                                name: "\(slug)_status",
+                                title: "\(name) Status",
+                                description: "Returns status from \(name)."
+                            )
+                        ]
+                    )
+                )
+            """
+        default:
+            permissionList = "[.ipc]"
+            activationSnippet = """
+                try context.publish(
+                    NotchActivity(
+                        id: "status",
+                        pluginID: manifest.id,
+                        cameraCutoutLayout: .flankCamera,
+                        content: NotchContent(title: "\(name)", symbolName: "sparkles")
+                    )
+                )
+            """
+        }
 
         // Scaffold defaults to `.flankCamera` so freshly generated plugins clear the top-center
         // camera cutout out of the box.
@@ -183,23 +272,17 @@ struct MacHooCLI {
                 id: "dev.machoo.feature.\(slug)",
                 name: "\(name)",
                 version: "0.1.0",
-                summary: "\(name) notch plugin.",
+                summary: "\(name) plugin (template: \(template)).",
                 category: .utilities,
-                symbolName: "sparkles"
+                symbolName: "sparkles",
+                requiredPermissions: \(permissionList)
             )
 
             public init() {}
 
             public func activate(in context: any MacHooHostContext) async throws {
 
-                try context.publish(
-                    NotchActivity(
-                        id: "status",
-                        pluginID: manifest.id,
-                        cameraCutoutLayout: .flankCamera,
-                        content: NotchContent(title: "\(name)", symbolName: "sparkles")
-                    )
-                )
+        \(activationSnippet)
 
             }
 
@@ -211,13 +294,173 @@ struct MacHooCLI {
             atomically: true,
             encoding: .utf8
         )
-        try "# \(name)\n\nBuilt on `MacHooSDK`.\n".write(
+        try "# \(name)\n\nBuilt on `MacHooSDK` (`--template \(template)`).\n".write(
             to: destination.appending(path: "README.md"),
             atomically: true,
             encoding: .utf8
         )
 
-        print("Scaffolded \(name) at \(destination.path)")
+        print("Scaffolded \(name) (\(template)) at \(destination.path)")
+
+    }
+
+    private static func runDoctor(_ args: [String]) throws {
+
+        var socketURL = MacHooSDK.defaultSocketURL
+        if let idx = args.firstIndex(of: "--socket"), idx + 1 < args.count {
+
+            socketURL = URL(fileURLWithPath: args[idx + 1])
+
+        }
+
+        var info = stat()
+        let sockOK = lstat(socketURL.path, &info) == 0
+            && (info.st_mode & S_IFMT) == S_IFSOCK
+            && info.st_uid == geteuid()
+
+        let extDir = defaultExtensionsDirectory()
+        let extExists = FileManager.default.fileExists(atPath: extDir.path)
+
+        print("MacHooSDK Doctor (\(MacHooSDK.version), wire \(MacHooSDK.protocolVersion))")
+        print("  [ok]   Swift runtime      : macOS 14+ arm64/x86_64")
+        print("  [\(sockOK ? "ok" : "warn")] Host IPC socket    : \(socketURL.path) (\(sockOK ? "listening & user-owned" : "not running"))")
+        print("  [\(extExists ? "ok" : "info")] Extensions folder  : \(extDir.path) (\(extExists ? "present" : "will be created on install"))")
+        if let idx = args.firstIndex(of: "--bundle"), idx + 1 < args.count {
+
+            let bundleURL = URL(fileURLWithPath: args[idx + 1], isDirectory: true)
+            let manifest  = try ExtensionBundleTool.validateBundle(at: bundleURL)
+            print("  [ok]   Bundle check       : \(manifest.plugin.id) v\(manifest.plugin.version)")
+
+        }
+
+    }
+
+    private static func runInstall(_ args: [String]) throws {
+
+        var bundlePath = ""
+        var targetDir  = defaultExtensionsDirectory()
+
+        var index = 0
+        while index < args.count {
+
+            switch args[index] {
+            case "--bundle":
+                index += 1; if index < args.count { bundlePath = args[index] }
+            case "--dir":
+                index += 1; if index < args.count { targetDir = URL(fileURLWithPath: args[index], isDirectory: true) }
+            default:
+                if bundlePath.isEmpty { bundlePath = args[index] }
+            }
+            index += 1
+
+        }
+
+        guard !bundlePath.isEmpty else {
+
+            throw MacHooError.invalidWirePayload(reason: "Usage: machoo-dev install --bundle <path.machooext> [--dir <extensionsDir>]")
+
+        }
+
+        let sourceURL = URL(fileURLWithPath: bundlePath, isDirectory: true)
+        let manifest  = try ExtensionBundleTool.validateBundle(at: sourceURL)
+        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+
+        let destination = targetDir.appending(path: "\(manifest.plugin.id).machooext", directoryHint: .isDirectory)
+        let staging     = targetDir.appending(path: ".\(manifest.plugin.id).staging-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: staging) }
+
+        try FileManager.default.copyItem(at: sourceURL, to: staging)
+        if FileManager.default.fileExists(atPath: destination.path) {
+
+            try FileManager.default.removeItem(at: destination)
+
+        }
+        try FileManager.default.moveItem(at: staging, to: destination)
+        print("Installed \(manifest.plugin.id) v\(manifest.plugin.version) -> \(destination.path)")
+
+    }
+
+    private static func runUninstall(_ args: [String]) throws {
+
+        var pluginID  = ""
+        var targetDir = defaultExtensionsDirectory()
+
+        var index = 0
+        while index < args.count {
+
+            switch args[index] {
+            case "--id":
+                index += 1; if index < args.count { pluginID = args[index] }
+            case "--dir":
+                index += 1; if index < args.count { targetDir = URL(fileURLWithPath: args[index], isDirectory: true) }
+            default:
+                if pluginID.isEmpty { pluginID = args[index] }
+            }
+            index += 1
+
+        }
+
+        try PluginManifest.validatePluginID(pluginID)
+        let bundleURL = targetDir.appending(path: "\(pluginID).machooext", directoryHint: .isDirectory)
+        guard FileManager.default.fileExists(atPath: bundleURL.path) else {
+
+            throw MacHooError.pluginNotFound(pluginID)
+
+        }
+        try FileManager.default.removeItem(at: bundleURL)
+        print("Uninstalled \(pluginID) from \(targetDir.path)")
+
+    }
+
+    private static func runLogs(_ args: [String]) throws {
+
+        var logURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            .map { $0.appending(path: "dev.machoo/dev.log") }
+            ?? URL(fileURLWithPath: "/tmp/machoo-dev.log")
+        var tailLines = 50
+
+        var index = 0
+        while index < args.count {
+
+            switch args[index] {
+            case "--file":
+                index += 1; if index < args.count { logURL = URL(fileURLWithPath: args[index]) }
+            case "--lines":
+                index += 1; if index < args.count, let n = Int(args[index]), n > 0 { tailLines = min(n, 2_000) }
+            default:
+                break
+            }
+            index += 1
+
+        }
+
+        guard FileManager.default.fileExists(atPath: logURL.path) else {
+
+            print("No log file at \(logURL.path) yet.")
+            return
+
+        }
+        let text  = try String(contentsOf: logURL, encoding: .utf8)
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        for line in lines.suffix(tailLines) {
+
+            print(line)
+
+        }
+
+    }
+
+    private static func defaultExtensionsDirectory() -> URL {
+
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appending(path: "Library/Application Support", directoryHint: .isDirectory)
+        return appSupport.appending(path: "MacHoo/Extensions", directoryHint: .isDirectory)
+
+    }
+
+    private static func idxOrNext(_ index: Int, count: Int) -> Int {
+
+        min(index, max(0, count - 1))
 
     }
 
@@ -488,15 +731,19 @@ struct MacHooCLI {
             machoo-dev — MacHooSDK live hot-reload, bundle packaging, and test CLI
 
             Commands:
-              dev       --package <dir> --product <exec> [--watch <dir>] [--socket <path>] [--once] [-- <args...>]
+              dev               --package <dir> --product <exec> [--watch <dir>] [--socket <path>] [--once] [-- <args...>]
+              doctor            [--socket <path>] [--bundle <dir.machooext>]
+              install           --bundle <dir.machooext> [--dir <extensionsDir>]
+              uninstall         --id <pluginID> [--dir <extensionsDir>]
+              logs              [--file <path>] [--lines <count>]
               pack              --id <id> --name <name> --binary <path> --output <out.machooext> [--license <file>] [--readme <file>]
               validate          <bundle.machooext>
               keygen            [--key-id <id>] [--output <keypair.json>]
               sign              --bundle <dir.machooext> (--key-file <keypair.json> | --key-id <id> --private-key <b64>)
-              verify-signature  --bundle <dir.machooext> --key-id <id> --public-key <b64>
+              verify-signature  --bundle <dir.machooext> --key-id <id> --public-key <base64>
               test              [--package <dir>]
-              status    [--socket <path>]
-              init      <FeatureName> [--dir <path>]
+              status            [--socket <path>]
+              init              <FeatureName> [--template <notch|shelf|launcher|menubar|mcp>] [--dir <path>]
             """
         )
 

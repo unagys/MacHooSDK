@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/unagys/MacHooSDK/schemas/wire-protocol-v2.schema.json",
+  "title": "MacHooSDK Wire Protocol v1.5 / SDK v2.0 NDJSON Envelope",
+  "description": "Language-agnostic newline-delimited JSON (NDJSON) envelope spoken over same-user AF_UNIX sockets (0600, getpeereid verified).",
+  "type": "object",
+  "required": ["protocolVersion", "requestID", "sentAt", "type", "payload"],
+  "properties": {
+    "protocolVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+      "examples": ["1.5.0"]
+    },
+    "requestID": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "sentAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "handshake",
+        "activity.upsert",
+        "activity.dismiss",
+        "plugin.action",
+        "host.event",
+        "capability.request",
+        "reload.notice",
+        "reload.saveState",
+        "reload.restoreState",
+        "lifecycle.hibernateNotice",
+        "surface.upsert",
+        "surface.patch",
+        "surface.dismiss",
+        "contribution.sync",
+        "mcp.result",
+        "launcher.result",
+        "extensionIntent.result",
+        "ack",
+        "error"
+      ]
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false
+}

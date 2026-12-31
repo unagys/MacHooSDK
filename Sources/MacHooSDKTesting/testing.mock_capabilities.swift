@@ -65,6 +65,27 @@ public final class MockHostCapabilities: HostCapabilities {
     /// Stores MCP tool results recorded from `surfaces.submitMCPResult(_:)`.
     public private(set) var submittedMCPResults: [MCPToolResultPayload] = []
 
+    /// Stores dynamic Launcher query results recorded from `surfaces.submitLauncherResults(_:)`.
+    public private(set) var submittedLauncherResults: [LauncherQueryResultPayload] = []
+
+    /// Stores correlated media command requests recorded from `media.sendCommand(_:)`.
+    public private(set) var sentMediaCommandRequests: [MediaCommandRequest] = []
+
+    /// Stores in-memory plugin-scoped Keychain secrets for `secrets`.
+    public var storedSecrets: [String: String] = [:]
+
+    /// Stores registered global hotkey bindings from `hotkeys.registerHotkey(_:)`.
+    public private(set) var registeredHotkeys: [HotkeyBinding] = []
+
+    /// Stores window snap commands recorded from `windowControl.performSnap(_:)`.
+    public private(set) var performedWindowSnaps: [WindowSnapAction] = []
+
+    /// Stores inter-extension intent invocations recorded from `extensionIntents.invokeIntent(_:)`.
+    public private(set) var invokedExtensionIntents: [ExtensionIntentInvocation] = []
+
+    /// Stores inter-extension intent results recorded from `extensionIntents.submitIntentResult(_:)`.
+    public private(set) var submittedExtensionIntentResults: [ExtensionIntentResult] = []
+
     // MARK: - HostCapabilities Conformance
 
     /// Exposes the mock system-events capability backed by `backing`.
@@ -126,6 +147,30 @@ public final class MockHostCapabilities: HostCapabilities {
 
     /// Exposes the mock declarative-surface publishing capability backed by `backing`.
     public var surfaces: any SurfacePublishingCapability { backing }
+
+    /// Exposes the mock Keychain secrets capability backed by `backing`.
+    public var secrets: any SecretsCapability { backing }
+
+    /// Exposes the mock OAuth2 PKCE capability backed by `backing`.
+    public var oauth: any OAuthCapability { backing }
+
+    /// Exposes the mock global hotkeys capability backed by `backing`.
+    public var hotkeys: any HotkeyCapability { backing }
+
+    /// Exposes the mock window control capability backed by `backing`.
+    public var windowControl: any WindowControlCapability { backing }
+
+    /// Exposes the mock scoped file dialog capability backed by `backing`.
+    public var fileDialog: any FileDialogCapability { backing }
+
+    /// Exposes the mock connected devices capability backed by `backing`.
+    public var devices: any DevicesCapability { backing }
+
+    /// Exposes the mock on-device AI assist capability backed by `backing`.
+    public var aiAssist: any AIAssistCapability { backing }
+
+    /// Exposes the mock inter-extension intents capability backed by `backing`.
+    public var extensionIntents: any ExtensionIntentsCapability { backing }
 
     // MARK: - Lifecycle
 
@@ -206,7 +251,9 @@ public final class MockHostCapabilities: HostCapabilities {
                     acceptsFileDrops: existing.acceptsFileDrops,
                     acceptedFileTypes: existing.acceptedFileTypes,
                     node: updatedNode,
-                    metadata: existing.metadata
+                    metadata: existing.metadata,
+                    floatingPolicy: existing.floatingPolicy,
+                    handoffPolicy: existing.handoffPolicy
                 )
 
             }
@@ -223,6 +270,61 @@ public final class MockHostCapabilities: HostCapabilities {
         }
         backing.onSubmitMCPResult = { [weak self] result in
             self?.submittedMCPResults.append(result)
+        }
+        backing.onSubmitLauncherResults = { [weak self] payload in
+            self?.submittedLauncherResults.append(payload)
+        }
+        backing.onMediaCommandRequest = { [weak self] request in
+            self?.sentMediaCommandRequests.append(request)
+            if let expected = request.expectedTrackID,
+               let current = self?.backing.currentPlayback?.trackID,
+               expected != current
+            {
+
+                return MediaCommandResult(
+                    requestID: request.requestID,
+                    status: .staleTrack,
+                    confirmedSnapshot: self?.backing.currentPlayback,
+                    reason: "Active track changed before command executed."
+                )
+
+            }
+            return MediaCommandResult(
+                requestID: request.requestID,
+                status: .confirmed,
+                confirmedSnapshot: self?.backing.currentPlayback
+            )
+        }
+        backing.onReadSecret = { [weak self] key in
+            self?.storedSecrets[key]
+        }
+        backing.onWriteSecret = { [weak self] value, key in
+            self?.storedSecrets[key] = value
+        }
+        backing.onDeleteSecret = { [weak self] key in
+            self?.storedSecrets.removeValue(forKey: key)
+        }
+        backing.onRegisterHotkey = { [weak self] binding in
+            self?.registeredHotkeys.removeAll { $0.id == binding.id }
+            self?.registeredHotkeys.append(binding)
+        }
+        backing.onUnregisterHotkey = { [weak self] id in
+            self?.registeredHotkeys.removeAll { $0.id == id }
+        }
+        backing.onPerformWindowSnap = { [weak self] action in
+            self?.performedWindowSnaps.append(action)
+        }
+        backing.onInvokeExtensionIntent = { [weak self] invocation in
+            self?.invokedExtensionIntents.append(invocation)
+            return ExtensionIntentResult(
+                invocationID: invocation.invocationID,
+                pluginID: invocation.targetPluginID,
+                isError: false,
+                outputJSON: #"{"ok":true}"#
+            )
+        }
+        backing.onSubmitExtensionIntentResult = { [weak self] result in
+            self?.submittedExtensionIntentResults.append(result)
         }
 
     }
@@ -463,6 +565,13 @@ public final class MockHostCapabilities: HostCapabilities {
         patchedSurfaces.removeAll()
         syncedContributions.removeAll()
         submittedMCPResults.removeAll()
+        submittedLauncherResults.removeAll()
+        sentMediaCommandRequests.removeAll()
+        storedSecrets.removeAll()
+        registeredHotkeys.removeAll()
+        performedWindowSnaps.removeAll()
+        invokedExtensionIntents.removeAll()
+        submittedExtensionIntentResults.removeAll()
 
     }
 

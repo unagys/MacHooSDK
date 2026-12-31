@@ -82,9 +82,18 @@ public final class MacHooIPCServer {
     @ObservationIgnored
     public var onMCPResult: (@MainActor (MCPToolResultPayload) async throws -> Void)?
 
+    /// Invoked when a connected plugin returns dynamic Launcher query results.
+    @ObservationIgnored
+    public var onLauncherResult: (@MainActor (LauncherQueryResultPayload) async throws -> Void)?
+
+    /// Invoked when a connected plugin returns an inter-extension intent result.
+    @ObservationIgnored
+    public var onExtensionIntentResult: (@MainActor (ExtensionIntentResult) async throws -> Void)?
+
     // MARK: - Private Storage
 
     @ObservationIgnored private var surfacesByKey: [String: SurfaceUpsertPayload] = [:]
+    @ObservationIgnored private var pendingReloadStateByPlugin: [String: ReloadStatePayload] = [:]
     @ObservationIgnored private let codec: MacHooWireCodec
     // SAFETY: `deinit` is nonisolated on macOS 14 targets, so teardown handles opt out of actor
     // checking. Sound exclusively because ARC guarantees no concurrent callers survive into `deinit`,
@@ -122,6 +131,7 @@ public final class MacHooIPCServer {
         }
         for client in clients.values {
 
+            client.writeSource?.cancel()
             client.source.cancel()
 
         }
@@ -524,6 +534,14 @@ public final class MacHooIPCServer {
             refreshConnectedPlugins()
             sendAck(to: conn.fd, inReplyTo: message.requestID, message: "connected")
 
+            if let savedState = pendingReloadStateByPlugin.removeValue(forKey: handshake.pluginID),
+                let frame = try? codec.encodeLine(MacHooWireMessage(payload: .reloadRestoreState(savedState)))
+            {
+
+                writeFrame(frame, to: conn.fd)
+
+            }
+
         case .activityUpsert(let upsert):
             guard conn.pluginID == upsert.pluginID else {
 
@@ -733,7 +751,9 @@ public final class MacHooIPCServer {
                     acceptsFileDrops: existing.acceptsFileDrops,
                     acceptedFileTypes: existing.acceptedFileTypes,
                     node: patchedNode,
-                    metadata: existing.metadata
+                    metadata: existing.metadata,
+                    floatingPolicy: existing.floatingPolicy,
+                    handoffPolicy: existing.handoffPolicy
                 )
                 try updated.validate()
                 surfacesByKey[key] = updated
@@ -814,7 +834,64 @@ public final class MacHooIPCServer {
 
             }
 
-        case .hostEvent, .ack, .error:
+        case .reloadSaveState(let state):
+            guard conn.pluginID == state.pluginID else {
+
+                sendError(
+                    to: conn.fd,
+                    inReplyTo: message.requestID,
+                    code: .unauthorizedPlugin,
+                    message: "Client is not authorized for '\(state.pluginID)'."
+                )
+                return
+
+            }
+            pendingReloadStateByPlugin[state.pluginID] = state
+            sendAck(to: conn.fd, inReplyTo: message.requestID, message: "saved")
+
+        case .launcherResult(let result):
+            guard conn.pluginID == result.pluginID else {
+
+                sendError(
+                    to: conn.fd,
+                    inReplyTo: message.requestID,
+                    code: .unauthorizedPlugin,
+                    message: "Client is not authorized for '\(result.pluginID)'."
+                )
+                return
+
+            }
+            sendAck(to: conn.fd, inReplyTo: message.requestID)
+            if let handler = onLauncherResult {
+
+                Task { @MainActor in
+                    try? await handler(result)
+                }
+
+            }
+
+        case .extensionIntentResult(let result):
+            guard conn.pluginID == result.pluginID else {
+
+                sendError(
+                    to: conn.fd,
+                    inReplyTo: message.requestID,
+                    code: .unauthorizedPlugin,
+                    message: "Client is not authorized for '\(result.pluginID)'."
+                )
+                return
+
+            }
+            sendAck(to: conn.fd, inReplyTo: message.requestID)
+            if let handler = onExtensionIntentResult {
+
+                Task { @MainActor in
+                    try? await handler(result)
+                }
+
+            }
+
+        case .hostEvent, .reloadRestoreState, .hibernateNotice, .ack, .error:
             break
         }
 
@@ -823,6 +900,9 @@ public final class MacHooIPCServer {
     private func closeClient(fd: Int32, preserveDuringReload: Bool) {
 
         guard let conn = clients.removeValue(forKey: fd) else { return }
+        conn.writeSource?.cancel()
+        conn.writeSource = nil
+        conn.writeBuffer.removeAll(keepingCapacity: false)
         conn.source.cancel()
 
         if let pluginID = conn.pluginID, !preserveDuringReload {
@@ -912,32 +992,76 @@ public final class MacHooIPCServer {
     @discardableResult
     private func writeFrame(_ data: Data, to fd: Int32) -> Bool {
 
-        // SAFETY: `rawBuffer.baseAddress` is valid only inside `withUnsafeBytes`.
-        // WARNING: Because `fd` is `O_NONBLOCK`, a full kernel send buffer returns `EAGAIN` and
-        // drops the frame (`return false`) rather than wedging the host main thread on a stalled peer.
-        data.withUnsafeBytes { rawBuffer in
-            guard let base = rawBuffer.baseAddress else { return false }
-            var offset = 0
-            while offset < rawBuffer.count {
+        guard let conn = clients[fd] else { return false }
 
-                let written = Darwin.write(fd, base.advanced(by: offset), rawBuffer.count - offset)
-                if written > 0 {
+        // Cap per-peer queued bytes so a wedged client cannot grow host RAM unboundedly, while
+        // preserving whole-frame atomicity instead of writing a truncated JSON line on EAGAIN.
+        let maxPendingBytes = macHooMaxIPCFrameBytes * 2
+        guard conn.writeBuffer.count + data.count <= maxPendingBytes else {
 
-                    offset += written
+            return false
 
-                } else if errno == EINTR {
+        }
 
-                    continue
+        conn.writeBuffer.append(data)
+        return flushClientWrites(conn)
 
-                } else {
+    }
 
-                    return false
+    @discardableResult
+    private func flushClientWrites(_ conn: ClientConnection) -> Bool {
+
+        while !conn.writeBuffer.isEmpty {
+
+            // SAFETY: `rawBuffer.baseAddress` stays valid strictly within `withUnsafeBytes`.
+            let written: Int = conn.writeBuffer.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return 0 }
+                return Darwin.write(conn.fd, base, rawBuffer.count)
+            }
+
+            if written > 0 {
+
+                conn.writeBuffer.removeFirst(written)
+
+            } else if errno == EINTR {
+
+                continue
+
+            } else if errno == EAGAIN || errno == EWOULDBLOCK {
+
+                // Kernel send buffer is momentarily full (e.g. large artwork frame): arm a write
+                // source so libdispatch drains the tail without blocking `@MainActor` or truncating.
+                if conn.writeSource == nil {
+
+                    let fd = conn.fd
+                    let ws = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: .main)
+                    ws.setEventHandler { [weak self] in
+                        MainActor.assumeIsolated {
+                            guard let self, let live = self.clients[fd] else { return }
+                            _ = self.flushClientWrites(live)
+                        }
+                    }
+                    // WARNING: Never close `fd` here — `conn.source` (read source) owns descriptor teardown.
+                    ws.resume()
+                    conn.writeSource = ws
 
                 }
+                return true
+
+            } else {
+
+                conn.writeSource?.cancel()
+                conn.writeSource = nil
+                conn.writeBuffer.removeAll(keepingCapacity: false)
+                return false
 
             }
-            return true
+
         }
+
+        conn.writeSource?.cancel()
+        conn.writeSource = nil
+        return true
 
     }
 
@@ -974,6 +1098,12 @@ public final class MacHooIPCServer {
         var noSigPipe: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
+        // macOS defaults AF_UNIX buffers to 8 KiB, which forces multi-pass EAGAIN flushes on
+        // medium artwork payloads; raising to 256 KiB lets typical frames complete in one syscall.
+        var bufferSize: Int32 = 262_144
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufferSize, socklen_t(MemoryLayout<Int32>.size))
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufferSize, socklen_t(MemoryLayout<Int32>.size))
+
     }
 
 }
@@ -986,8 +1116,11 @@ private final class ClientConnection {
     // Immutable `nonisolated` handles let `MacHooIPCServer.deinit` cancel active sources cleanly.
     nonisolated let fd: Int32
     nonisolated let source: DispatchSourceRead
+    // SAFETY: Cancelled strictly before `source` in `closeClient` and `MacHooIPCServer.deinit`.
+    nonisolated(unsafe) var writeSource: DispatchSourceWrite?
     let connectedAt = Date()
     var buffer      = Data()
+    var writeBuffer = Data()
     var pluginID: String?
     var clientName    = ""
     var clientVersion = "0.0.0"
@@ -1027,7 +1160,9 @@ public final class MacHooIPCClient {
     // exclusive teardown ownership when `deinit` executes.
     private nonisolated(unsafe) var fd: Int32 = -1
     private nonisolated(unsafe) var readSource: DispatchSourceRead?
-    private var buffer = Data()
+    private nonisolated(unsafe) var writeSource: DispatchSourceWrite?
+    private var buffer      = Data()
+    private var writeBuffer = Data()
 
     // MARK: - Lifecycle
 
@@ -1048,7 +1183,8 @@ public final class MacHooIPCClient {
 
     deinit {
 
-        // WARNING: Cancel `readSource` and let its cancel handler close `fd`; never double-close.
+        // WARNING: Cancel `writeSource` first, then `readSource` whose cancel handler owns `close(fd)`.
+        writeSource?.cancel()
         if let source = readSource {
 
             source.cancel()
@@ -1097,6 +1233,9 @@ public final class MacHooIPCClient {
         // Suppress `SIGPIPE` before connecting so a host crash mid-write surfaces as `EPIPE`.
         var noSigPipe: Int32 = 1
         _ = setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        var bufferSize: Int32 = 262_144
+        _ = setsockopt(descriptor, SOL_SOCKET, SO_SNDBUF, &bufferSize, socklen_t(MemoryLayout<Int32>.size))
+        _ = setsockopt(descriptor, SOL_SOCKET, SO_RCVBUF, &bufferSize, socklen_t(MemoryLayout<Int32>.size))
 
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
@@ -1170,42 +1309,94 @@ public final class MacHooIPCClient {
 
         }
 
-        let frame = try codec.encodeLine(message)
-        // SAFETY: `rawBuffer.baseAddress` remains scoped to `withUnsafeBytes`; retries only `EINTR`.
-        let ok = frame.withUnsafeBytes { rawBuffer -> Bool in
-            guard let base = rawBuffer.baseAddress else { return false }
-            var offset = 0
-            while offset < rawBuffer.count {
+        let frame           = try codec.encodeLine(message)
+        let maxPendingBytes = macHooMaxIPCFrameBytes * 2
+        guard writeBuffer.count + frame.count <= maxPendingBytes else {
 
-                let written = Darwin.write(fd, base.advanced(by: offset), rawBuffer.count - offset)
-                if written > 0 {
-
-                    offset += written
-
-                } else if errno == EINTR {
-
-                    continue
-
-                } else {
-
-                    return false
-
-                }
-
-            }
-            return true
-        }
-
-        if !ok {
-
-            throw MacHooError.ipcTransportFailed(reason: "Failed to write IPC frame: \(String(cString: strerror(errno)))")
+            throw MacHooError.ipcTransportFailed(reason: "IPC outbound write buffer exceeded \(maxPendingBytes) bytes.")
 
         }
+
+        writeBuffer.append(frame)
+        try flushWriteBuffer()
 
     }
 
-    /// Cancels the read source, closes the socket descriptor, and releases buffered unread bytes.
+    private func flushWriteBuffer() throws {
+
+        guard fd >= 0 else {
+
+            throw MacHooError.ipcTransportFailed(reason: "IPC client is not connected.")
+
+        }
+
+        while !writeBuffer.isEmpty {
+
+            // SAFETY: `rawBuffer.baseAddress` remains scoped strictly to `withUnsafeBytes`.
+            let written: Int = writeBuffer.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return 0 }
+                return Darwin.write(fd, base, rawBuffer.count)
+            }
+
+            if written > 0 {
+
+                writeBuffer.removeFirst(written)
+
+            } else if errno == EINTR {
+
+                continue
+
+            } else if errno == EAGAIN || errno == EWOULDBLOCK {
+
+                if writeSource == nil {
+
+                    let descriptor = fd
+                    let ws = DispatchSource.makeWriteSource(fileDescriptor: descriptor, queue: .main)
+                    ws.setEventHandler { [weak self] in
+                        MainActor.assumeIsolated {
+                            guard let self else { return }
+                            do {
+
+                                try self.flushWriteBuffer()
+
+                            } catch {
+
+                                self.disconnect()
+                                self.onDisconnect?()
+
+                            }
+                        }
+                    }
+                    // WARNING: `readSource` owns `close(descriptor)`; never close in `writeSource`.
+                    ws.resume()
+                    writeSource = ws
+
+                }
+                return
+
+            } else {
+
+                let reason = String(cString: strerror(errno))
+                writeSource?.cancel()
+                writeSource = nil
+                writeBuffer.removeAll(keepingCapacity: false)
+                throw MacHooError.ipcTransportFailed(reason: "Failed to write IPC frame: \(reason)")
+
+            }
+
+        }
+
+        writeSource?.cancel()
+        writeSource = nil
+
+    }
+
+    /// Cancels active dispatch sources, closes the socket descriptor, and releases buffered bytes.
     public func disconnect() {
+
+        writeSource?.cancel()
+        writeSource = nil
+        writeBuffer.removeAll(keepingCapacity: false)
 
         if let source = readSource {
 

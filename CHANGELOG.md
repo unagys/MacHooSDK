@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.0.0
+
+- **v1.2 Surfaces, Power Capabilities & Media Control v2:**
+  - Added 4 new host surface slots: `.hudToast`, `.compactWing`, `.commandCenterTile`, and `.pinnedMiniWidget`, plus `MacHooFloatingSurfacePolicy` (draggable multi-display placement, compact/medium/large size presets, left/right edge stash + restore, visual card dialog anchoring, position preservation across patches/reloads) and opt-in `MacHooSurfaceHandoffPolicy`.
+  - Added dynamic live Launcher search (`LauncherQueryEvent`, `LauncherDynamicResult` with optional `MacHooViewNode` preview pane, `LauncherQueryResultPayload`) and Notch Drag-to-Action contributions (`NotchDropActionContribution`).
+  - Upgraded `MediaCapability` & `MediaPlaybackSnapshot` with stable `trackID`, clock anchor/rate + `discontinuitySequence`, Lossless/Dolby Atmos flags, control states, queue items, typed `MediaControlAction` + `MediaCommandRequest`/`MediaCommandResult` confirmed readback (with `.staleTrack` guard and zero auto-retry writes), and zero-IPC word-timed lyrics (`MediaLyricsSnapshot` + `.timedLyrics` node with romanization).
+  - Added 8 default-deny Power Capabilities: `SecretsCapability` (scoped Keychain), `OAuthCapability` (OAuth2 PKCE), `HotkeyCapability` (centralized global hotkeys), `WindowControlCapability`, `FileDialogCapability`, `DevicesCapability`, `AIAssistCapability`, and `ExtensionIntentsCapability`.
+- **v1.5 Ultra-Lightweight Runtime, Security Boundary & DX:**
+  - Added `PluginActivationPolicy.onDemand(triggers:idleTimeoutSeconds:)` and `lifecycle.hibernateNotice` for 0 MB idle hibernation.
+  - Added `MacHooSandboxProfile` deterministic macOS Seatbelt (SBPL) compiler derived strictly from `PluginManifest.permissions` and host paths, plus `ExtensionTelemetrySnapshot` / `ResourceBudgetPolicy` watchdog contracts.
+  - Added zero-dependency declarative DX (`@MacHooSetting`, `@MacHooActionBuilder`, `@MacHooMCPToolBuilder`, `MacHooDeclarativePlugin`), wire-level stateful hot-reload (`reload.saveState` / `reload.restoreState`, capped at 64 KiB), `machoo-dev` `doctor` / `install` / `uninstall` / `logs` / `init --template`, `MacHooSimulator` v2 (Notchless mode, M6 OLED collision warning, interactive host-event controls), and `MacHooSnapshotRenderer.assertCameraKeepoutClearance`.
+- **v2.0 Open Ecosystem:**
+  - Added Ed25519-signed `ExtensionRevocationList` (CRL) with anti-rollback sequence verification, signed `ExtensionDeltaPatch` / `minHostVersion` store metadata, native `MacHooLocalizationTable` / `MacHooLocalizedText` / `.localizedText` BCP-47 resolution, official wire JSON Schema (`schemas/wire-protocol-v2.schema.json`), and zero-dependency polyglot thin clients for Python (`sdks/python/`) and TypeScript/Node/Bun (`sdks/typescript/`).
+
 ## 1.1.0
 
 - **Modular `MacHooUI` Product:** Split `MacHooUI` into a standalone SwiftPM library target and product (`Sources/MacHooUI/`) re-exported automatically by `MacHooSDK` (`@_exported import MacHooUI`) with zero source breaks for existing plugins.

@@ -197,12 +197,15 @@ extension MacHooViewNode {
                 child: child.applyRecursive(patchMap: patchMap, matched: &matched)
             )
 
+        case .animated(let hint, let child):
+            return .animated(hint: hint, child: child.applyRecursive(patchMap: patchMap, matched: &matched))
+
         // Exhaustive leaf enumeration instead of `default:`—forces a compile error the instant someone
         // adds a new container node to MacHooViewNode so patches never silently skip traversing it.
         case .text, .symbol, .badge, .progress, .gauge, .sparkline, .image, .button, .toggle,
              .slider, .picker, .textField, .dropZone, .divider, .spacer, .liveTimer, .waveform,
              .activityRings, .appIcon, .filePreview, .segmented, .secureField, .textArea,
-             .stepper, .markdown, .copyableCode:
+             .stepper, .markdown, .copyableCode, .timedLyrics, .localizedText:
             return self
 
         }

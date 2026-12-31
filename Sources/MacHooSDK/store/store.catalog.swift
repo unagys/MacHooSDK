@@ -2,6 +2,75 @@ import Foundation
 
 // MARK: - Store Listing
 
+/// Describes an optional binary delta patch from `fromVersion` to the listing's `version`.
+public struct ExtensionDeltaPatch: Sendable, Hashable, Codable {
+
+    // MARK: - Properties
+
+    /// Exact installed semantic version from which this delta patch applies.
+    public let fromVersion: String
+
+    /// HTTPS URL pointing to the signed delta patch payload.
+    public let deltaURL: String
+
+    /// Lowercase 64-character SHA-256 digest of the delta patch bytes.
+    public let deltaSHA256: String
+
+    /// Base64-encoded 64-byte Ed25519 signature covering the delta patch.
+    public let ed25519Signature: String
+
+    // MARK: - Lifecycle
+
+    /// Creates a signed delta update descriptor.
+    ///
+    /// - Parameters:
+    ///   - fromVersion: Source semantic version this patch upgrades from.
+    ///   - deltaURL: HTTPS URL to the delta archive.
+    ///   - deltaSHA256: Hex-encoded SHA-256 digest normalized to lowercase.
+    ///   - ed25519Signature: Base64-encoded 64-byte Ed25519 signature.
+    public init(fromVersion: String, deltaURL: String, deltaSHA256: String, ed25519Signature: String) {
+
+        self.fromVersion      = fromVersion
+        self.deltaURL         = deltaURL
+        self.deltaSHA256      = deltaSHA256.lowercased()
+        self.ed25519Signature = ed25519Signature
+
+    }
+
+    /// Validates semantic version, HTTPS transport, SHA-256 hex length, and Ed25519 signature length.
+    ///
+    /// - Throws: `MacHooError.invalidManifest(reason:)` if any delta field is malformed.
+    public func validate() throws(MacHooError) {
+
+        guard PluginManifest.isValidSemanticVersion(fromVersion) else {
+
+            throw .invalidManifest(reason: "Delta patch fromVersion '\(fromVersion)' must follow semantic versioning.")
+
+        }
+        guard let url = URL(string: deltaURL), url.scheme?.lowercased() == "https", url.host != nil else {
+
+            throw .invalidManifest(reason: "Delta patch deltaURL must use HTTPS.")
+
+        }
+        guard deltaSHA256.count == 64,
+              deltaSHA256.unicodeScalars.allSatisfy({
+                  ($0.value >= 48 && $0.value <= 57) || ($0.value >= 97 && $0.value <= 102)
+              })
+        else {
+
+            throw .invalidManifest(reason: "Delta patch deltaSHA256 must be 64-character lowercase hex.")
+
+        }
+        guard let sig = Data(base64Encoded: ed25519Signature), sig.count == 64 else {
+
+            throw .invalidManifest(reason: "Delta patch ed25519Signature must decode to 64 bytes.")
+
+        }
+
+    }
+
+}
+
 /// Describes a single publishable extension release inside a signed `ExtensionStoreCatalog`.
 public struct ExtensionStoreListing: Sendable, Hashable, Codable, Identifiable {
 
@@ -58,6 +127,12 @@ public struct ExtensionStoreListing: Sendable, Hashable, Codable, Identifiable {
     /// Optional HTTPS project or documentation URL.
     public let homepageURL: String?
 
+    /// Optional minimum host application semantic version required for this release.
+    public let minHostVersion: String?
+
+    /// Optional signed delta patches upgrading directly from recent versions.
+    public let deltaPatches: [ExtensionDeltaPatch]?
+
     // MARK: - Initialization
 
     /// Creates a store catalog listing for a signed extension release.
@@ -80,6 +155,8 @@ public struct ExtensionStoreListing: Sendable, Hashable, Codable, Identifiable {
     ///   - licenseName: License name string. Defaults to `"MIT"`.
     ///   - releaseNotes: Optional release notes. Defaults to `nil`.
     ///   - homepageURL: Optional HTTPS homepage URL. Defaults to `nil`.
+    ///   - minHostVersion: Optional minimum host app semantic version. Defaults to `nil`.
+    ///   - deltaPatches: Optional signed delta update descriptors. Defaults to `nil`.
     public init(
         id: String,
         name: String,
@@ -97,7 +174,9 @@ public struct ExtensionStoreListing: Sendable, Hashable, Codable, Identifiable {
         surfaces: [MacHooSurfaceKind] = [],
         licenseName: String = "MIT",
         releaseNotes: String? = nil,
-        homepageURL: String? = nil
+        homepageURL: String? = nil,
+        minHostVersion: String? = nil,
+        deltaPatches: [ExtensionDeltaPatch]? = nil
     ) {
 
         self.id                  = id
@@ -117,6 +196,8 @@ public struct ExtensionStoreListing: Sendable, Hashable, Codable, Identifiable {
         self.licenseName         = licenseName
         self.releaseNotes        = releaseNotes
         self.homepageURL         = homepageURL
+        self.minHostVersion      = minHostVersion
+        self.deltaPatches        = deltaPatches
 
     }
 
@@ -182,6 +263,25 @@ public struct ExtensionStoreListing: Sendable, Hashable, Codable, Identifiable {
         guard let sigData = Data(base64Encoded: ed25519Signature), sigData.count == 64 else {
 
             throw .invalidManifest(reason: "Store listing ed25519Signature must decode to 64 bytes.")
+
+        }
+        if let minHostVersion, !PluginManifest.isValidSemanticVersion(minHostVersion) {
+
+            throw .invalidManifest(reason: "Store listing minHostVersion '\(minHostVersion)' must follow semantic versioning.")
+
+        }
+        if let deltaPatches {
+
+            guard deltaPatches.count <= 8 else {
+
+                throw .invalidManifest(reason: "Store listing may declare at most 8 deltaPatches.")
+
+            }
+            for patch in deltaPatches {
+
+                try patch.validate()
+
+            }
 
         }
 

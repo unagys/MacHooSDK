@@ -14,7 +14,7 @@ A lightweight, zero-dependency Swift 6 SDK for building macOS 14+ notch, Dynamic
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/unagys/MacHooSDK.git", from: "1.1.0")
+    .package(url: "https://github.com/unagys/MacHooSDK.git", from: "2.0.0")
 ]
 ```
 
@@ -22,14 +22,15 @@ dependencies: [
 
 | Product | Type | Purpose |
 | --- | --- | --- |
-| `MacHooUI` | Library | Modular declarative native UI AST (`MacHooViewNode`), semantic design tokens (`MacHooColorToken`), `@MacHooUIBuilder` DSL (30+ nodes including `liveTimer`, `waveform`, `activityRings`, `appIcon`, `filePreview`, `grid`, `segmented`, `disclosure`, `secureField`, `textArea`, `stepper`, `markdown`, `copyableCode`), atomic keyed `MacHooNodePatch`, and generic `MacHooTemplates` |
-| `MacHooSDK` | Library | Re-exports `MacHooUI` plus `MacHooPlugin`, 9 host surface contracts, atomic `surface.patch`, 20+ host-multiplexed capabilities, `.machooext` Ed25519 signing/verification, Store catalog, and Unix socket IPC |
-| `MacHooSDKTesting` | Library | `MockHostContext`, `MockHostCapabilities`, `MockClock`, `PluginTestHarness`, and 2× `MacHooSnapshotRenderer` with Dynamic Island camera-keepout checks |
-| `MacHooSimulator` | Library | `MacHooNotchPreview` and `MacHooSimulatorView` SwiftUI preview surfaces for Hardware Notch and Dynamic Island |
-| `machoo-dev` | CLI | Live hot-reload watcher, bundler, Ed25519 keygen/signer/verifier, and test runner (`dev`, `pack`, `validate`, `keygen`, `sign`, `verify-signature`, `test`, `status`, `init`) |
+| `MacHooUI` | Library | Modular declarative native UI AST (`MacHooViewNode`), semantic design tokens (`MacHooColorToken`, `MacHooTransitionHint`, `MacHooFloatingSurfacePolicy`, `MacHooSurfaceHandoffPolicy`), localization (`MacHooLocalizedText`), zero-IPC `.liveTimer`/`.timedLyrics`, atomic keyed `MacHooNodePatch`, and generic `MacHooTemplates` |
+| `MacHooSDK` | Library | Re-exports `MacHooUI` plus `MacHooPlugin`, declarative `@MacHooSetting` / `MacHooDeclarativePlugin`, 13 host surfaces, Media v2 confirmed readback, 28+ default-deny capabilities (Keychain Secrets, OAuth2 PKCE, Global Hotkeys, Window Control, File Dialog, Devices, On-Device AI, Extension Intents), on-demand hibernation, Seatbelt SBPL compiler, telemetry watchdog, Ed25519 signing + signed CRL, and Unix socket IPC |
+| `MacHooSDKTesting` | Library | `MockHostContext`, `MockHostCapabilities`, `MockClock`, `PluginTestHarness`, and 2× `MacHooSnapshotRenderer` with CI `assertCameraKeepoutClearance` |
+| `MacHooSimulator` | Library | `MacHooNotchPreview` and `MacHooSimulatorView` v2 for Hardware Notch, Dynamic Island, and Notchless with interactive event simulation and camera-keepout collision detection |
+| `machoo-dev` | CLI | Live hot-reload watcher, bundler, Ed25519 keygen/signer/verifier, doctor, local installer, logs, and templates (`dev`, `doctor`, `install`, `uninstall`, `logs`, `pack`, `validate`, `keygen`, `sign`, `verify-signature`, `test`, `status`, `init --template`) |
 | `machoo-sim` | CLI / App | Standalone simulator host listening on a local Unix socket for host-free plugin development |
+| `sdks/python` & `sdks/typescript` | Polyglot Thin Clients | Zero-dependency Python 3 and Node/Bun/TypeScript thin clients speaking `schemas/wire-protocol-v2.schema.json` over same-user `AF_UNIX` NDJSON |
 
-## 9 Supported Extension Surfaces
+## 13 Supported Extension Surfaces
 
 1. **Live Activities & Dynamic Island** (`compact`, `banner`, `expanded`, camera-cutout safe)
 2. **Expanded Notch Panels** (`MacHooSurfaceKind.expandedPanel` with `MacHooUI` live hot-reload)
@@ -37,9 +38,13 @@ dependencies: [
 4. **Menu Bar Extras & Popovers** (`MacHooSurfaceKind.menuBarExtra`)
 5. **Lock Screen Widgets** (`MacHooSurfaceKind.lockScreenWidget`)
 6. **Dynamic Settings Forms** (`MacHooSurfaceKind.settingsForm` rendered live inside host Preferences)
-7. **Launcher Search & Commands** (`LauncherItemContribution`)
-8. **Action Ring Wedges** (`ActionRingItemContribution`)
-9. **MCP Tools & Deep-Link URL Routes** (`MCPToolContribution`, `MCPToolResultPayload`, `URLRouteEvent`)
+7. **Floating Popovers & Interactive Cards** (`MacHooSurfaceKind.floatingPopover` + `MacHooFloatingSurfacePolicy` + `MacHooSurfaceHandoffPolicy`)
+8. **HUD Toasts** (`MacHooSurfaceKind.hudToast` for transient system-style feedback pills)
+9. **Compact Notch Wings** (`MacHooSurfaceKind.compactWing` flanking the camera cutout)
+10. **Command Center Tiles** (`MacHooSurfaceKind.commandCenterTile` interactive grid controls)
+11. **Pinned Mini Widgets** (`MacHooSurfaceKind.pinnedMiniWidget` always-on-top mini desktop cards)
+12. **Launcher Live Search, Action Ring & Notch Drop Actions** (`LauncherItemContribution`, `LauncherQueryEvent`, `ActionRingItemContribution`, `NotchDropActionContribution`)
+13. **MCP Tools, Extension Intents & Deep-Link URL Routes** (`MCPToolContribution`, `ExtensionIntentContribution`, `URLRouteEvent`)
 
 ## Live Hot-Reload (Zero Host Restart)
 

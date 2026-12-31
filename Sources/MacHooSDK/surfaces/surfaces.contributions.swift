@@ -17,6 +17,15 @@ public enum MacHooContributionLimits {
     /// Maximum UTF-8 byte length permitted for an MCP tool's `inputSchemaJSON` (`16 KiB`).
     public static let maxSchemaBytes     = 16_384
 
+    /// Maximum Notch Drag-to-Action handlers a single plugin may register (`16`).
+    public static let maxDropActions     = 16
+
+    /// Maximum typed inter-extension intents a single plugin may expose (`16`).
+    public static let maxExtensionIntents = 16
+
+    /// Maximum dynamic Launcher results a plugin may return per live query (`24`).
+    public static let maxDynamicLauncherResults = 24
+
 }
 
 // MARK: - Contribution Descriptors
@@ -192,9 +201,105 @@ public struct MCPToolContribution: Sendable, Hashable, Codable, Identifiable {
 
 }
 
+/// Describes a contextual drag-to-action handler offered when the user drops files onto the notch or island.
+public struct NotchDropActionContribution: Sendable, Hashable, Codable, Identifiable {
+
+    // MARK: - Properties
+
+    /// Plugin-scoped unique identifier for this drop action.
+    public let id: String
+
+    /// Concise display title shown in the drop action pill (for example `"Compress Image"`).
+    public let title: String
+
+    /// SF Symbol name displayed beside `title`.
+    public let symbolName: String
+
+    /// Uniform Type Identifiers matched by the host before presenting this action.
+    public let acceptedUTTypes: [String]
+
+    /// Action identifier routed back to the plugin with a host-scoped `dropToken`.
+    public let actionID: String
+
+    // MARK: - Initialization
+
+    /// Creates a Notch Drag-to-Action contribution.
+    ///
+    /// - Parameters:
+    ///   - id: Plugin-scoped drop action identifier.
+    ///   - title: Concise user-facing title.
+    ///   - symbolName: SF Symbol name; defaults to `"tray.and.arrow.down"`.
+    ///   - acceptedUTTypes: Non-empty Uniform Type Identifiers matched against dropped files.
+    ///   - actionID: Action identifier echoed when selected.
+    public init(
+        id: String,
+        title: String,
+        symbolName: String = "tray.and.arrow.down",
+        acceptedUTTypes: [String],
+        actionID: String
+    ) {
+
+        self.id              = id
+        self.title           = title
+        self.symbolName      = symbolName
+        self.acceptedUTTypes = acceptedUTTypes
+        self.actionID        = actionID
+
+    }
+
+}
+
+/// Describes a typed intent exposed to peer extensions and optionally projected into Apple App Intents.
+public struct ExtensionIntentContribution: Sendable, Hashable, Codable, Identifiable {
+
+    // MARK: - Properties
+
+    /// Plugin-scoped intent identifier matching `[A-Za-z0-9_.-]{1,64}`.
+    public let id: String
+
+    /// Human-readable intent title surfaced in Shortcuts and inter-extension pickers.
+    public let title: String
+
+    /// Short description of the intent's transformation or action.
+    public let summary: String
+
+    /// JSON Schema object string describing accepted input parameters.
+    public let inputSchemaJSON: String
+
+    /// Indicates whether the host may project this intent into Apple Shortcuts / App Intents.
+    public let exposeAsAppIntent: Bool
+
+    // MARK: - Initialization
+
+    /// Creates an inter-extension intent contribution.
+    ///
+    /// - Parameters:
+    ///   - id: Stable intent identifier.
+    ///   - title: Display title.
+    ///   - summary: Concise description.
+    ///   - inputSchemaJSON: Object JSON Schema string; defaults to an empty object schema.
+    ///   - exposeAsAppIntent: Pass `true` to allow host App Intent projection.
+    public init(
+        id: String,
+        title: String,
+        summary: String,
+        inputSchemaJSON: String = #"{"type":"object","properties":{}}"#,
+        exposeAsAppIntent: Bool = false
+    ) {
+
+        self.id                = id
+        self.title             = title
+        self.summary           = summary
+        self.inputSchemaJSON   = inputSchemaJSON
+        self.exposeAsAppIntent = exposeAsAppIntent
+
+    }
+
+}
+
 // MARK: - Contribution Sync Payload
 
-/// Carries an atomic snapshot replacing a plugin's Launcher, Action Ring, and MCP tool registrations.
+/// Carries an atomic snapshot replacing a plugin's Launcher, Action Ring, MCP tool, Drop Action, and Intent registrations.
 ///
 /// Full-snapshot replacement guarantees crashed or restarted extensions never strand stale commands
 /// or phantom tools inside the host registry.
@@ -214,6 +319,15 @@ public struct ContributionSyncPayload: Sendable, Hashable, Codable {
     /// Complete set of MCP tools currently exposed by the plugin.
     public let mcpTools: [MCPToolContribution]
 
+    /// Optional Notch Drag-to-Action handlers registered by the plugin.
+    public let notchDropActions: [NotchDropActionContribution]?
+
+    /// Optional inter-extension intents registered by the plugin.
+    public let extensionIntents: [ExtensionIntentContribution]?
+
+    /// Indicates whether this plugin handles dynamic live Launcher search queries (`onLauncherQuery`).
+    public let supportsLiveLauncherQuery: Bool?
+
     // MARK: - Initialization
 
     /// Creates an atomic contribution synchronization payload.
@@ -223,17 +337,26 @@ public struct ContributionSyncPayload: Sendable, Hashable, Codable {
     ///   - launcherItems: Launcher items to register. Defaults to `[]`.
     ///   - actionRingItems: Action Ring wedges to register. Defaults to `[]`.
     ///   - mcpTools: MCP tools to expose. Defaults to `[]`.
+    ///   - notchDropActions: Optional Notch Drag-to-Action handlers. Defaults to `nil`.
+    ///   - extensionIntents: Optional inter-extension intents. Defaults to `nil`.
+    ///   - supportsLiveLauncherQuery: Pass `true` to receive live `LauncherQueryEvent` broadcasts.
     public init(
         pluginID: String,
         launcherItems: [LauncherItemContribution] = [],
         actionRingItems: [ActionRingItemContribution] = [],
-        mcpTools: [MCPToolContribution] = []
+        mcpTools: [MCPToolContribution] = [],
+        notchDropActions: [NotchDropActionContribution]? = nil,
+        extensionIntents: [ExtensionIntentContribution]? = nil,
+        supportsLiveLauncherQuery: Bool? = nil
     ) {
 
-        self.pluginID        = pluginID
-        self.launcherItems   = launcherItems
-        self.actionRingItems = actionRingItems
-        self.mcpTools        = mcpTools
+        self.pluginID                  = pluginID
+        self.launcherItems             = launcherItems
+        self.actionRingItems           = actionRingItems
+        self.mcpTools                  = mcpTools
+        self.notchDropActions          = notchDropActions
+        self.extensionIntents          = extensionIntents
+        self.supportsLiveLauncherQuery = supportsLiveLauncherQuery
 
     }
 
@@ -539,6 +662,173 @@ public struct MCPToolResultPayload: Sendable, Hashable, Codable {
         guard contentText.count <= 65_536 else {
 
             throw .invalidWirePayload(reason: "MCP result contentText exceeded 64 KiB.")
+
+        }
+
+    }
+
+}
+
+// MARK: - Dynamic Live Launcher Query Payloads
+
+/// Delivers a debounced live Launcher search query from the host to plugins supporting dynamic search.
+public struct LauncherQueryEvent: Sendable, Hashable, Codable {
+
+    // MARK: - Properties
+
+    /// Correlation identifier echoed in `LauncherQueryResultPayload`.
+    public let queryID: String
+
+    /// User-entered search text (capped at `256` characters).
+    public let query: String
+
+    /// Maximum result rows the host will render from this plugin (`1...24`).
+    public let limit: Int
+
+    // MARK: - Initialization
+
+    /// Creates a live Launcher search query event.
+    ///
+    /// - Parameters:
+    ///   - queryID: Correlation identifier for matching asynchronous results.
+    ///   - query: User search text.
+    ///   - limit: Maximum number of results requested; defaults to `12`.
+    public init(queryID: String = UUID().uuidString, query: String, limit: Int = 12) {
+
+        self.queryID = queryID
+        self.query   = query
+        self.limit   = max(1, min(MacHooContributionLimits.maxDynamicLauncherResults, limit))
+
+    }
+
+}
+
+/// Describes a single dynamic search result returned for a live Launcher query, with an optional native preview pane.
+public struct LauncherDynamicResult: Sendable, Hashable, Codable, Identifiable {
+
+    // MARK: - Properties
+
+    /// Stable result identifier within the response.
+    public let id: String
+
+    /// Primary row title.
+    public let title: String
+
+    /// Optional secondary subtitle.
+    public let subtitle: String?
+
+    /// SF Symbol name shown beside the row.
+    public let symbolName: String
+
+    /// Optional trailing badge text.
+    public let badgeText: String?
+
+    /// Action identifier dispatched if the user executes this result.
+    public let actionID: String
+
+    /// Optional parameters forwarded alongside `actionID`.
+    public let parameters: [String: String]
+
+    /// Optional declarative `MacHooViewNode` rendered in the Launcher's live preview pane.
+    public let previewNode: MacHooViewNode?
+
+    // MARK: - Initialization
+
+    /// Creates a dynamic Launcher result row.
+    ///
+    /// - Parameters:
+    ///   - id: Result row identifier.
+    ///   - title: Primary display title.
+    ///   - subtitle: Optional secondary caption.
+    ///   - symbolName: SF Symbol name; defaults to `"magnifyingglass"`.
+    ///   - badgeText: Optional trailing badge.
+    ///   - actionID: Action identifier dispatched on selection.
+    ///   - parameters: Optional action parameters; defaults to `[:]`.
+    ///   - previewNode: Optional declarative preview subtree.
+    public init(
+        id: String,
+        title: String,
+        subtitle: String? = nil,
+        symbolName: String = "magnifyingglass",
+        badgeText: String? = nil,
+        actionID: String,
+        parameters: [String: String] = [:],
+        previewNode: MacHooViewNode? = nil
+    ) {
+
+        self.id          = id
+        self.title       = title
+        self.subtitle    = subtitle
+        self.symbolName  = symbolName
+        self.badgeText   = badgeText
+        self.actionID    = actionID
+        self.parameters  = parameters
+        self.previewNode = previewNode
+
+    }
+
+}
+
+/// Carries dynamic Launcher search results returned by a plugin for a specific `LauncherQueryEvent`.
+public struct LauncherQueryResultPayload: Sendable, Hashable, Codable {
+
+    // MARK: - Properties
+
+    /// Reverse-DNS identifier of the responding plugin.
+    public let pluginID: String
+
+    /// Correlation identifier matching `LauncherQueryEvent.queryID`.
+    public let queryID: String
+
+    /// Ordered dynamic results capped at `MacHooContributionLimits.maxDynamicLauncherResults`.
+    public let results: [LauncherDynamicResult]
+
+    // MARK: - Initialization
+
+    /// Creates a dynamic Launcher query result payload.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Reverse-DNS plugin identifier.
+    ///   - queryID: Correlated query identifier.
+    ///   - results: Ordered dynamic results.
+    public init(pluginID: String, queryID: String, results: [LauncherDynamicResult]) {
+
+        self.pluginID = pluginID
+        self.queryID  = queryID
+        self.results  = results
+
+    }
+
+    /// Validates identifiers, result count bounds, and any attached `previewNode` trees.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload(reason:)` or `MacHooError.invalidManifest(reason:)` on violation.
+    public func validate() throws(MacHooError) {
+
+        try PluginManifest.validatePluginID(pluginID)
+        guard !queryID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+
+            throw .invalidWirePayload(reason: "Launcher query result requires non-empty queryID.")
+
+        }
+        guard results.count <= MacHooContributionLimits.maxDynamicLauncherResults else {
+
+            throw .invalidWirePayload(
+                reason: "Launcher dynamic results exceeded limit of \(MacHooContributionLimits.maxDynamicLauncherResults)."
+            )
+
+        }
+        for row in results {
+
+            guard !row.id.isEmpty, !row.title.isEmpty, !row.actionID.isEmpty else {
+
+                throw .invalidWirePayload(reason: "Launcher dynamic result requires non-empty id, title, and actionID.")
+
+            }
+            if let preview = row.previewNode {
+
+                try preview.validate()
+
+            }
 
         }
 

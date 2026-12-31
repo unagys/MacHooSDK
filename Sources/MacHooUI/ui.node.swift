@@ -162,6 +162,31 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
     /// Renders a monospaced code or token pill with built-in one-click copy handled natively by the host.
     case copyableCode(text: String, label: String? = nil, masked: Bool = false)
 
+    // MARK: - Zero-IPC Lyrics, Localized Text & Motion Hints (v2.0)
+
+    /// Renders word- or line-timed lyrics natively on the host render server using a clock anchor (zero per-frame IPC).
+    case timedLyrics(
+        lines: [MacHooTimedLyricLine],
+        clockAnchorEpoch: Double,
+        elapsedAtAnchor: Double,
+        playbackRate: Double = 1.0,
+        isPlaying: Bool = true,
+        showRomanization: Bool = true,
+        accent: MacHooColorToken? = nil
+    )
+
+    /// Wraps a subtree with a host-interpreted transition hint honored natively with Reduced Motion safety.
+    case animated(hint: MacHooTransitionHint, child: MacHooViewNode)
+
+    /// Renders locale-aware text resolved natively against the host's active BCP-47 locale.
+    case localizedText(
+        content: MacHooLocalizedText,
+        style: MacHooFontStyle = .body,
+        weight: MacHooFontWeight = .regular,
+        color: MacHooColorToken? = nil,
+        lineLimit: Int? = nil
+    )
+
     // MARK: - Fluent Modifiers
 
     /// Returns a copy wrapped with uniform padding on all four edges.
@@ -196,6 +221,17 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
     public func keyed(_ id: String) -> MacHooViewNode {
 
         .keyed(id: id, child: self)
+
+    }
+
+    /// Returns a copy wrapped with a Reduced-Motion-safe native transition hint.
+    ///
+    /// - Parameter hint: Transition preset suggested to the host render server.
+    ///
+    /// - Returns: An `.animated(hint:child:)` node wrapping `self`.
+    public func transition(_ hint: MacHooTransitionHint) -> MacHooViewNode {
+
+        .animated(hint: hint, child: self)
 
     }
 
@@ -641,6 +677,68 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
             if let label, label.count > 64 {
 
                 throw .invalidPayload(reason: "CopyableCode label exceeded 64 characters.")
+
+            }
+
+        case .timedLyrics(let lines, let anchorEpoch, let elapsedAtAnchor, let playbackRate, _, _, let accent):
+            guard lines.count <= MacHooUIValidationLimits.maxLyricLines else {
+
+                throw .invalidPayload(
+                    reason: "TimedLyrics exceeded maximum of \(MacHooUIValidationLimits.maxLyricLines) lines."
+                )
+
+            }
+            guard anchorEpoch.isFinite, elapsedAtAnchor.isFinite, elapsedAtAnchor >= 0,
+                  playbackRate.isFinite, playbackRate >= 0, playbackRate <= 4.0
+            else {
+
+                throw .invalidPayload(reason: "TimedLyrics clock anchor, elapsed, or playbackRate is out of bounds.")
+
+            }
+            try accent?.validate()
+            var seenLineIDs = Set<String>()
+            for line in lines {
+
+                try Self.validateIdentifier(line.id, field: "timedLyrics line id")
+                guard seenLineIDs.insert(line.id).inserted else {
+
+                    throw .invalidPayload(reason: "Duplicate timedLyrics line id '\(line.id)'.")
+
+                }
+                guard line.startSeconds.isFinite, line.endSeconds.isFinite,
+                      line.startSeconds >= 0, line.endSeconds >= line.startSeconds,
+                      line.text.count <= 512,
+                      (line.romanization?.count ?? 0) <= 512,
+                      line.words.count <= MacHooUIValidationLimits.maxWordsPerLyricLine
+                else {
+
+                    throw .invalidPayload(reason: "Invalid timedLyrics line '\(line.id)' bounds or timing.")
+
+                }
+                for word in line.words {
+
+                    guard word.startSeconds.isFinite, word.endSeconds.isFinite,
+                          word.startSeconds >= 0, word.endSeconds >= word.startSeconds,
+                          word.text.count <= 128
+                    else {
+
+                        throw .invalidPayload(reason: "Invalid timedLyrics word span inside line '\(line.id)'.")
+
+                    }
+
+                }
+
+            }
+
+        case .animated(_, let child):
+            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+        case .localizedText(let content, _, _, let color, let lineLimit):
+            try content.validate(maxLength: MacHooUIValidationLimits.maxTextLength)
+            try color?.validate()
+            if let lineLimit, lineLimit < 1 || lineLimit > 20 {
+
+                throw .invalidPayload(reason: "LocalizedText lineLimit must be within 1...20.")
 
             }
 

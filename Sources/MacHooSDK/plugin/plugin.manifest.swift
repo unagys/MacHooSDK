@@ -1,5 +1,44 @@
 import Foundation
 
+// MARK: - On-Demand Activation & Auto-Hibernation
+
+/// Declares an event trigger capable of waking an on-demand out-of-process extension from 0 MB hibernation.
+public enum ActivationTrigger: Sendable, Hashable, Codable {
+
+    /// Wakes the plugin when the user queries the host Launcher.
+    case launcherQuery
+
+    /// Wakes the plugin when a deep-link URL targeting this plugin arrives.
+    case urlRoute
+
+    /// Wakes the plugin when files conforming to any of `utis` are dropped onto the notch or shelf.
+    case fileDrop(utis: [String])
+
+    /// Wakes the plugin when one of its registered global hotkeys fires.
+    case hotkey
+
+    /// Wakes the plugin periodically at `intervalSeconds` (clamped by host energy budgets).
+    case schedule(intervalSeconds: Double)
+
+    /// Wakes the plugin when a named host system event occurs (e.g. `"vpnChanged"`, `"screenLocked"`).
+    case systemEvent(String)
+
+    /// Wakes the plugin when another extension or App Intent invokes `intentID`.
+    case extensionIntent(String)
+
+}
+
+/// Controls whether a plugin stays resident or runs on demand and auto-hibernates to 0 MB RAM when idle.
+public enum PluginActivationPolicy: Sendable, Hashable, Codable {
+
+    /// Keeps the plugin active for the full host lifecycle.
+    case alwaysOn
+
+    /// Starts the plugin strictly when one of `triggers` fires and hibernates it after `idleTimeoutSeconds`.
+    case onDemand(triggers: [ActivationTrigger], idleTimeoutSeconds: Double = 60)
+
+}
+
 // MARK: - Plugin Manifest
 
 /// Describes static metadata and capability requirements for a `MacHooPlugin`.
@@ -43,6 +82,11 @@ public struct PluginManifest: Sendable, Hashable, Codable, Identifiable {
     /// Provides search keywords to improve discoverability in host catalogs.
     public let keywords: [String]
 
+    /// Declares whether the host should keep this plugin resident or wake it on demand and hibernate when idle.
+    ///
+    /// Optional on the wire so manifests serialized by earlier `MacHooSDK` versions decode cleanly as `.alwaysOn`.
+    public let activationPolicy: PluginActivationPolicy?
+
     // MARK: - Initialization
 
     /// Creates a plugin manifest.
@@ -59,6 +103,7 @@ public struct PluginManifest: Sendable, Hashable, Codable, Identifiable {
     ///   - minimumSDKVersion: Minimum `MacHooSDK` semantic version required; defaults to `MacHooSDK.version`.
     ///   - requiredPermissions: Capabilities declared by the plugin.
     ///   - keywords: Search keywords associated with the plugin.
+    ///   - activationPolicy: Optional on-demand activation and auto-hibernation policy; defaults to `nil` (`.alwaysOn`).
     public init(
         id: String,
         name: String,
@@ -70,7 +115,8 @@ public struct PluginManifest: Sendable, Hashable, Codable, Identifiable {
         symbolName: String? = nil,
         minimumSDKVersion: String = MacHooSDK.version,
         requiredPermissions: Set<PluginPermission> = [],
-        keywords: [String] = []
+        keywords: [String] = [],
+        activationPolicy: PluginActivationPolicy? = nil
     ) {
 
         self.id                  = id
@@ -84,6 +130,14 @@ public struct PluginManifest: Sendable, Hashable, Codable, Identifiable {
         self.minimumSDKVersion   = minimumSDKVersion
         self.requiredPermissions = requiredPermissions
         self.keywords            = keywords
+        self.activationPolicy    = activationPolicy
+
+    }
+
+    /// Returns the effective activation policy, defaulting to `.alwaysOn` when omitted.
+    public var effectiveActivationPolicy: PluginActivationPolicy {
+
+        activationPolicy ?? .alwaysOn
 
     }
 
@@ -125,6 +179,21 @@ public struct PluginManifest: Sendable, Hashable, Codable, Identifiable {
             throw .invalidManifest(
                 reason: "Minimum SDK version '\(minimumSDKVersion)' must follow semantic versioning."
             )
+
+        }
+
+        if case .onDemand(let triggers, let idleTimeoutSeconds) = activationPolicy {
+
+            guard !triggers.isEmpty, triggers.count <= 16 else {
+
+                throw .invalidManifest(reason: "On-demand activation requires 1...16 triggers.")
+
+            }
+            guard idleTimeoutSeconds.isFinite, idleTimeoutSeconds >= 5, idleTimeoutSeconds <= 86_400 else {
+
+                throw .invalidManifest(reason: "On-demand idleTimeoutSeconds must be finite within 5...86400.")
+
+            }
 
         }
 

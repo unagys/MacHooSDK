@@ -50,6 +50,12 @@ public enum MacHooUIValidationLimits {
     /// Maximum keyed replacements permitted in a single `MacHooNodePatch` batch.
     public static let maxPatchesPerBatch  = 32
 
+    /// Maximum word-timed lyric lines carried in a single `.timedLyrics` node (`256`).
+    public static let maxLyricLines       = 256
+
+    /// Maximum timed word spans permitted inside one lyric line (`64`).
+    public static let maxWordsPerLyricLine = 64
+
     // MARK: - Numeric Bounds
 
     /// Minimum finite bound permitted for numeric controls (`-1e9`).
@@ -280,6 +286,315 @@ public struct MacHooRingItem: Sendable, Hashable, Codable {
         self.value = value
         self.color = color
         self.label = label
+
+    }
+
+}
+
+// MARK: - Motion, Floating Placement & Surface Handoff Contracts (v2.0)
+
+/// Suggests an interruptible, Reduced-Motion-safe native transition rendered on the host render server.
+public enum MacHooTransitionHint: String, CaseIterable, Sendable, Hashable, Codable {
+
+    /// Applies updates immediately without animation.
+    case none
+
+    /// Smooth host spring transition.
+    case smooth
+
+    /// Tabular numeric roll transition for counters, clocks, and gauges.
+    case numericText
+
+    /// Soft crossfade transition for artwork, badges, or metadata swaps.
+    case crossfade
+
+    /// Directional slide transition suited for track changes or card paging.
+    case cardSlide
+
+}
+
+/// Identifies a standard size preset for interactive floating surfaces.
+public enum MacHooFloatingSizePreset: String, CaseIterable, Sendable, Hashable, Codable {
+
+    /// Compact single-row or mini pill footprint.
+    case compact
+
+    /// Balanced standard card footprint.
+    case medium
+
+    /// Expanded detail or multi-section card footprint.
+    case large
+
+}
+
+/// Identifies which screen edge a floating surface can tuck into when stashed.
+public enum MacHooEdgeStashSide: String, CaseIterable, Sendable, Hashable, Codable {
+
+    /// Not stashed; full card is visible on screen.
+    case none
+
+    /// Tucked against the leading (left) display edge.
+    case leading
+
+    /// Tucked against the trailing (right) display edge.
+    case trailing
+
+}
+
+/// Identifies the preferred window stacking level for a floating or pinned widget surface.
+public enum MacHooFloatingWindowLevel: String, CaseIterable, Sendable, Hashable, Codable {
+
+    /// Anchors below ordinary app windows at the desktop wallpaper layer.
+    case desktop
+
+    /// Participates at standard application window level.
+    case normal
+
+    /// Floats above standard application windows.
+    case floating
+
+    /// Elevates to status-panel level while visible.
+    case status
+
+}
+
+/// Declares interactive placement, resizing, multi-display snapping, edge stashing, and dialog anchoring
+/// behavior for floating surfaces (`.floatingPopover` and `.pinnedMiniWidget`).
+///
+/// Hosts own the physical window chrome, hit-test region (restricted to visible card bounds), and alert
+/// anchor geometry so dialogs and confirmations always center on the visible card rather than an oversized
+/// transparent hosting canvas.
+public struct MacHooFloatingSurfacePolicy: Sendable, Hashable, Codable {
+
+    // MARK: - Properties
+
+    /// Permits the user to drag the surface across displays with host-managed snapping.
+    public let isDraggable: Bool
+
+    /// Size presets offered to the user for resizing this surface without losing layer identity.
+    public let supportedSizePresets: [MacHooFloatingSizePreset]
+
+    /// Currently active size preset.
+    public let activeSizePreset: MacHooFloatingSizePreset
+
+    /// Permits stashing the surface into leading/trailing display edges and restoring via click or inward pull.
+    public let allowsEdgeStash: Bool
+
+    /// Current requested edge stash state.
+    public let stashSide: MacHooEdgeStashSide
+
+    /// Preserves the user's dragged position and display anchor across `surface.patch` and hot-reload restarts.
+    public let preservesPositionOnUpdate: Bool
+
+    /// Restricts pointer hit-testing strictly to the visible card bounds rather than transparent shadow padding.
+    public let hitTestVisibleCardOnly: Bool
+
+    /// Anchors host-presented alerts, popovers, and menus to the visual card center instead of the outer window center.
+    public let anchorDialogsToVisualCard: Bool
+
+    /// Preferred host window stacking level when idle (for example `.desktop` for wallpaper widgets).
+    public let windowLevel: MacHooFloatingWindowLevel
+
+    /// Elevates the surface transiently while hovered so desktop-level widgets remain interactive on demand.
+    public let allowsHoverElevation: Bool
+
+    /// Permits trackpad pinch magnification gestures to resize the floating surface smoothly.
+    public let allowsPinchResize: Bool
+
+    // MARK: - Lifecycle
+
+    /// Creates an interactive floating surface behavior policy.
+    ///
+    /// - Parameters:
+    ///   - isDraggable: Pass `true` to allow user dragging and multi-display edge snapping.
+    ///   - supportedSizePresets: Allowed size presets; defaults to `[.compact, .medium, .large]`.
+    ///   - activeSizePreset: Initial active size preset; defaults to `.medium`.
+    ///   - allowsEdgeStash: Pass `true` to allow left/right edge stashing and click/pull restore.
+    ///   - stashSide: Initial stash edge; defaults to `.none`.
+    ///   - preservesPositionOnUpdate: Pass `true` to retain user placement across patches and hot-reloads.
+    ///   - hitTestVisibleCardOnly: Pass `true` to pass through clicks outside the visible card bounds.
+    ///   - anchorDialogsToVisualCard: Pass `true` to center native sheets/alerts on the visible card rect.
+    ///   - windowLevel: Preferred idle window stacking level; defaults to `.floating`.
+    ///   - allowsHoverElevation: Pass `true` to let the host temporarily elevate a desktop widget on hover.
+    ///   - allowsPinchResize: Pass `true` to allow trackpad pinch resizing.
+    public init(
+        isDraggable: Bool = true,
+        supportedSizePresets: [MacHooFloatingSizePreset] = [.compact, .medium, .large],
+        activeSizePreset: MacHooFloatingSizePreset = .medium,
+        allowsEdgeStash: Bool = true,
+        stashSide: MacHooEdgeStashSide = .none,
+        preservesPositionOnUpdate: Bool = true,
+        hitTestVisibleCardOnly: Bool = true,
+        anchorDialogsToVisualCard: Bool = true,
+        windowLevel: MacHooFloatingWindowLevel = .floating,
+        allowsHoverElevation: Bool = false,
+        allowsPinchResize: Bool = false
+    ) {
+
+        self.isDraggable               = isDraggable
+        self.supportedSizePresets      = supportedSizePresets.isEmpty ? [activeSizePreset] : supportedSizePresets
+        self.activeSizePreset          = activeSizePreset
+        self.allowsEdgeStash           = allowsEdgeStash
+        self.stashSide                 = stashSide
+        self.preservesPositionOnUpdate = preservesPositionOnUpdate
+        self.hitTestVisibleCardOnly    = hitTestVisibleCardOnly
+        self.anchorDialogsToVisualCard = anchorDialogsToVisualCard
+        self.windowLevel               = windowLevel
+        self.allowsHoverElevation      = allowsHoverElevation
+        self.allowsPinchResize         = allowsPinchResize
+
+    }
+
+    private enum CodingKeys: String, CodingKey {
+
+        case isDraggable, supportedSizePresets, activeSizePreset, allowsEdgeStash, stashSide
+        case preservesPositionOnUpdate, hitTestVisibleCardOnly, anchorDialogsToVisualCard
+        case windowLevel, allowsHoverElevation, allowsPinchResize
+
+    }
+
+    /// Decodes a floating surface policy while defaulting newly added optional v2 fields cleanly.
+    public init(from decoder: any Decoder) throws {
+
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let active                    = try c.decodeIfPresent(MacHooFloatingSizePreset.self, forKey: .activeSizePreset) ?? .medium
+        let presets                   = try c.decodeIfPresent([MacHooFloatingSizePreset].self, forKey: .supportedSizePresets) ?? [.compact, .medium, .large]
+        self.isDraggable               = try c.decodeIfPresent(Bool.self, forKey: .isDraggable) ?? true
+        self.supportedSizePresets      = presets.isEmpty ? [active] : presets
+        self.activeSizePreset          = active
+        self.allowsEdgeStash           = try c.decodeIfPresent(Bool.self, forKey: .allowsEdgeStash) ?? true
+        self.stashSide                 = try c.decodeIfPresent(MacHooEdgeStashSide.self, forKey: .stashSide) ?? .none
+        self.preservesPositionOnUpdate = try c.decodeIfPresent(Bool.self, forKey: .preservesPositionOnUpdate) ?? true
+        self.hitTestVisibleCardOnly    = try c.decodeIfPresent(Bool.self, forKey: .hitTestVisibleCardOnly) ?? true
+        self.anchorDialogsToVisualCard = try c.decodeIfPresent(Bool.self, forKey: .anchorDialogsToVisualCard) ?? true
+        self.windowLevel               = try c.decodeIfPresent(MacHooFloatingWindowLevel.self, forKey: .windowLevel) ?? .floating
+        self.allowsHoverElevation      = try c.decodeIfPresent(Bool.self, forKey: .allowsHoverElevation) ?? false
+        self.allowsPinchResize         = try c.decodeIfPresent(Bool.self, forKey: .allowsPinchResize) ?? false
+
+    }
+
+}
+
+/// Declares an opt-in handoff claim allowing an extension surface to replace a built-in host surface cleanly
+/// while active, automatically restoring the host surface on disconnect or failure so duplicate UI never appears.
+public struct MacHooSurfaceHandoffPolicy: Sendable, Hashable, Codable {
+
+    // MARK: - Properties
+
+    /// Host-defined surface domain being claimed (for example `"floatingMediaPlayer"` or `"airdrop"`).
+    public let domain: String
+
+    /// Indicates whether auxiliary host surfaces (such as Lock Screen media controls) must remain active.
+    public let preserveAuxiliaryHostSurfaces: Bool
+
+    // MARK: - Lifecycle
+
+    /// Creates an opt-in surface handoff policy.
+    ///
+    /// - Parameters:
+    ///   - domain: Non-empty single-line domain identifier agreed upon with the host.
+    ///   - preserveAuxiliaryHostSurfaces: Pass `true` to keep companion system surfaces (e.g. Lock Screen) intact.
+    public init(domain: String, preserveAuxiliaryHostSurfaces: Bool = true) {
+
+        self.domain                        = domain
+        self.preserveAuxiliaryHostSurfaces = preserveAuxiliaryHostSurfaces
+
+    }
+
+    /// Validates that `domain` is a non-empty single-line identifier.
+    ///
+    /// - Throws: `MacHooUIValidationError.invalidPayload(reason:)` if `domain` is invalid.
+    public func validate() throws(MacHooUIValidationError) {
+
+        try MacHooViewNode.validateIdentifier(domain, field: "handoffPolicy.domain")
+
+    }
+
+}
+
+// MARK: - Word-Timed Lyrics Data (Zero-IPC Host Rendering)
+
+/// Represents a single timed word or syllable span rendered natively by the host's lyric timeline engine.
+public struct MacHooTimedLyricWord: Sendable, Hashable, Codable {
+
+    // MARK: - Properties
+
+    /// Visible word or syllable text.
+    public let text: String
+
+    /// Start timestamp in seconds from track beginning.
+    public let startSeconds: Double
+
+    /// End timestamp in seconds from track beginning.
+    public let endSeconds: Double
+
+    // MARK: - Lifecycle
+
+    /// Creates a timed lyric word span.
+    ///
+    /// - Parameters:
+    ///   - text: Word or syllable string.
+    ///   - startSeconds: Finite start time in seconds (`>= 0`).
+    ///   - endSeconds: Finite end time in seconds (`>= startSeconds`).
+    public init(text: String, startSeconds: Double, endSeconds: Double) {
+
+        self.text         = text
+        self.startSeconds = startSeconds
+        self.endSeconds   = endSeconds
+
+    }
+
+}
+
+/// Represents one word-timed lyric line with optional romanization rendered locally at display refresh rate.
+public struct MacHooTimedLyricLine: Sendable, Hashable, Codable, Identifiable {
+
+    // MARK: - Properties
+
+    /// Stable line identifier used for smooth scroll and highlight continuity across resizes.
+    public let id: String
+
+    /// Start timestamp in seconds from track beginning.
+    public let startSeconds: Double
+
+    /// End timestamp in seconds from track beginning.
+    public let endSeconds: Double
+
+    /// Full plain line text used as fallback or accessibility label.
+    public let text: String
+
+    /// Optional romanized or phonetic transliteration rendered beneath `text`.
+    public let romanization: String?
+
+    /// Ordered timed word/syllable spans for word-by-word highlight without per-frame IPC.
+    public let words: [MacHooTimedLyricWord]
+
+    // MARK: - Lifecycle
+
+    /// Creates a timed lyric line.
+    ///
+    /// - Parameters:
+    ///   - id: Unique line identifier within the track.
+    ///   - startSeconds: Finite line start time in seconds.
+    ///   - endSeconds: Finite line end time in seconds.
+    ///   - text: Full line text.
+    ///   - romanization: Optional romanization line; defaults to `nil`.
+    ///   - words: Optional word/syllable timing spans; defaults to `[]`.
+    public init(
+        id: String,
+        startSeconds: Double,
+        endSeconds: Double,
+        text: String,
+        romanization: String? = nil,
+        words: [MacHooTimedLyricWord] = []
+    ) {
+
+        self.id           = id
+        self.startSeconds = startSeconds
+        self.endSeconds   = endSeconds
+        self.text         = text
+        self.romanization = romanization
+        self.words        = words
 
     }
 

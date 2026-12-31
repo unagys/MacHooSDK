@@ -139,7 +139,42 @@ public enum MacHooSnapshotRenderer {
         cutout: CameraCutoutMetrics
     ) -> Bool {
 
-        guard cutout.isPresent else { return true }
+        firstCameraCollisionPixel(in: artifact, surfaceWidth: surfaceWidth, cutout: cutout) == nil
+
+    }
+
+    /// Asserts that `artifact` has zero visible pixels intruding into the top-center camera keepout rectangle,
+    /// throwing a descriptive `MacHooError` naming the first colliding pixel coordinate for CI snapshot gates.
+    ///
+    /// - Parameters:
+    ///   - artifact: Rendered snapshot produced by `render(_:size:environment:scale:)`.
+    ///   - surfaceWidth: Logical width of the rendered surface in points.
+    ///   - cutout: Physical camera cutout metrics; defaults to `.standardPill`.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload(reason:)` when any non-black pixel enters the protected keepout zone.
+    public static func assertCameraKeepoutClearance(
+        in artifact: MacHooSnapshotArtifact,
+        surfaceWidth: CGFloat,
+        cutout: CameraCutoutMetrics = .standardPill
+    ) throws(MacHooError) {
+
+        if let collision = firstCameraCollisionPixel(in: artifact, surfaceWidth: surfaceWidth, cutout: cutout) {
+
+            throw .invalidWirePayload(
+                reason: "Camera cutout collision detected at pixel (\(collision.x), \(collision.y)) inside \(cutout.keepoutWidth)x\(cutout.height)pt keepout zone."
+            )
+
+        }
+
+    }
+
+    private static func firstCameraCollisionPixel(
+        in artifact: MacHooSnapshotArtifact,
+        surfaceWidth: CGFloat,
+        cutout: CameraCutoutMetrics
+    ) -> (x: Int, y: Int)? {
+
+        guard cutout.isPresent else { return nil }
 
         let cg = artifact.image
         let width  = cg.width
@@ -158,7 +193,7 @@ public enum MacHooSnapshotRenderer {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
 
-            return false
+            return (0, 0)
 
         }
 
@@ -175,7 +210,7 @@ public enum MacHooSnapshotRenderer {
         let minX           = max(0, centerX - keepoutWidthPx / 2)
         let maxX           = min(width, centerX + keepoutWidthPx / 2)
 
-        guard minX < maxX, keepoutTopPx < keepoutBotPx else { return true }
+        guard minX < maxX, keepoutTopPx < keepoutBotPx else { return nil }
 
         for y in keepoutTopPx..<keepoutBotPx {
 
@@ -189,7 +224,7 @@ public enum MacHooSnapshotRenderer {
                 // rounding noise near pure black while catching any text, icon, or stroke overlap.
                 if r > 8 || g > 8 || b > 8 {
 
-                    return false
+                    return (x, y)
 
                 }
 
@@ -197,7 +232,7 @@ public enum MacHooSnapshotRenderer {
 
         }
 
-        return true
+        return nil
 
     }
 

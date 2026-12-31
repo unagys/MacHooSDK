@@ -796,3 +796,67 @@ public func MacHooDivider() -> MacHooViewNode { .divider }
 ///
 /// - Returns: A `.spacer(minLength:)` node.
 public func MacHooSpacer(minLength: Double? = nil) -> MacHooViewNode { .spacer(minLength: minLength) }
+
+/// Creates a zero-IPC word-timed lyrics node rendered natively on the host's timeline render server.
+///
+/// - Parameters:
+///   - lines: Ordered word-timed lyric lines (up to `MacHooUIValidationLimits.maxLyricLines`).
+///   - clockAnchor: Wall-clock anchor matching `elapsedAtAnchor`.
+///   - elapsedAtAnchor: Track playback position in seconds at `clockAnchor`.
+///   - playbackRate: Playback speed multiplier (`0...4`, defaults to `1.0`).
+///   - isPlaying: Pass `true` when playback is actively advancing.
+///   - showRomanization: Pass `true` to render romanized/phonetic sublines when available.
+///   - accent: Optional semantic accent color token for active word highlights.
+///
+/// - Returns: A `.timedLyrics(...)` node.
+public func MacHooTimedLyrics(
+    lines: [MacHooTimedLyricLine],
+    clockAnchor: Date = Date(),
+    elapsedAtAnchor: Double = 0,
+    playbackRate: Double = 1.0,
+    isPlaying: Bool = true,
+    showRomanization: Bool = true,
+    accent: MacHooColorToken? = nil
+) -> MacHooViewNode {
+
+    .timedLyrics(
+        lines: lines,
+        clockAnchorEpoch: clockAnchor.timeIntervalSince1970,
+        elapsedAtAnchor: elapsedAtAnchor,
+        playbackRate: playbackRate,
+        isPlaying: isPlaying,
+        showRomanization: showRomanization,
+        accent: accent
+    )
+
+}
+
+/// Creates a locale-aware text node resolved natively against the host's active BCP-47 locale.
+///
+/// - Parameters:
+///   - defaultValue: Fallback text used when no translation matches the host locale.
+///   - translations: Map of BCP-47 locale tags (e.g. `"id"`, `"ko"`, `"ja"`) to translated text.
+///   - style: Semantic font style; defaults to `.body`.
+///   - weight: Semantic font weight; defaults to `.regular`.
+///   - color: Optional semantic color token; defaults to `nil`.
+///   - lineLimit: Optional line cap (`1...20`); defaults to `nil`.
+///
+/// - Returns: A `.localizedText(...)` node.
+public func MacHooLocalizedTextNode(
+    _ defaultValue: String,
+    translations: [String: String] = [:],
+    style: MacHooFontStyle = .body,
+    weight: MacHooFontWeight = .regular,
+    color: MacHooColorToken? = nil,
+    lineLimit: Int? = nil
+) -> MacHooViewNode {
+
+    .localizedText(
+        content: MacHooLocalizedText(defaultValue, translations: translations),
+        style: style,
+        weight: weight,
+        color: color,
+        lineLimit: lineLimit
+    )
+
+}
