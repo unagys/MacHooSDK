@@ -5,6 +5,28 @@ import Testing
 @Suite("Typed host UI selectors")
 struct MacHooBindingTests {
 
+    @Test("Playback labels follow the current action and preserve localized titles on the wire")
+    func playbackButton() throws {
+
+        let control = MacHooPlayPauseButton(playTitle: "Resume", pauseTitle: "Pause playback")
+        let encoded = try JSONEncoder().encode(control)
+        let decoded = try JSONDecoder().decode(MacHooViewNode.self, from: encoded)
+        let requirements = try decoded.validatedBindingRequirements()
+        #expect(requirements.domains == [.mediaRead])
+        #expect(requirements.requiresMediaControl)
+        #expect(decoded == .binding(
+            spec: .when(condition: .playing),
+            content: .binding(spec: .action(command: .playPause, title: "Pause playback")),
+            alternate: .binding(spec: .action(command: .playPause, title: "Resume"))
+        ))
+        #expect(throws: MacHooUIValidationError.self) {
+
+            try MacHooPlayPauseButton(pauseTitle: " ").validatedBindingRequirements()
+
+        }
+
+    }
+
     @Test("Hidden branches, native actions and keys share the same permission and structure checks")
     func requirements() throws {
 

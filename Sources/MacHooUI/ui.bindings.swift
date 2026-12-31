@@ -269,6 +269,20 @@ public func MacHooProgress(_ source: MacHooProgressSource, color: MacHooColorTok
 
 }
 
+/// Presents the next playback action using the host's current playing state.
+///
+/// Pass localized titles to keep the visible and accessibility labels in sync with the command.
+/// The host resolves both branches without an additional extension subscription or wire message.
+public func MacHooPlayPauseButton(playTitle: String = "Play", pauseTitle: String = "Pause") -> MacHooViewNode {
+
+    MacHooWhen(.playing, otherwise: .binding(spec: .action(command: .playPause, title: playTitle))) {
+
+        MacHooViewNode.binding(spec: .action(command: .playPause, title: pauseTitle))
+
+    }
+
+}
+
 /// Renders the matching layout while keeping both branches in the validated tree.
 public func MacHooWhen(
     _ condition: MacHooCondition,

@@ -114,7 +114,9 @@ private struct SimulatorNodeBodyView: View {
 
     var body: some View {
 
-        render(node)
+        // On macOS 15 SwiftUI follows the recursive child type while counting list rows, even
+        // for a finite tree. Erase only this simulator boundary so a child ends the static walk.
+        AnyView(render(node))
 
     }
 

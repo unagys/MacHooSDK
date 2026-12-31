@@ -38,6 +38,14 @@ The Development Inspector is **closed by default** (`isInspectorVisible == false
 
 `MacHooSimulator` projects `MacHooViewNode.binding(spec:content:alternate:)` declaratively across all closed selectors (`text`, `image`, `symbol`, `progress`, `list`, `action`, `toggle`, `when`, `enabled`, `tint`) and all 7 binding domains (`mediaRead`, `systemEvents`, `activeApp`, `weather`, `devices`, `calendar`, `systemStats`) using `MacHooViewNode.validatedBindingRequirements()`.
 
+Use `MacHooPlayPauseButton(playTitle: "Play", pauseTitle: "Pause")` for a stateful transport control.
+It uses the same `.playing` condition as the playback symbol and accepts localized action titles.
+An explicit `.action(command:title:)` keeps the title supplied by the extension in every state.
+
+The expanded binding test images combine unrelated providers and synthetic artwork to exercise event delivery.
+The orange guide marks the simulated camera clearance. These images only check the SDK and its test data.
+Use a feature's own view tree with its native host to compare product layouts.
+
 ### Effective Grant Requirement & Opt-In Default
 
 - **Programmatic default (`MacHooSimulatorModel`):** Leaves `server.resolvePermissions == nil` by default so unknown-permission legacy behavior stays intact. Non-bound surfaces continue rendering normally; bound surfaces require non-nil effective grants (`MacHooIPCServer.connectedPlugins`, `resolvePermissions`, `setGrantedPermissions`) covering every domain and control across all branches (including inactive `.when` branches and disabled controls).

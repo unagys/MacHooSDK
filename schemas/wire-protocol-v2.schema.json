@@ -901,7 +901,7 @@
             "style": {
               "allOf": [
                 { "$ref": "#/$defs/MacHooPresentation" },
-                { "not": { "required": ["dialog"] } }
+                { "not": { "type": "object", "properties": { "dialog": {} }, "required": ["dialog"] } }
               ]
             },
             "child": { "$ref": "#/$defs/MacHooViewNode" }
@@ -915,7 +915,7 @@
             "style": {
               "allOf": [
                 { "$ref": "#/$defs/MacHooPresentation" },
-                { "required": ["dialog"] }
+                { "type": "object", "properties": { "dialog": {} }, "required": ["dialog"] }
               ]
             },
             "child": { "$ref": "#/$defs/MacHooViewNode" },

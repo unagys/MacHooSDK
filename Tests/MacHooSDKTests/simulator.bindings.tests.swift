@@ -29,13 +29,17 @@ struct SimulatorTypedBindingsTests {
         #expect(model.server.resolvePermissions == nil)
         try model.start()
 
+        let legacyNode = MacHooViewNode.text(value: "Static Legacy")
+        let boundNode = MacHooVStack {
+
+            MacHooText(.musicTitle, style: .headline)
+            MacHooText(.weatherLocation)
+
+        }
         let plugin = BoundSurfaceTestPlugin(
             id: "com.example.bind.legacy",
             permissions: [.ipc, .expandedPanel, .mediaRead, .weather],
-            node: MacHooVStack {
-                MacHooText(.musicTitle, style: .headline)
-                MacHooText(.weatherLocation)
-            }
+            node: legacyNode
         )
         let runner = MacHooOutOfProcessRunner(
             plugin: plugin,
@@ -52,13 +56,10 @@ struct SimulatorTypedBindingsTests {
         // Programmatic default has no local permission provider -> grantedPermissions stays nil.
         #expect(model.server.connectedPlugins.first?.grantedPermissions == nil)
 
-        // Legacy non-bound surfaces remain allowed.
-        let legacyNode = MacHooViewNode.text(value: "Static Legacy")
+        // The server now rejects the write before the renderer sees it. Keep testing both gates.
         #expect(model.bindings.authorization(for: legacyNode, pluginID: plugin.manifest.id) == .notBound)
-
-        // Bound surfaces fail closed without effective grants.
-        let surface = try #require(model.server.activeSurfaces.first)
-        let auth = model.bindings.authorization(for: surface.node, pluginID: plugin.manifest.id)
+        try await plugin.checkReplacement(boundNode, runner: runner, model: model, accepted: false)
+        let auth = model.bindings.authorization(for: boundNode, pluginID: plugin.manifest.id)
         #expect(auth == .missingGrants(required: [.mediaRead, .weather], granted: nil))
         #expect(!auth.isAllowed)
 
@@ -71,7 +72,8 @@ struct SimulatorTypedBindingsTests {
 
         // Granting effective permissions explicitly via setGrantedPermissions enables projection for fresh events.
         #expect(model.server.setGrantedPermissions([.ipc, .expandedPanel, .mediaRead, .weather], for: plugin.manifest.id))
-        let grantedAuth = model.bindings.authorization(for: surface.node, pluginID: plugin.manifest.id)
+        try await plugin.checkReplacement(boundNode, runner: runner, model: model, accepted: true)
+        let grantedAuth = model.bindings.authorization(for: boundNode, pluginID: plugin.manifest.id)
         #expect(grantedAuth.isAllowed)
 
         // Stale pre-grant broadcasts must not have been retained.
@@ -341,7 +343,7 @@ struct SimulatorTypedBindingsTests {
             .charging,
             otherwise: MacHooVStack {
                 MacHooText(.weatherLocation)
-                MacHooViewNode.binding(spec: .action(command: .playPause, title: "Play"))
+                MacHooPlayPauseButton()
                     .enabled(when: .playing)
             }
         ) {
@@ -351,7 +353,7 @@ struct SimulatorTypedBindingsTests {
         let plugin = BoundSurfaceTestPlugin(
             id: "com.example.bind.hidden",
             permissions: [.ipc, .expandedPanel, .systemEvents, .mediaRead, .mediaControl, .weather],
-            node: hiddenBranchTree
+            node: .divider
         )
         let runner = MacHooOutOfProcessRunner(
             plugin: plugin,
@@ -366,6 +368,7 @@ struct SimulatorTypedBindingsTests {
         }
 
         let id = plugin.manifest.id
+        try await plugin.checkReplacement(hiddenBranchTree, runner: runner, model: model, accepted: false)
         let auth = model.bindings.authorization(for: hiddenBranchTree, pluginID: id)
         if case .missingGrants(let required, let granted) = auth {
 
@@ -384,6 +387,7 @@ struct SimulatorTypedBindingsTests {
             for: id
         ))
         #expect(!model.bindings.authorization(for: hiddenBranchTree, pluginID: id).isAllowed)
+        try await plugin.checkReplacement(hiddenBranchTree, runner: runner, model: model, accepted: false)
 
         // Granting all cross-branch requirements authorizes the surface.
         #expect(model.server.setGrantedPermissions(
@@ -391,6 +395,7 @@ struct SimulatorTypedBindingsTests {
             for: id
         ))
         #expect(model.bindings.authorization(for: hiddenBranchTree, pluginID: id).isAllowed)
+        try await plugin.checkReplacement(hiddenBranchTree, runner: runner, model: model, accepted: true)
 
         await runner.stop(preparingForReload: false)
 
@@ -529,7 +534,7 @@ struct SimulatorTypedBindingsTests {
             permissions: [.ipc, .expandedPanel, .mediaRead, .mediaControl],
             node: MacHooVStack {
                 MacHooText(.musicTitle)
-                MacHooViewNode.binding(spec: .action(command: .playPause, title: "Play or Pause"))
+                MacHooPlayPauseButton()
                 MacHooViewNode.binding(spec: .action(command: .nextTrack, title: "Next"))
                 MacHooViewNode.binding(spec: .action(command: .previousTrack, title: "Previous"))
                 MacHooViewNode.binding(spec: .toggle(control: .favorite, title: "Favorite"))
@@ -1050,6 +1055,7 @@ struct SimulatorBoundOffscreenVisualTests {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 10)
         }
+        .overlay(alignment: .bottom) { bindingFixtureCaption }
         let islandExpandedImage = try renderAppKitHosted(islandExpandedView, size: CGSize(width: 468, height: 228), scale: 2)
         #expect(islandExpandedImage.width == 936)
 
@@ -1065,6 +1071,7 @@ struct SimulatorBoundOffscreenVisualTests {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 10)
         }
+        .overlay(alignment: .bottom) { bindingFixtureCaption }
         let notchExpandedImage = try renderAppKitHosted(notchExpandedView, size: CGSize(width: 488, height: 244), scale: 2)
         #expect(notchExpandedImage.width == 976)
 
@@ -1079,6 +1086,12 @@ struct SimulatorBoundOffscreenVisualTests {
             scale: 2
         )
         #expect(fullSimulatorAuthorized.width == 2360)
+
+        #expect(model.bindings.symbolName(.playPause, for: id) == "pause.fill")
+        #expect(model.bindings.performNativeAction(.playPause, for: id).status == .confirmed)
+        #expect(model.bindings.symbolName(.playPause, for: id) == "play.fill")
+        let pausedImage = try renderAppKitHosted(islandExpandedView, size: CGSize(width: 468, height: 228), scale: 2)
+        #expect(pausedImage.width == islandExpandedImage.width)
 
         // 5. Revoked state render: revoking .weather blocks the bound surface cleanly without leaking values.
         #expect(model.server.setGrantedPermissions(
@@ -1103,6 +1116,7 @@ struct SimulatorBoundOffscreenVisualTests {
             let base = URL(fileURLWithPath: captureDir, isDirectory: true)
             try savePNG(islandBannerImage, to: base.appending(path: "bindings_island_banner.png"))
             try savePNG(islandExpandedImage, to: base.appending(path: "bindings_island_expanded.png"))
+            try savePNG(pausedImage, to: base.appending(path: "bindings_island_paused.png"))
             try savePNG(notchExpandedImage, to: base.appending(path: "bindings_notch_expanded.png"))
             try savePNG(fullSimulatorAuthorized, to: base.appending(path: "bindings_simulator_inspector.png"))
             try savePNG(revokedImage, to: base.appending(path: "bindings_island_revoked.png"))
@@ -1116,6 +1130,16 @@ struct SimulatorBoundOffscreenVisualTests {
 }
 
 // MARK: - Private Test Fixtures & Helpers
+
+@MainActor
+private var bindingFixtureCaption: some View {
+
+    Text("SDK binding test · Synthetic data · Camera guide on")
+        .font(.system(size: 10, weight: .medium))
+        .foregroundStyle(.secondary)
+        .padding(.bottom, 6)
+
+}
 
 private func makeCompactExpandedBoundTree() -> MacHooViewNode {
 
@@ -1133,7 +1157,7 @@ private func makeCompactExpandedBoundTree() -> MacHooViewNode {
         MacHooProgress(.playback, color: .accent)
         MacHooHStack(spacing: 6) {
             MacHooViewNode.binding(spec: .action(command: .previousTrack, title: "Prev"))
-            MacHooViewNode.binding(spec: .action(command: .playPause, title: "Play"))
+            MacHooPlayPauseButton()
                 .enabled(when: .status(domain: .mediaRead, state: .available))
             MacHooViewNode.binding(spec: .action(command: .nextTrack, title: "Next"))
             MacHooViewNode.binding(spec: .toggle(control: .favorite, title: "Fav"))
@@ -1163,7 +1187,7 @@ private func makeComprehensiveBoundTree() -> MacHooViewNode {
         MacHooProgress(.playback, color: .accent)
         MacHooHStack(spacing: 6) {
             MacHooViewNode.binding(spec: .action(command: .previousTrack, title: "Prev"))
-            MacHooViewNode.binding(spec: .action(command: .playPause, title: "Play"))
+            MacHooPlayPauseButton()
                 .enabled(when: .status(domain: .mediaRead, state: .available))
             MacHooViewNode.binding(spec: .action(command: .nextTrack, title: "Next"))
             MacHooViewNode.binding(spec: .toggle(control: .favorite, title: "Fav"))
@@ -1364,6 +1388,26 @@ private final class BoundSurfaceTestPlugin: MacHooPlugin {
             node: node
         )
         try await context.capabilities.surfaces.publishSurface(surface)
+
+    }
+
+    func checkReplacement(
+        _ replacement: MacHooViewNode, runner: MacHooOutOfProcessRunner, model: MacHooSimulatorModel, accepted: Bool
+    ) async throws {
+
+        let surface = SurfaceUpsertPayload(
+            pluginID: manifest.id, surfaceID: "bound-panel", kind: .expandedPanel, title: "Bound Surface",
+            symbolName: "sparkles", cameraCutoutLayout: .belowCamera, node: replacement
+        )
+        let response = try await runner.client.sendRequest(.init(payload: .surfaceUpsert(surface)), timeoutSeconds: 2)
+        switch response.payload {
+
+        case .ack(let ack): #expect(accepted && ack.accepted)
+        case .error(let error): #expect(!accepted && error.code == .unauthorizedCapability)
+        default: Issue.record("Missing publish acknowledgement or permission denial")
+
+        }
+        #expect(model.server.activeSurfaces.map(\.node) == [accepted ? replacement : node])
 
     }
 
