@@ -951,13 +951,16 @@ internal final class SimulatorSliderController: ObservableObject {
     ) {
 
         let resolved   = Self.resolveBounds(value: value, minVal: minVal, maxVal: maxVal, step: step)
+        let replaced   = key != boundKey || actionID != boundActionID
+            || safeMin != resolved.min || safeMax != resolved.max || validStep != resolved.step
         latestOnAction = onAction
         boundActionID  = actionID
         safeMin        = resolved.min
         safeMax        = resolved.max
         validStep      = resolved.step
 
-        if key != boundKey {
+        // A reset or visibility change retires the old action. Never retarget a pending drag.
+        if replaced {
 
             boundKey        = key
             isEditing       = false
@@ -1294,10 +1297,11 @@ internal final class SimulatorColorPickerController: ObservableObject {
     ) {
 
         let normalized = SimulatorColorCodec.normalizeHex(hexValue)
+        let replaced   = key != boundKey || actionID != boundActionID
         latestOnAction = onAction
         boundActionID  = actionID
 
-        if key != boundKey {
+        if replaced {
 
             taskSlot.cancel()
             boundKey        = key

@@ -172,7 +172,7 @@ struct SettingsSimulatorControlsTests {
         #expect(emitted.count == 2)
         #expect(abs((Double(emitted[1].1["value"] ?? "") ?? -1) - 0.50) < 1e-9)
 
-        // External sync while idle updates draft; while dragging preserves thumb and refreshes actionID.
+        // A refresh in the same action epoch preserves the thumb. A new epoch retires pending input.
         controller.syncExternal(
             key: "dimOpacity",
             actionID: "mhsf.tag.r2.f5",
@@ -184,6 +184,16 @@ struct SettingsSimulatorControlsTests {
         )
         #expect(abs(controller.draftValue - 0.25) < 1e-9)
 
+        controller.editingChanged(true)
+        controller.updateDraft(0.45)
+        controller.syncExternal(
+            key: "dimOpacity", actionID: "mhsf.tag.r3.f5", value: 0.25,
+            minVal: 0.0, maxVal: 1.0, step: 0.05, onAction: { id, params in emitted.append((id, params)) }
+        )
+        controller.flushOnDisappear()
+        #expect(!controller.isEditing)
+        #expect(emitted.count == 2)
+        #expect(abs(controller.draftValue - 0.25) < 1e-9)
         controller.editingChanged(true)
         controller.updateDraft(0.80)
         controller.syncExternal(
@@ -197,7 +207,7 @@ struct SettingsSimulatorControlsTests {
         )
         #expect(abs(controller.draftValue - 0.80) < 1e-9)
 
-        // Disappearing mid-drag flushes the pending final value ONCE with the refreshed actionID.
+        // Disappearing mid-drag flushes the pending final value once within its original action epoch.
         controller.flushOnDisappear()
         controller.flushOnDisappear()
         #expect(emitted.count == 3)
@@ -389,6 +399,38 @@ struct SettingsSimulatorControlsTests {
         await waitUntil { (try? store.verifyIntegrity().revision) == 2 }
         #expect(try store.verifyIntegrity().revision == 2)
         #expect(form.values.accent.hexString == "#34C759")
+
+        // A reset invalidates both controls, including drafts that have yet to cross the socket.
+        inspect(try form.renderNode())
+        let activeSliderID = try #require(sliderActionID)
+        let activeColorID = try #require(colorActionID)
+        slider.syncExternal(
+            key: "opacity", actionID: activeSliderID, value: form.values.opacity,
+            minVal: 0, maxVal: 1, step: 0.05, onAction: dispatch
+        )
+        slider.editingChanged(true)
+        slider.updateDraft(0.65)
+        colorPicker.selectHex("#112233")
+        _ = try form.reset()
+        let resetRevision = try store.verifyIntegrity().revision
+        let resetValues = form.values
+        inspect(try form.renderNode())
+        let resetSliderID = try #require(sliderActionID)
+        let resetColorID = try #require(colorActionID)
+        #expect(resetSliderID != activeSliderID)
+        #expect(resetColorID != activeColorID)
+        slider.syncExternal(
+            key: "opacity", actionID: resetSliderID, value: resetValues.opacity,
+            minVal: 0, maxVal: 1, step: 0.05, onAction: dispatch
+        )
+        colorPicker.syncExternal(
+            key: "accent", actionID: resetColorID, hexValue: resetValues.accent.hexString, onAction: dispatch
+        )
+        slider.flushOnDisappear()
+        colorPicker.handleDisappear()
+        #expect(form.values.opacity == resetValues.opacity)
+        #expect(form.values.accent == resetValues.accent)
+        #expect(try store.verifyIntegrity().revision == resetRevision)
 
         // Offscreen rasterization of the rendered MacHooNodeRendererView succeeds without crashing.
         _ = NSApplication.shared
