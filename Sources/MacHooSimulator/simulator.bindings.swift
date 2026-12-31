@@ -1209,13 +1209,10 @@ public final class SimulatorBindingStore {
         case .playPause:
             return state.media.isPlaying ? "pause.fill" : "play.fill"
         case .battery:
-            if state.systemEvents.isCharging { return "battery.100.bolt" }
-            guard let pct = state.systemEvents.batteryPercentage else { return "battery.0" }
-            if pct >= 88 { return "battery.100" }
-            if pct >= 63 { return "battery.75" }
-            if pct >= 38 { return "battery.50" }
-            if pct >= 13 { return "battery.25" }
-            return "battery.0"
+            if state.systemEvents.isCharging { return "battery.100percent.bolt" }
+            guard let pct = state.systemEvents.batteryPercentage else { return "battery.0percent" }
+            let level = min(4, max(0, (pct + 12) / 25)) * 25
+            return "battery.\(level)percent"
         case .weather:
             if let symbol = state.weather.conditionSymbol,
                (try? MacHooViewNode.symbol(name: symbol).validateTree()) != nil

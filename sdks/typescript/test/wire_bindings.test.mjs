@@ -399,6 +399,22 @@ test("Legacy protocol versions gate wire 1.8 binding and wire 1.7 presentation n
 
 });
 
+test("Battery events preserve adapter state and omit unknown legacy fields", () => {
+
+  const legacy = { percentage: 80, isCharging: false, isLowPowerMode: false };
+  for (const value of [
+    legacy,
+    { ...legacy, isPlugged: true, chargeFraction: 0.803 },
+    { ...legacy, isPlugged: false, timeRemainingSeconds: 1800 },
+  ]) {
+
+    const data = Buffer.from(JSON.stringify(value)).toString("base64");
+    assert.deepEqual(decode_host_event_data({ kind: "batteryChanged", data }), value);
+
+  }
+
+});
+
 test("Optional permission reporting keeps null grants unknown and handles narrow handoff", () => {
 
   const report = create_permission_report(["ipc", "systemEvents", "mediaControl", "surfaceOverride"]);

@@ -254,11 +254,23 @@ public struct SystemBatterySnapshot: Sendable, Hashable, Codable {
     /// The battery charge percentage clamped to `0...100`.
     public let percentage: Int
 
-    /// Indicates whether the host is connected to external power.
+    /// Indicates active charging. A plugged-in battery can be full or temporarily paused.
     public let isCharging: Bool
 
     /// Indicates whether macOS Low Power Mode is currently active.
     public let isLowPowerMode: Bool
+
+    /// The external power connection reported by the provider, or nil for older hosts.
+    public let isPlugged: Bool?
+
+    /// The provider's unrounded charge fraction, when consistent with the display percentage.
+    public let chargeFraction: Double?
+
+    /// Estimated seconds until empty while discharging, or nil when the estimate is unavailable.
+    public let timeRemainingSeconds: TimeInterval?
+
+    /// Uses the charging flag as the conservative fallback for hosts without adapter information.
+    public var isOnExternalPower: Bool { isCharging || isPlugged == true }
 
     // MARK: - Lifecycle
 
@@ -266,14 +278,50 @@ public struct SystemBatterySnapshot: Sendable, Hashable, Codable {
     ///
     /// - Parameters:
     ///   - percentage: The charge percentage reported by the power source.
-    ///   - isCharging: `true` when connected to external power.
+    ///   - isCharging: Whether the battery is actively charging.
     ///   - isLowPowerMode: `true` when Low Power Mode is enabled; defaults to `false`.
     public init(percentage: Int, isCharging: Bool, isLowPowerMode: Bool = false) {
 
-        // Clamp against occasional bogus negative or >100 readings from power-source probes and fixtures.
-        self.percentage     = max(0, min(100, percentage))
+        self.init(percentage: percentage, isCharging: isCharging, isLowPowerMode: isLowPowerMode, isPlugged: nil)
+
+    }
+
+    /// Creates a snapshot with explicit external power and optional measurements from a single reading.
+    public init(
+        percentage: Int, isCharging: Bool, isLowPowerMode: Bool = false, isPlugged: Bool?,
+        chargeFraction: Double? = nil, timeRemainingSeconds: TimeInterval? = nil
+    ) {
+
+        let percent = max(0, min(100, percentage))
+        self.percentage     = percent
         self.isCharging     = isCharging
         self.isLowPowerMode = isLowPowerMode
+        self.isPlugged      = isPlugged
+        self.chargeFraction = chargeFraction.flatMap {
+
+            (0...1).contains($0) && ($0 * 100).rounded() == Double(percent) ? $0 : nil
+
+        }
+        self.timeRemainingSeconds = timeRemainingSeconds.flatMap {
+
+            isPlugged != true && !isCharging && $0.isFinite && $0 > 0 ? $0 : nil
+
+        }
+
+    }
+
+    /// Decodes legacy and extended power events through the same normalization as local samples.
+    public init(from decoder: any Decoder) throws {
+
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            percentage: values.decode(Int.self, forKey: .percentage),
+            isCharging: values.decode(Bool.self, forKey: .isCharging),
+            isLowPowerMode: values.decode(Bool.self, forKey: .isLowPowerMode),
+            isPlugged: values.decodeIfPresent(Bool.self, forKey: .isPlugged),
+            chargeFraction: values.decodeIfPresent(Double.self, forKey: .chargeFraction),
+            timeRemainingSeconds: values.decodeIfPresent(TimeInterval.self, forKey: .timeRemainingSeconds)
+        )
 
     }
 

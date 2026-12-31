@@ -213,6 +213,79 @@ struct SystemServicesTests {
 
     // MARK: - Battery Edge Crossing & Power Service
 
+    @Test("A plugged-in battery with charging paused does not trigger discharge alerts")
+    func adapterPowerKeepsThresholdArmed() throws {
+
+        let (context, services) = makeServices(permissions: [.ipc, .systemEvents])
+        let mock = context.mockCapabilities
+        mock.simulateBattery(.init(percentage: 30, isCharging: false))
+        var crossed: [Int] = []
+        let subscription = services.power.battery.below(20, onlyWhileDischarging: true).connect {
+
+            crossed.append($0.percentage)
+
+        }
+        defer { subscription.disconnect() }
+        let plugged = #"{"percentage":18,"isCharging":false,"isLowPowerMode":false,"isPlugged":true}"#
+        let battery = #"{"percentage":17,"isCharging":false,"isLowPowerMode":false,"isPlugged":false}"#
+        let decoder = JSONDecoder()
+        mock.simulateBattery(try decoder.decode(SystemBatterySnapshot.self, from: Data(plugged.utf8)))
+        #expect(crossed.isEmpty)
+        mock.simulateBattery(try decoder.decode(SystemBatterySnapshot.self, from: Data(battery.utf8)))
+        #expect(crossed == [17])
+
+    }
+
+    @Test("Old and new power events retain compatible fields and reject inconsistent estimates")
+    func powerEventCompatibility() throws {
+
+        struct Legacy: Codable {
+
+            let percentage: Int
+            let isCharging: Bool
+            let isLowPowerMode: Bool
+
+        }
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        let legacy = Legacy(percentage: 18, isCharging: true, isLowPowerMode: false)
+        let old = try decoder.decode(SystemBatterySnapshot.self, from: encoder.encode(legacy))
+        #expect(old.isPlugged == nil)
+        #expect(old.isOnExternalPower)
+        #expect(old.timeRemainingSeconds == nil && old.chargeFraction == nil)
+        let modern = SystemBatterySnapshot(
+            percentage: 17, isCharging: false, isLowPowerMode: true, isPlugged: false,
+            chargeFraction: 0.174, timeRemainingSeconds: 1_800
+        )
+        let encoded = try encoder.encode(modern)
+        #expect(try decoder.decode(SystemBatterySnapshot.self, from: encoded) == modern)
+        let compatible = try decoder.decode(Legacy.self, from: encoded)
+        #expect(compatible.percentage == 17 && !compatible.isCharging && compatible.isLowPowerMode)
+        let invalid = SystemBatterySnapshot(
+            percentage: 103, isCharging: false, isPlugged: true, chargeFraction: 0.8, timeRemainingSeconds: 88
+        )
+        #expect(invalid.percentage == 100 && invalid.chargeFraction == nil && invalid.timeRemainingSeconds == nil)
+        let missing = SystemBatterySnapshot(
+            percentage: 84, isCharging: false, isPlugged: false, chargeFraction: .nan, timeRemainingSeconds: .infinity
+        )
+        #expect(missing.chargeFraction == nil && missing.timeRemainingSeconds == nil)
+        let (context, services) = makeServices(permissions: [.ipc, .systemEvents])
+        let provider = context.mockCapabilities
+        provider.simulateBattery(old)
+        var adapters: [Bool] = []
+        var charging: [Bool] = []
+        services.power.pluggedChanged.connect { adapters.append($0) }
+        services.power.chargingChanged.connect { charging.append($0) }
+        provider.simulateBattery(.init(percentage: 18, isCharging: true, isPlugged: true))
+        provider.simulateBattery(.init(percentage: 18, isCharging: false, isPlugged: true))
+        provider.simulateBattery(modern)
+        #expect(adapters == [true, false])
+        #expect(charging == [false])
+        #expect(services.power.timeRemainingSeconds == 1_800)
+        #expect(services.power.isPlugged == false)
+
+    }
+
     @Test func batteryBelowThresholdEdgeCrossingInitialVsFutureAndReentrancy() {
 
         let (context, services) = makeServices(permissions: [.ipc, .systemEvents])

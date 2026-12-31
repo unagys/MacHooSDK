@@ -269,6 +269,7 @@ struct SimulatorTypedBindingsTests {
         #expect(model.bindings.symbolName(.playPause, for: id) == "pause.fill")
         #expect(model.bindings.symbolName(.weather, for: id) == "sun.max.fill")
         #expect(model.bindings.symbolName(.battery, for: id).contains("battery"))
+        #expect(model.bindings.symbolName(.battery, for: id) == "battery.25percent")
 
         // Verify all 4 MacHooProgressSource projections including anchored media clock.
         let anchorPlus20 = Date(timeIntervalSince1970: SimulatorScenarioCatalog.referenceEpoch + 20)
@@ -311,6 +312,7 @@ struct SimulatorTypedBindingsTests {
         _ = model.runScenario(id: "battery")
         #expect(model.bindings.evaluate(.charging, for: id) == true)
         #expect(model.bindings.symbolName(.battery, for: id).contains("bolt"))
+        #expect(model.bindings.symbolName(.battery, for: id) == "battery.100percent.bolt")
 
         // Invalid binding AST is rejected via validatedBindingRequirements.
         let invalidNode = MacHooViewNode.binding(spec: .when(condition: .playing))
