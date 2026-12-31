@@ -4,35 +4,90 @@ import SwiftUI
 import MacHooSDK
 import MacHooSimulator
 
-/// Launches the standalone `machoo-sim` AppKit host window or runs a headless socket self-check.
+/// Launches the standalone `machoo-sim` AppKit host window or runs headless CLI diagnostics.
 @MainActor
 @main
 struct MacHooSimulatorApp {
 
     // MARK: - Entry Point
 
-    /// Parses optional `--socket` and `--self-check` flags and runs the simulator process.
+    /// Parses `--socket`, `--inspect`, `--scenario`, `--list-scenarios`, `--self-check`, and `--help` flags.
     static func main() {
 
-        let args = Array(CommandLine.arguments.dropFirst())
-        var socketURL = MacHooSDK.defaultSocketURL
+        let options: SimulatorLaunchOptions
+        do {
 
-        if let index = args.firstIndex(of: "--socket"), index + 1 < args.count {
+            options = try SimulatorLaunchOptions.parse(Array(CommandLine.arguments.dropFirst()))
 
-            socketURL = URL(fileURLWithPath: args[index + 1])
+        } catch {
+
+            fputs("[machoo-sim] \(error.localizedDescription)\n", stderr)
+            exit(2)
 
         }
 
-        if args.contains("--self-check") {
+        if options.showHelp {
+
+            print(SimulatorLaunchOptions.usageText)
+            return
+
+        }
+
+        if options.listScenarios {
+
+            for scenario in SimulatorScenarioCatalog.all {
+
+                let kinds = scenario.eventKinds.map(\.rawValue).joined(separator: ", ")
+                print("\(scenario.id)\t[\(scenario.category.rawValue)]\t\(scenario.title) (\(kinds))")
+
+            }
+            return
+
+        }
+
+        if options.selfCheck {
 
             // Run before touching `NSApplication.shared` so headless CI runners can verify socket
-            // bind/unlink health without a WindowServer session.
-            let model = MacHooSimulatorModel(socketURL: socketURL)
+            // bind/unlink health and scenario encoding without a WindowServer session.
+            let model = MacHooSimulatorModel(
+                socketURL: options.socketURL,
+                inspectOnStart: options.inspect
+            )
             do {
 
                 try model.start()
                 defer { model.stop() }
-                print(#"{"simulator":"ready","sdk":"\#(MacHooSDK.version)","socket":"\#(socketURL.path)"}"#)
+
+                var scenarioResult: SimulatorScenarioResult?
+                if let scenarioID = options.scenarioID {
+
+                    let result = model.runScenario(id: scenarioID)
+                    scenarioResult = result
+                    guard result.succeeded else {
+
+                        fputs("[machoo-sim] Scenario '\(scenarioID)' failed: \(result.errorMessage ?? "unknown")\n", stderr)
+                        exit(1)
+
+                    }
+
+                }
+
+                let report = SelfCheckReport(
+                    simulator: "ready",
+                    sdk: MacHooSDK.version,
+                    wire: MacHooSDK.protocolVersion.description,
+                    socket: options.socketURL.path,
+                    inspect: options.inspect,
+                    scenario: scenarioResult?.scenarioID,
+                    eventsDispatched: scenarioResult?.eventsDispatched
+                )
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                if let data = try? encoder.encode(report), let json = String(data: data, encoding: .utf8) {
+
+                    print(json)
+
+                }
 
             } catch {
 
@@ -45,7 +100,10 @@ struct MacHooSimulatorApp {
         }
 
         let app   = NSApplication.shared
-        let model = MacHooSimulatorModel(socketURL: socketURL)
+        let model = MacHooSimulatorModel(
+            socketURL: options.socketURL,
+            inspectOnStart: options.inspect
+        )
 
         do {
 
@@ -53,8 +111,14 @@ struct MacHooSimulatorApp {
 
         } catch {
 
-            fputs("[machoo-sim] Failed to bind socket \(socketURL.path): \(error.localizedDescription)\n", stderr)
+            fputs("[machoo-sim] Failed to bind socket \(options.socketURL.path): \(error.localizedDescription)\n", stderr)
             exit(1)
+
+        }
+
+        if let scenarioID = options.scenarioID {
+
+            _ = model.runScenario(id: scenarioID)
 
         }
 
@@ -81,6 +145,20 @@ struct MacHooSimulatorApp {
         }
 
     }
+
+}
+
+// MARK: - Self-Check JSON Payload
+
+private struct SelfCheckReport: Encodable {
+
+    let simulator: String
+    let sdk: String
+    let wire: String
+    let socket: String
+    let inspect: Bool
+    let scenario: String?
+    let eventsDispatched: Int?
 
 }
 
