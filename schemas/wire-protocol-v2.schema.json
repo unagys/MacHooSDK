@@ -1,20 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/unagys/MacHooSDK/schemas/wire-protocol-v2.schema.json",
-  "title": "MacHooSDK Wire Protocol v1.5 / SDK v2.0 NDJSON Envelope",
-  "description": "Language-agnostic newline-delimited JSON (NDJSON) envelope spoken over same-user AF_UNIX sockets (0600, getpeereid verified).",
+  "title": "MacHooSDK Wire Protocol v1.8 / SDK v2.2 NDJSON Envelope",
+  "description": "Language-agnostic newline-delimited JSON (NDJSON) envelope spoken over same-user AF_UNIX sockets (0600, getpeereid verified). Wire 1.8.0 adds the closed MacHooViewNode.binding AST node while remaining wire-compatible with 1.0.x through 1.7.x clients.",
   "type": "object",
   "required": ["protocolVersion", "requestID", "sentAt", "type", "payload"],
   "properties": {
     "protocolVersion": {
-      "type": "string",
-      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
-      "examples": ["1.5.0"]
+      "$ref": "#/$defs/ProtocolVersion"
     },
     "requestID": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 128
+      "$ref": "#/$defs/Identifier"
     },
     "sentAt": {
       "type": "string",
@@ -29,6 +25,7 @@
         "plugin.action",
         "host.event",
         "capability.request",
+        "capability.response",
         "reload.notice",
         "reload.saveState",
         "reload.restoreState",
@@ -48,5 +45,2131 @@
       "type": "object"
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "handshake" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/HandshakePayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "activity.upsert" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/ActivityUpsertPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "activity.dismiss" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/ActivityDismissPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "plugin.action" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/PluginActionPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "host.event" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/HostEventPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "capability.request" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/CapabilityRequestPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "capability.response" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/CapabilityResponsePayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "reload.notice" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/ReloadNoticePayload" } } }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": { "enum": ["reload.saveState", "reload.restoreState"] }
+        }
+      },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/ReloadStatePayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "lifecycle.hibernateNotice" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/HibernateNoticePayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "surface.upsert" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/SurfaceUpsertPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "surface.patch" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/SurfacePatchPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "surface.dismiss" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/SurfaceDismissPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "contribution.sync" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/ContributionSyncPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "mcp.result" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/MCPToolResultPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "launcher.result" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/LauncherQueryResultPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "extensionIntent.result" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/ExtensionIntentResult" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "ack" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/WireAckPayload" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "error" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/WireErrorPayload" } } }
+    }
+  ],
+  "$defs": {
+    "ProtocolVersion": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+      "examples": ["1.8.0", "1.7.0", "1.6.0", "1.5.0"]
+    },
+    "PluginID": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$"
+    },
+    "BundleID": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)+$"
+    },
+    "SemVer": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+    },
+    "UUID": {
+      "type": "string",
+      "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+    },
+    "Identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\x00\\r\\n]*\\S[^\\x00\\r\\n]*$"
+    },
+    "NonEmptyText": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "HexColor": {
+      "type": "string",
+      "pattern": "^#?(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+    },
+    "SafeExternalURL": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?:[Hh][Tt][Tt][Pp][Ss]?://[^\\x00\\r\\n\\s/?#]+[^\\x00\\r\\n\\s]*|[Mm][Aa][Cc][Hh][Oo][Oo]://[^\\x00\\r\\n\\s]+|[Mm][Aa][Ii][Ll][Tt][Oo]:[^\\x00\\r\\n\\s]+)$"
+    },
+    "StringMap": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "EmptyObject": {
+      "type": "object",
+      "maxProperties": 0,
+      "additionalProperties": false
+    },
+    "PluginPermission": {
+      "type": "string",
+      "enum": [
+        "notifications",
+        "network",
+        "weather",
+        "files",
+        "clipboard",
+        "calendar",
+        "mediaRead",
+        "drives",
+        "vpn",
+        "sleepAssertion",
+        "haptics",
+        "surfaceOverride",
+        "mediaControl",
+        "shortcuts",
+        "ipc",
+        "systemEvents",
+        "transfer",
+        "overlay",
+        "expandedPanel",
+        "shelfWidget",
+        "menuBarExtra",
+        "lockScreenWidget",
+        "settingsForm",
+        "floatingPopover",
+        "launcher",
+        "actionRing",
+        "mcpTools",
+        "activeApp",
+        "systemStats",
+        "focus",
+        "audioDevice",
+        "urlRoutes",
+        "runShortcuts",
+        "hudToast",
+        "compactWing",
+        "commandCenterTile",
+        "pinnedMiniWidget",
+        "notchDropActions",
+        "secrets",
+        "oauth",
+        "windowControl",
+        "fileDialog",
+        "devices",
+        "aiAssist",
+        "extensionIntents",
+        "mediaLyrics",
+        "audioCue",
+        "openURL"
+      ]
+    },
+    "HostEventKind": {
+      "type": "string",
+      "enum": [
+        "permissionsChanged",
+        "capsLockChanged",
+        "screenLockChanged",
+        "displaySleepChanged",
+        "batteryChanged",
+        "notificationRequest",
+        "notificationCode",
+        "outgoingTransfer",
+        "mediaPlayback",
+        "weather",
+        "vpnChanged",
+        "networkChanged",
+        "driveEvent",
+        "overlayChanged",
+        "environmentChanged",
+        "clipboardChanged",
+        "activeAppChanged",
+        "systemStatsChanged",
+        "calendarChanged",
+        "focusChanged",
+        "audioDeviceChanged",
+        "shelfFileDropped",
+        "urlRoute",
+        "mcpToolInvoked",
+        "mediaLyrics",
+        "mediaCommandResult",
+        "launcherQuery",
+        "hotkeyTriggered",
+        "devicesChanged",
+        "extensionIntentInvoked",
+        "extensionIntentResult",
+        "capabilityResponse"
+      ]
+    },
+    "HostEventKindWire": {
+      "description": "Canonical HostEventKind plus the legacy 'weatherChanged' host decode alias.",
+      "anyOf": [
+        { "$ref": "#/$defs/HostEventKind" },
+        { "const": "weatherChanged" }
+      ]
+    },
+    "WireErrorCode": {
+      "description": "Known wire error codes; unknown strings decode to 'unknown' for forward compatibility.",
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "unsupportedVersion",
+            "invalidPayload",
+            "unauthorizedPlugin",
+            "unauthorizedCapability",
+            "rateLimited",
+            "timeout",
+            "notFound",
+            "internalError",
+            "unknown"
+          ]
+        },
+        {
+          "type": "string",
+          "minLength": 1
+        }
+      ]
+    },
+    "MacHooColorToken": {
+      "description": "Swift synthesized Codable encoding of MacHooColorToken.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["primary"],
+          "properties": { "primary": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["secondary"],
+          "properties": { "secondary": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["tertiary"],
+          "properties": { "tertiary": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["accent"],
+          "properties": { "accent": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["positive"],
+          "properties": { "positive": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["warning"],
+          "properties": { "warning": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["destructive"],
+          "properties": { "destructive": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["info"],
+          "properties": { "info": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["custom"],
+          "properties": {
+            "custom": {
+              "type": "object",
+              "required": ["hex"],
+              "properties": { "hex": { "$ref": "#/$defs/HexColor" } },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "MacHooFontStyle": {
+      "type": "string",
+      "enum": ["title", "headline", "subheadline", "body", "caption", "monospaced", "monospacedDigit"]
+    },
+    "MacHooFontWeight": {
+      "type": "string",
+      "enum": ["regular", "medium", "semibold"]
+    },
+    "MacHooStackAlignment": {
+      "type": "string",
+      "enum": ["leading", "center", "trailing", "top", "bottom"]
+    },
+    "MacHooAxis": {
+      "type": "string",
+      "enum": ["horizontal", "vertical"]
+    },
+    "MacHooActionRole": {
+      "type": "string",
+      "enum": ["standard", "primary", "destructive"]
+    },
+    "MacHooTimerStyle": {
+      "type": "string",
+      "enum": ["timer", "relative", "offset"]
+    },
+    "MacHooTransitionHint": {
+      "type": "string",
+      "enum": ["none", "smooth", "numericText", "crossfade", "cardSlide"]
+    },
+    "MacHooDatePickerComponents": {
+      "type": "string",
+      "enum": ["date", "time", "dateAndTime"]
+    },
+    "MacHooSurfaceKind": {
+      "type": "string",
+      "enum": [
+        "expandedPanel",
+        "shelfWidget",
+        "menuBarExtra",
+        "lockScreenWidget",
+        "settingsForm",
+        "floatingPopover",
+        "hudToast",
+        "compactWing",
+        "commandCenterTile",
+        "pinnedMiniWidget"
+      ]
+    },
+    "CameraCutoutLayout": {
+      "type": "string",
+      "enum": ["automatic", "flankCamera", "belowCamera"]
+    },
+    "MacHooFloatingSizePreset": {
+      "type": "string",
+      "enum": ["compact", "medium", "large"]
+    },
+    "MacHooEdgeStashSide": {
+      "type": "string",
+      "enum": ["none", "leading", "trailing"]
+    },
+    "MacHooFloatingWindowLevel": {
+      "type": "string",
+      "enum": ["desktop", "normal", "floating", "status"]
+    },
+    "MacHooFloatingSurfacePolicy": {
+      "type": "object",
+      "properties": {
+        "isDraggable": { "type": "boolean" },
+        "supportedSizePresets": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/MacHooFloatingSizePreset" }
+        },
+        "activeSizePreset": { "$ref": "#/$defs/MacHooFloatingSizePreset" },
+        "allowsEdgeStash": { "type": "boolean" },
+        "stashSide": { "$ref": "#/$defs/MacHooEdgeStashSide" },
+        "preservesPositionOnUpdate": { "type": "boolean" },
+        "hitTestVisibleCardOnly": { "type": "boolean" },
+        "anchorDialogsToVisualCard": { "type": "boolean" },
+        "windowLevel": { "$ref": "#/$defs/MacHooFloatingWindowLevel" },
+        "allowsHoverElevation": { "type": "boolean" },
+        "allowsPinchResize": { "type": "boolean" },
+        "fullScreenAuxiliary": { "type": "boolean" },
+        "desktopBackdrop": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "MacHooSurfaceHandoffPolicy": {
+      "type": "object",
+      "required": ["domain", "preserveAuxiliaryHostSurfaces"],
+      "properties": {
+        "domain": { "$ref": "#/$defs/Identifier" },
+        "preserveAuxiliaryHostSurfaces": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "MacHooPickerOption": {
+      "type": "object",
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Identifier" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "additionalProperties": false
+    },
+    "MacHooRingItem": {
+      "type": "object",
+      "required": ["value", "color"],
+      "properties": {
+        "value": { "type": "number", "minimum": 0, "maximum": 1 },
+        "color": { "$ref": "#/$defs/MacHooColorToken" },
+        "label": { "type": "string", "maxLength": 64 }
+      },
+      "additionalProperties": false
+    },
+    "MacHooTimedLyricWord": {
+      "type": "object",
+      "required": ["text", "startSeconds", "endSeconds"],
+      "properties": {
+        "text": { "type": "string", "maxLength": 128 },
+        "startSeconds": { "type": "number", "minimum": 0 },
+        "endSeconds": { "type": "number", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "MacHooTimedLyricLine": {
+      "type": "object",
+      "required": ["id", "startSeconds", "endSeconds", "text", "words"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Identifier" },
+        "startSeconds": { "type": "number", "minimum": 0 },
+        "endSeconds": { "type": "number", "minimum": 0 },
+        "text": { "type": "string", "maxLength": 512 },
+        "romanization": { "type": "string", "maxLength": 512 },
+        "words": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/MacHooTimedLyricWord" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "MacHooLocalizedText": {
+      "type": "object",
+      "required": ["defaultValue", "translations"],
+      "properties": {
+        "defaultValue": { "type": "string", "maxLength": 1024 },
+        "translations": {
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": { "type": "string", "maxLength": 1024 }
+        }
+      },
+      "additionalProperties": false
+    },
+    "MacHooMenuItem": {
+      "type": "object",
+      "required": ["id", "title", "role", "actionID", "parameters"],
+      "properties": {
+        "id": { "$ref": "#/$defs/Identifier" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" },
+        "symbolName": { "$ref": "#/$defs/Identifier" },
+        "role": { "$ref": "#/$defs/MacHooActionRole" },
+        "actionID": { "$ref": "#/$defs/Identifier" },
+        "parameters": { "$ref": "#/$defs/StringMap" }
+      },
+      "additionalProperties": false
+    },
+    "MacHooPresentation": {
+      "type": "object",
+      "properties": {
+        "fillWidth": { "type": "boolean" },
+        "fillHeight": { "type": "boolean" },
+        "liquidGlass": { "type": "boolean" },
+        "replaceSymbols": { "type": "boolean" },
+        "compactProgress": { "type": "boolean" },
+        "liveSpectrum": { "type": "boolean" },
+        "lyricLines": { "type": "integer", "minimum": 1, "maximum": 2 },
+        "lyricSeekActionID": { "$ref": "#/$defs/Identifier" },
+        "swipeLeftActionID": { "$ref": "#/$defs/Identifier" },
+        "swipeRightActionID": { "$ref": "#/$defs/Identifier" },
+        "backdropData": { "type": "string", "minLength": 1, "maxLength": 87384 },
+        "dialog": { "type": "string", "enum": ["popover", "alert"] }
+      },
+      "additionalProperties": false
+    },
+    "MacHooBindingDomain": {
+      "type": "string",
+      "enum": [
+        "mediaRead",
+        "systemEvents",
+        "activeApp",
+        "weather",
+        "devices",
+        "calendar",
+        "systemStats"
+      ]
+    },
+    "MacHooBindingStatus": {
+      "type": "string",
+      "enum": ["loading", "available", "empty", "failed"]
+    },
+    "MacHooTextSource": {
+      "type": "string",
+      "enum": [
+        "musicTitle",
+        "musicArtist",
+        "musicAlbum",
+        "batteryPercentage",
+        "activeAppName",
+        "weatherLocation",
+        "weatherCondition",
+        "temperatureCelsius",
+        "temperatureFahrenheit",
+        "cpuPercentage",
+        "memoryPercentage"
+      ]
+    },
+    "MacHooImageSource": {
+      "type": "string",
+      "enum": ["musicArtwork", "activeAppIcon"]
+    },
+    "MacHooSymbolSource": {
+      "type": "string",
+      "enum": ["playPause", "battery", "weather"]
+    },
+    "MacHooProgressSource": {
+      "type": "string",
+      "enum": ["playback", "battery", "cpu", "memory"]
+    },
+    "MacHooListSource": {
+      "type": "string",
+      "enum": ["queue", "devices", "calendar"]
+    },
+    "MacHooNativeAction": {
+      "type": "string",
+      "enum": ["playPause", "nextTrack", "previousTrack"]
+    },
+    "MacHooNativeToggle": {
+      "type": "string",
+      "enum": ["favorite", "shuffle"]
+    },
+    "MacHooCondition": {
+      "description": "Closed host-evaluated boolean condition (wire 1.8.0). Never evaluates arbitrary expressions.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["playing"],
+          "properties": { "playing": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["favorite"],
+          "properties": { "favorite": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["shuffled"],
+          "properties": { "shuffled": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["charging"],
+          "properties": { "charging": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["lowPowerMode"],
+          "properties": { "lowPowerMode": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["capsLock"],
+          "properties": { "capsLock": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["fullScreen"],
+          "properties": { "fullScreen": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["status"],
+          "properties": {
+            "status": {
+              "type": "object",
+              "required": ["domain", "state"],
+              "properties": {
+                "domain": { "$ref": "#/$defs/MacHooBindingDomain" },
+                "state": { "$ref": "#/$defs/MacHooBindingStatus" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "MacHooBindingLeafSpec": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["text"],
+          "properties": {
+            "text": {
+              "type": "object",
+              "required": ["source", "style", "weight", "color", "lineLimit"],
+              "properties": {
+                "source": { "$ref": "#/$defs/MacHooTextSource" },
+                "style": { "$ref": "#/$defs/MacHooFontStyle" },
+                "weight": { "$ref": "#/$defs/MacHooFontWeight" },
+                "color": { "$ref": "#/$defs/MacHooColorToken" },
+                "lineLimit": { "type": "integer", "minimum": 1, "maximum": 20 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["image"],
+          "properties": {
+            "image": {
+              "type": "object",
+              "required": ["source", "size", "cornerRadius"],
+              "properties": {
+                "source": { "$ref": "#/$defs/MacHooImageSource" },
+                "size": { "type": "number", "minimum": 1, "maximum": 256 },
+                "cornerRadius": { "type": "number", "minimum": 0, "maximum": 128 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["symbol"],
+          "properties": {
+            "symbol": {
+              "type": "object",
+              "required": ["source", "size", "color"],
+              "properties": {
+                "source": { "$ref": "#/$defs/MacHooSymbolSource" },
+                "size": { "type": "number", "minimum": 1, "maximum": 128 },
+                "color": { "$ref": "#/$defs/MacHooColorToken" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["progress"],
+          "properties": {
+            "progress": {
+              "type": "object",
+              "required": ["source", "color"],
+              "properties": {
+                "source": { "$ref": "#/$defs/MacHooProgressSource" },
+                "color": { "$ref": "#/$defs/MacHooColorToken" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["list"],
+          "properties": {
+            "list": {
+              "type": "object",
+              "required": ["source", "limit"],
+              "properties": {
+                "source": { "$ref": "#/$defs/MacHooListSource" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 16 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["action"],
+          "properties": {
+            "action": {
+              "type": "object",
+              "required": ["command", "title"],
+              "properties": {
+                "command": { "$ref": "#/$defs/MacHooNativeAction" },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "\\S",
+                  "description": "Short accessible label; runtime validators also enforce UTF-8 byte length <= 128."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["toggle"],
+          "properties": {
+            "toggle": {
+              "type": "object",
+              "required": ["control", "title"],
+              "properties": {
+                "control": { "$ref": "#/$defs/MacHooNativeToggle" },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "pattern": "\\S",
+                  "description": "Short accessible label; runtime validators also enforce UTF-8 byte length <= 128."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "MacHooBindingModifierSpec": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["enabled"],
+          "properties": {
+            "enabled": {
+              "type": "object",
+              "required": ["condition"],
+              "properties": { "condition": { "$ref": "#/$defs/MacHooCondition" } },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["tint"],
+          "properties": {
+            "tint": {
+              "type": "object",
+              "required": ["condition", "active", "inactive"],
+              "properties": {
+                "condition": { "$ref": "#/$defs/MacHooCondition" },
+                "active": { "$ref": "#/$defs/MacHooColorToken" },
+                "inactive": { "$ref": "#/$defs/MacHooColorToken" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "MacHooBindingWhenSpec": {
+      "type": "object",
+      "required": ["when"],
+      "properties": {
+        "when": {
+          "type": "object",
+          "required": ["condition"],
+          "properties": { "condition": { "$ref": "#/$defs/MacHooCondition" } },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "MacHooBindingSpec": {
+      "oneOf": [
+        { "$ref": "#/$defs/MacHooBindingLeafSpec" },
+        { "$ref": "#/$defs/MacHooBindingModifierSpec" },
+        { "$ref": "#/$defs/MacHooBindingWhenSpec" }
+      ]
+    },
+    "MacHooBindingBody": {
+      "description": "Enforces leaf/modifier/when child slot shape on wire 1.8.0 .binding nodes.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["spec"],
+          "properties": {
+            "spec": { "$ref": "#/$defs/MacHooBindingLeafSpec" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["spec", "content"],
+          "properties": {
+            "spec": { "$ref": "#/$defs/MacHooBindingModifierSpec" },
+            "content": { "$ref": "#/$defs/MacHooViewNode" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["spec", "content"],
+          "properties": {
+            "spec": { "$ref": "#/$defs/MacHooBindingWhenSpec" },
+            "content": { "$ref": "#/$defs/MacHooViewNode" },
+            "alternate": { "$ref": "#/$defs/MacHooViewNode" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "MacHooPresentationBody": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["style", "child"],
+          "properties": {
+            "style": {
+              "allOf": [
+                { "$ref": "#/$defs/MacHooPresentation" },
+                { "not": { "required": ["dialog"] } }
+              ]
+            },
+            "child": { "$ref": "#/$defs/MacHooViewNode" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["style", "child", "detail"],
+          "properties": {
+            "style": {
+              "allOf": [
+                { "$ref": "#/$defs/MacHooPresentation" },
+                { "required": ["dialog"] }
+              ]
+            },
+            "child": { "$ref": "#/$defs/MacHooViewNode" },
+            "detail": { "$ref": "#/$defs/MacHooViewNode" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "MacHooViewNode": {
+      "description": "Closed 49-case declarative MacHooViewNode AST (wire 1.0 through 1.8). Runtime validators additionally enforce maxDepth=12, shared maxNodes=128 including bound list virtual rows, UTF-8 byte caps, base64 decoded size ceilings, finite numeric bounds, and unique keyed IDs across all branches.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["vstack"],
+          "properties": {
+            "vstack": {
+              "type": "object",
+              "required": ["spacing", "alignment", "children"],
+              "properties": {
+                "spacing": { "type": "number", "minimum": 0, "maximum": 120 },
+                "alignment": { "$ref": "#/$defs/MacHooStackAlignment" },
+                "children": { "type": "array", "items": { "$ref": "#/$defs/MacHooViewNode" } }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["hstack"],
+          "properties": {
+            "hstack": {
+              "type": "object",
+              "required": ["spacing", "alignment", "children"],
+              "properties": {
+                "spacing": { "type": "number", "minimum": 0, "maximum": 120 },
+                "alignment": { "$ref": "#/$defs/MacHooStackAlignment" },
+                "children": { "type": "array", "items": { "$ref": "#/$defs/MacHooViewNode" } }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["zstack"],
+          "properties": {
+            "zstack": {
+              "type": "object",
+              "required": ["alignment", "children"],
+              "properties": {
+                "alignment": { "$ref": "#/$defs/MacHooStackAlignment" },
+                "children": { "type": "array", "items": { "$ref": "#/$defs/MacHooViewNode" } }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["glassCard"],
+          "properties": {
+            "glassCard": {
+              "type": "object",
+              "required": ["cornerRadius", "padding", "child"],
+              "properties": {
+                "cornerRadius": { "type": "number", "minimum": 0, "maximum": 64 },
+                "padding": { "type": "number", "minimum": 0, "maximum": 64 },
+                "accentHex": { "$ref": "#/$defs/HexColor" },
+                "child": { "$ref": "#/$defs/MacHooViewNode" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["cameraKeepoutRow"],
+          "properties": {
+            "cameraKeepoutRow": {
+              "type": "object",
+              "properties": {
+                "leading": { "$ref": "#/$defs/MacHooViewNode" },
+                "centerBelowCamera": { "$ref": "#/$defs/MacHooViewNode" },
+                "trailing": { "$ref": "#/$defs/MacHooViewNode" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["scroll"],
+          "properties": {
+            "scroll": {
+              "type": "object",
+              "required": ["axis", "child"],
+              "properties": {
+                "axis": { "$ref": "#/$defs/MacHooAxis" },
+                "maxHeight": { "type": "number", "minimum": 24, "maximum": 1200 },
+                "child": { "$ref": "#/$defs/MacHooViewNode" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["text"],
+          "properties": {
+            "text": {
+              "type": "object",
+              "required": ["value", "style", "weight"],
+              "properties": {
+                "value": { "type": "string", "maxLength": 1024 },
+                "style": { "$ref": "#/$defs/MacHooFontStyle" },
+                "weight": { "$ref": "#/$defs/MacHooFontWeight" },
+                "colorHex": { "$ref": "#/$defs/HexColor" },
+                "lineLimit": { "type": "integer", "minimum": 1, "maximum": 50 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["symbol"],
+          "properties": {
+            "symbol": {
+              "type": "object",
+              "required": ["name", "size", "weight"],
+              "properties": {
+                "name": { "$ref": "#/$defs/Identifier" },
+                "size": { "type": "number", "minimum": 6, "maximum": 128 },
+                "weight": { "$ref": "#/$defs/MacHooFontWeight" },
+                "colorHex": { "$ref": "#/$defs/HexColor" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["badge"],
+          "properties": {
+            "badge": {
+              "type": "object",
+              "required": ["text"],
+              "properties": {
+                "text": { "type": "string", "minLength": 1, "maxLength": 64 },
+                "colorHex": { "$ref": "#/$defs/HexColor" },
+                "symbolName": { "$ref": "#/$defs/Identifier" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["progress"],
+          "properties": {
+            "progress": {
+              "type": "object",
+              "required": ["circular"],
+              "properties": {
+                "value": { "type": "number", "minimum": 0, "maximum": 1 },
+                "label": { "type": "string", "maxLength": 128 },
+                "colorHex": { "$ref": "#/$defs/HexColor" },
+                "circular": { "type": "boolean" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["gauge"],
+          "properties": {
+            "gauge": {
+              "type": "object",
+              "required": ["value", "min", "max", "label"],
+              "properties": {
+                "value": { "type": "number" },
+                "min": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+                "max": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+                "label": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "unit": { "type": "string", "maxLength": 32 },
+                "colorHex": { "$ref": "#/$defs/HexColor" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["sparkline"],
+          "properties": {
+            "sparkline": {
+              "type": "object",
+              "required": ["samples", "height"],
+              "properties": {
+                "samples": { "type": "array", "maxItems": 64, "items": { "type": "number" } },
+                "colorHex": { "$ref": "#/$defs/HexColor" },
+                "height": { "type": "number", "minimum": 8, "maximum": 200 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["image"],
+          "properties": {
+            "image": {
+              "type": "object",
+              "required": ["base64Data", "width", "height", "cornerRadius"],
+              "properties": {
+                "base64Data": { "type": "string", "minLength": 1 },
+                "width": { "type": "number", "minimum": 8, "maximum": 512 },
+                "height": { "type": "number", "minimum": 8, "maximum": 512 },
+                "cornerRadius": { "type": "number", "minimum": 0, "maximum": 256 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["button"],
+          "properties": {
+            "button": {
+              "type": "object",
+              "required": ["id", "title", "role", "parameters"],
+              "properties": {
+                "id": { "$ref": "#/$defs/Identifier" },
+                "title": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "symbolName": { "$ref": "#/$defs/Identifier" },
+                "role": { "$ref": "#/$defs/MacHooActionRole" },
+                "parameters": { "$ref": "#/$defs/StringMap" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["toggle"],
+          "properties": {
+            "toggle": {
+              "type": "object",
+              "required": ["key", "title", "isOn", "actionID"],
+              "properties": {
+                "key": { "$ref": "#/$defs/Identifier" },
+                "title": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "isOn": { "type": "boolean" },
+                "actionID": { "$ref": "#/$defs/Identifier" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["slider"],
+          "properties": {
+            "slider": {
+              "type": "object",
+              "required": ["key", "value", "min", "max", "actionID"],
+              "properties": {
+                "key": { "$ref": "#/$defs/Identifier" },
+                "title": { "type": "string", "maxLength": 128 },
+                "value": { "type": "number" },
+                "min": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+                "max": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+                "step": { "type": "number", "minimum": 0.000001 },
+                "actionID": { "$ref": "#/$defs/Identifier" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["picker"],
+          "properties": {
+            "picker": {
+              "type": "object",
+              "required": ["key", "title", "options", "selectedID", "actionID"],
+              "properties": {
+                "key": { "$ref": "#/$defs/Identifier" },
+                "title": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "options": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "items": { "$ref": "#/$defs/MacHooPickerOption" }
+                },
+                "selectedID": { "$ref": "#/$defs/Identifier" },
+                "actionID": { "$ref": "#/$defs/Identifier" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["textField"],
+          "properties": {
+            "textField": {
+              "type": "object",
+              "required": ["key", "placeholder", "value", "submitActionID"],
+              "properties": {
+                "key": { "$ref": "#/$defs/Identifier" },
+                "placeholder": { "type": "string", "maxLength": 128 },
+                "value": { "type": "string", "maxLength": 1024 },
+                "submitActionID": { "$ref": "#/$defs/Identifier" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["dropZone"],
+          "properties": {
+            "dropZone": {
+              "type": "object",
+              "required": ["id", "title", "acceptedTypes", "actionID"],
+              "properties": {
+                "id": { "$ref": "#/$defs/Identifier" },
+                "title": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "subtitle": { "type": "string", "maxLength": 256 },
+                "acceptedTypes": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": { "type": "string" }
+                },
+                "actionID": { "$ref": "#/$defs/Identifier" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["divider"],
+          "properties": { "divider": { "$ref": "#/$defs/EmptyObject" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["spacer"],
+          "properties": {
+            "spacer": {
+              "type": "object",
+              "properties": {
+                "minLength": { "type": "number", "minimum": 0, "maximum": 400 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["padded"],
+          "properties": {
+            "padded": {
+              "type": "object",
+              "required": ["top", "leading", "bottom", "trailing", "child"],
+              "properties": {
+                "top": { "type": "number", "minimum": 0, "maximum": 128 },
+                "leading": { "type": "number", "minimum": 0, "maximum": 128 },
+                "bottom": { "type": "number", "minimum": 0, "maximum": 128 },
+                "trailing": { "type": "number", "minimum": 0, "maximum": 128 },
+                "child": { "$ref": "#/$defs/MacHooViewNode" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["keyed"],
+          "properties": {
+            "keyed": {
+              "type": "object",
+              "required": ["id", "child"],
+              "properties": {
+                "id": { "$ref": "#/$defs/Identifier" },
+                "child": { "$ref": "#/$defs/MacHooViewNode" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["liveTimer"],
+          "properties": {
+            "liveTimer": {
+              "type": "object",
+              "required": ["referenceEpochSeconds", "style", "countingDown", "fontStyle"],
+              "properties": {
+                "referenceEpochSeconds": { "type": "number", "minimum": 946684800, "maximum": 7258118400 },
+                "style": { "$ref": "#/$defs/MacHooTimerStyle" },
+                "countingDown": { "type": "boolean" },
+                "fontStyle": { "$ref": "#/$defs/MacHooFontStyle" },
+                "color": { "$ref": "#/$defs/MacHooColorToken" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["waveform"],
+          "properties": {
+            "waveform": {
+              "type": "object",
+              "required": ["levels", "height"],
+              "properties": {
+                "levels": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 48,
+                  "items": { "type": "number", "minimum": 0, "maximum": 1 }
+                },
+                "color": { "$ref": "#/$defs/MacHooColorToken" },
+                "height": { "type": "number", "minimum": 8, "maximum": 120 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["activityRings"],
+          "properties": {
+            "activityRings": {
+              "type": "object",
+              "required": ["rings", "size", "lineWidth"],
+              "properties": {
+                "rings": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 4,
+                  "items": { "$ref": "#/$defs/MacHooRingItem" }
+                },
+                "size": { "type": "number", "minimum": 16, "maximum": 160 },
+                "lineWidth": { "type": "number", "minimum": 2, "maximum": 16 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["appIcon"],
+          "properties": {
+            "appIcon": {
+              "type": "object",
+              "required": ["bundleID", "size", "cornerRadius"],
+              "properties": {
+                "bundleID": { "$ref": "#/$defs/BundleID" },
+                "size": { "type": "number", "minimum": 12, "maximum": 96 },
+                "cornerRadius": { "type": "number", "minimum": 0, "maximum": 48 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["filePreview"],
+          "properties": {
+            "filePreview": {
+              "type": "object",
+              "required": ["path", "size", "cornerRadius"],
+              "properties": {
+                "path": { "type": "string", "minLength": 1, "maxLength": 1024, "pattern": "^/[^\\x00]*$" },
+                "size": { "type": "number", "minimum": 16, "maximum": 128 },
+                "cornerRadius": { "type": "number", "minimum": 0, "maximum": 48 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["grid"],
+          "properties": {
+            "grid": {
+              "type": "object",
+              "required": ["columns", "spacing", "children"],
+              "properties": {
+                "columns": { "type": "integer", "minimum": 1, "maximum": 6 },
+                "spacing": { "type": "number", "minimum": 0, "maximum": 64 },
+                "children": { "type": "array", "items": { "$ref": "#/$defs/MacHooViewNode" } }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["segmented"],
+          "properties": {
+            "segmented": {
+              "type": "object",
+              "required": ["key", "options", "selectedID", "actionID"],
+              "properties": {
+                "key": { "$ref": "#/$defs/Identifier" },
+                "options": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "items": { "$ref": "#/$defs/MacHooPickerOption" }
+                },
+                "selectedID": { "$ref": "#/$defs/Identifier" },
+                "actionID": { "$ref": "#/$defs/Identifier" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["disclosure"],
+          "properties": {
+            "disclosure": {
+              "type": "object",
+              "required": ["id", "title", "isExpanded", "child"],
+              "properties": {
+                "id": { "$ref": "#/$defs/Identifier" },
+                "title": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" },
+                "symbolName": { "$ref": "#/$defs/Identifier" },
+                "isExpanded": { "type": "boolean" },
+                "actionID": { "$ref": "#/$defs/Identifier" },
+                "child": { "$ref": "#/$defs/MacHooViewNode" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["secureField"],
+          "properties": {
+            "secureField": {
+              "type": "object",
+              "required": ["key", "placeholder", "submitActionID"],
+              "properties": {
+                "key": { "$ref": "#/$defs/Identifier" },
+                "placeholder": { "type": "string", "maxLength": 128 },
+                "submitActionID": { "$ref": "#/$defs/Identifier" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["textArea"],
+          "properties": {
+            "textArea": {
+              "type": "object",
+              "required": ["key", "placeholder", "value", "maxHeight", "submitActionID"],
+              "properties": {
+                "key": { "$ref": "#/$defs/Identifier" },
+                "placeholder": { "type": "string", "maxLength": 128 },
+                "value": { "type": "string", "maxLength": 2048 },
+                "maxHeight": { "type": "number", "minimum": 40, "maximum": 360 },
+                "submitActionID": { "$ref": "#/$defs/Identifier" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["stepper"],
+          "properties": {
+            "stepper": {
+              "type": "object",
+              "required": ["key", "title", "value", "min", "max", "step", "actionID"],
+              "properties": {
+                "key": { "$ref": "#/$defs/Identifier" },
+                "title": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "value": { "type": "number" },
+                "min": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+                "max": { "type": "number", "minimum": -1000000000, "maximum": 1000000000 },
+                "step": { "type": "number", "minimum": 0.000001 },
+                "unit": { "type": "string", "maxLength": 24 },
+                "actionID": { "$ref": "#/$defs/Identifier" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["markdown"],
+          "properties": {
+            "markdown": {
+              "type": "object",
+              "required": ["text"],
+              "properties": {
+                "text": { "type": "string", "maxLength": 2048 },
+                "maxLines": { "type": "integer", "minimum": 1, "maximum": 100 },
+                "color": { "$ref": "#/$defs/MacHooColorToken" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["copyableCode"],
+          "properties": {
+            "copyableCode": {
+              "type": "object",
+              "required": ["text", "masked"],
+              "properties": {
+                "text": { "type": "string", "minLength": 1, "maxLength": 512 },
+                "label": { "type": "string", "maxLength": 64 },
+                "masked": { "type": "boolean" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["timedLyrics"],
+          "properties": {
+            "timedLyrics": {
+              "type": "object",
+              "required": [
+                "lines",
+                "clockAnchorEpoch",
+                "elapsedAtAnchor",
+                "playbackRate",
+                "isPlaying",
+                "showRomanization"
+              ],
+              "properties": {
+                "lines": {
+                  "type": "array",
+                  "maxItems": 400,
+                  "items": { "$ref": "#/$defs/MacHooTimedLyricLine" }
+                },
+                "clockAnchorEpoch": { "type": "number" },
+                "elapsedAtAnchor": { "type": "number", "minimum": 0 },
+                "playbackRate": { "type": "number", "minimum": 0, "maximum": 4 },
+                "isPlaying": { "type": "boolean" },
+                "showRomanization": { "type": "boolean" },
+                "accent": { "$ref": "#/$defs/MacHooColorToken" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["animated"],
+          "properties": {
+            "animated": {
+              "type": "object",
+              "required": ["hint", "child"],
+              "properties": {
+                "hint": { "$ref": "#/$defs/MacHooTransitionHint" },
+                "child": { "$ref": "#/$defs/MacHooViewNode" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["localizedText"],
+          "properties": {
+            "localizedText": {
+              "type": "object",
+              "required": ["content", "style", "weight"],
+              "properties": {
+                "content": { "$ref": "#/$defs/MacHooLocalizedText" },
+                "style": { "$ref": "#/$defs/MacHooFontStyle" },
+                "weight": { "$ref": "#/$defs/MacHooFontWeight" },
+                "color": { "$ref": "#/$defs/MacHooColorToken" },
+                "lineLimit": { "type": "integer", "minimum": 1, "maximum": 20 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["styled"],
+          "properties": {
+            "styled": {
+              "type": "object",
+              "required": ["opacity", "borderWidth", "clipped", "child"],
+              "properties": {
+                "minWidth": { "type": "number", "minimum": 0, "maximum": 1200 },
+                "maxWidth": { "type": "number", "minimum": 0, "maximum": 1200 },
+                "minHeight": { "type": "number", "minimum": 0, "maximum": 1200 },
+                "maxHeight": { "type": "number", "minimum": 0, "maximum": 1200 },
+                "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+                "cornerRadius": { "type": "number", "minimum": 0, "maximum": 256 },
+                "background": { "$ref": "#/$defs/MacHooColorToken" },
+                "border": { "$ref": "#/$defs/MacHooColorToken" },
+                "borderWidth": { "type": "number", "minimum": 0, "maximum": 12 },
+                "clipped": { "type": "boolean" },
+                "child": { "$ref": "#/$defs/MacHooViewNode" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["hoverOverlay"],
+          "properties": {
+            "hoverOverlay": {
+              "type": "object",
+              "required": ["scrimOpacity", "transition", "content", "overlay"],
+              "properties": {
+                "scrimOpacity": { "type": "number", "minimum": 0, "maximum": 0.85 },
+                "transition": { "$ref": "#/$defs/MacHooTransitionHint" },
+                "content": { "$ref": "#/$defs/MacHooViewNode" },
+                "overlay": { "$ref": "#/$defs/MacHooViewNode" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["mediaArtwork"],
+          "properties": {
+            "mediaArtwork": {
+              "type": "object",
+              "required": ["size", "cornerRadius"],
+              "properties": {
+                "base64Data": { "type": "string" },
+                "motionReference": {
+                  "type": "string",
+                  "maxLength": 1024,
+                  "pattern": "^[^\\x00\\r\\n]*$"
+                },
+                "size": { "type": "number", "minimum": 16, "maximum": 600 },
+                "cornerRadius": { "type": "number", "minimum": 0, "maximum": 256 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["mediaProgress"],
+          "properties": {
+            "mediaProgress": {
+              "type": "object",
+              "required": ["clockAnchorEpoch", "elapsedAtAnchor", "duration", "playbackRate", "isPlaying"],
+              "properties": {
+                "clockAnchorEpoch": { "type": "number" },
+                "elapsedAtAnchor": { "type": "number", "minimum": 0 },
+                "duration": { "type": "number", "minimum": 0, "maximum": 86400 },
+                "playbackRate": { "type": "number", "minimum": 0, "maximum": 4 },
+                "isPlaying": { "type": "boolean" },
+                "seekActionID": { "$ref": "#/$defs/Identifier" },
+                "color": { "$ref": "#/$defs/MacHooColorToken" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["contextMenu"],
+          "properties": {
+            "contextMenu": {
+              "type": "object",
+              "required": ["items", "child"],
+              "properties": {
+                "items": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 16,
+                  "items": { "$ref": "#/$defs/MacHooMenuItem" }
+                },
+                "child": { "$ref": "#/$defs/MacHooViewNode" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["presentation"],
+          "properties": {
+            "presentation": { "$ref": "#/$defs/MacHooPresentationBody" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["link"],
+          "properties": {
+            "link": {
+              "type": "object",
+              "required": ["title", "url"],
+              "properties": {
+                "title": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" },
+                "url": { "$ref": "#/$defs/SafeExternalURL" },
+                "symbolName": { "$ref": "#/$defs/Identifier" },
+                "color": { "$ref": "#/$defs/MacHooColorToken" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["colorPicker"],
+          "properties": {
+            "colorPicker": {
+              "type": "object",
+              "required": ["key", "title", "hexValue", "actionID"],
+              "properties": {
+                "key": { "$ref": "#/$defs/Identifier" },
+                "title": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" },
+                "hexValue": { "$ref": "#/$defs/HexColor" },
+                "actionID": { "$ref": "#/$defs/Identifier" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["datePicker"],
+          "properties": {
+            "datePicker": {
+              "type": "object",
+              "required": ["key", "title", "epochSeconds", "components", "actionID"],
+              "properties": {
+                "key": { "$ref": "#/$defs/Identifier" },
+                "title": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" },
+                "epochSeconds": { "type": "number", "minimum": 0, "maximum": 7258118400 },
+                "components": { "$ref": "#/$defs/MacHooDatePickerComponents" },
+                "actionID": { "$ref": "#/$defs/Identifier" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["binding"],
+          "properties": {
+            "binding": { "$ref": "#/$defs/MacHooBindingBody" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "MacHooNodePatch": {
+      "type": "object",
+      "required": ["targetNodeID", "replacement"],
+      "properties": {
+        "targetNodeID": { "$ref": "#/$defs/Identifier" },
+        "replacement": { "$ref": "#/$defs/MacHooViewNode" }
+      },
+      "additionalProperties": false
+    },
+    "HandshakePayload": {
+      "type": "object",
+      "required": ["pluginID", "clientName", "clientVersion", "requestedPermissions"],
+      "properties": {
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "clientName": { "$ref": "#/$defs/NonEmptyText" },
+        "clientVersion": { "$ref": "#/$defs/SemVer" },
+        "requestedPermissions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/PluginPermission" }
+        },
+        "additionalEvents": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/HostEventKind" }
+        },
+        "reloadGeneration": { "type": "integer", "minimum": 1 },
+        "predecessorGeneration": { "type": "integer", "minimum": 1 },
+        "developmentSession": { "$ref": "#/$defs/UUID" }
+      },
+      "dependentRequired": {
+        "predecessorGeneration": ["reloadGeneration"],
+        "developmentSession": ["reloadGeneration"]
+      },
+      "additionalProperties": false
+    },
+    "NotchContentAction": {
+      "type": "object",
+      "required": ["id", "title", "role"],
+      "properties": {
+        "id": { "$ref": "#/$defs/NonEmptyText" },
+        "title": { "$ref": "#/$defs/NonEmptyText" },
+        "symbolName": { "type": "string" },
+        "role": { "$ref": "#/$defs/MacHooActionRole" }
+      },
+      "additionalProperties": false
+    },
+    "NotchContent": {
+      "type": "object",
+      "required": ["title", "actions"],
+      "properties": {
+        "title": { "$ref": "#/$defs/NonEmptyText" },
+        "subtitle": { "type": "string" },
+        "symbolName": { "type": "string" },
+        "badgeText": { "type": "string" },
+        "progress": { "type": "number", "minimum": 0, "maximum": 1 },
+        "accentHex": { "$ref": "#/$defs/HexColor" },
+        "actions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/NotchContentAction" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ActivityUpsertPayload": {
+      "type": "object",
+      "required": [
+        "activityID",
+        "pluginID",
+        "priority",
+        "style",
+        "state",
+        "cameraCutoutLayout",
+        "content",
+        "supportedTiers",
+        "metadata"
+      ],
+      "properties": {
+        "activityID": { "$ref": "#/$defs/NonEmptyText" },
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "priority": { "type": "integer", "enum": [0, 50, 75, 100] },
+        "style": { "type": "string", "enum": ["standard", "accent", "live", "alert"] },
+        "state": { "type": "string", "enum": ["active", "paused", "completed", "dismissed"] },
+        "cameraCutoutLayout": { "$ref": "#/$defs/CameraCutoutLayout" },
+        "content": { "$ref": "#/$defs/NotchContent" },
+        "supportedTiers": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "enum": ["compact", "banner", "expanded"] }
+        },
+        "metadata": { "$ref": "#/$defs/StringMap" }
+      },
+      "additionalProperties": false
+    },
+    "ActivityDismissPayload": {
+      "type": "object",
+      "required": ["pluginID"],
+      "properties": {
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "activityID": { "$ref": "#/$defs/NonEmptyText" }
+      },
+      "additionalProperties": false
+    },
+    "PluginActionPayload": {
+      "type": "object",
+      "required": ["pluginID", "actionID", "parameters"],
+      "properties": {
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "actionID": { "$ref": "#/$defs/NonEmptyText" },
+        "activityID": { "type": "string" },
+        "parameters": { "$ref": "#/$defs/StringMap" }
+      },
+      "additionalProperties": false
+    },
+    "HostEventPayload": {
+      "type": "object",
+      "required": ["kind", "data"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/HostEventKindWire" },
+        "targetPluginID": { "$ref": "#/$defs/PluginID" },
+        "data": {
+          "type": "string",
+          "description": "Base64-encoded UTF-8 JSON bytes of the strongly typed capability event value."
+        }
+      },
+      "additionalProperties": false
+    },
+    "PermissionUpdate": {
+      "description": "JSON value encoded inside HostEventPayload.data when kind is 'permissionsChanged'. Uses open strings so newer hosts can emit future grants without breaking older clients.",
+      "type": "object",
+      "required": ["granted"],
+      "properties": {
+        "granted": {
+          "type": "array",
+          "maxItems": 128,
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CapabilityRequestPayload": {
+      "type": "object",
+      "required": ["pluginID", "capabilityAction", "arguments"],
+      "properties": {
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "capabilityAction": { "$ref": "#/$defs/NonEmptyText" },
+        "arguments": { "$ref": "#/$defs/StringMap" }
+      },
+      "additionalProperties": false
+    },
+    "CapabilityResponsePayload": {
+      "type": "object",
+      "required": ["inReplyTo", "pluginID", "accepted"],
+      "properties": {
+        "inReplyTo": { "$ref": "#/$defs/NonEmptyText" },
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "accepted": { "type": "boolean" },
+        "payloadJSON": { "type": "string" },
+        "errorCode": { "$ref": "#/$defs/WireErrorCode" },
+        "errorMessage": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "ReloadNoticePayload": {
+      "type": "object",
+      "required": ["pluginID", "phase", "generation", "gracePeriodMilliseconds"],
+      "properties": {
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "phase": { "type": "string", "enum": ["prepare", "ready"] },
+        "generation": { "type": "integer", "minimum": 0 },
+        "gracePeriodMilliseconds": { "type": "integer", "minimum": 0, "maximum": 10000 }
+      },
+      "additionalProperties": false
+    },
+    "ReloadStatePayload": {
+      "type": "object",
+      "required": ["pluginID", "generation", "stateBase64"],
+      "properties": {
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "generation": { "type": "integer", "minimum": 0 },
+        "stateBase64": { "type": "string", "maxLength": 90000 }
+      },
+      "additionalProperties": false
+    },
+    "HibernateNoticePayload": {
+      "type": "object",
+      "required": ["pluginID", "reason", "gracePeriodMilliseconds"],
+      "properties": {
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "reason": { "$ref": "#/$defs/NonEmptyText" },
+        "gracePeriodMilliseconds": { "type": "integer", "minimum": 100, "maximum": 10000 }
+      },
+      "additionalProperties": false
+    },
+    "SurfaceUpsertPayload": {
+      "type": "object",
+      "required": [
+        "pluginID",
+        "surfaceID",
+        "kind",
+        "title",
+        "cameraCutoutLayout",
+        "acceptsFileDrops",
+        "acceptedFileTypes",
+        "node",
+        "metadata"
+      ],
+      "properties": {
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "surfaceID": { "$ref": "#/$defs/Identifier" },
+        "kind": { "$ref": "#/$defs/MacHooSurfaceKind" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" },
+        "subtitle": { "type": "string" },
+        "symbolName": { "type": "string" },
+        "badgeText": { "type": "string" },
+        "cameraCutoutLayout": { "$ref": "#/$defs/CameraCutoutLayout" },
+        "preferredWidth": { "type": "number", "minimum": 40, "maximum": 1200 },
+        "preferredHeight": { "type": "number", "minimum": 24, "maximum": 900 },
+        "acceptsFileDrops": { "type": "boolean" },
+        "acceptedFileTypes": { "type": "array", "items": { "type": "string" } },
+        "node": { "$ref": "#/$defs/MacHooViewNode" },
+        "metadata": { "$ref": "#/$defs/StringMap" },
+        "floatingPolicy": { "$ref": "#/$defs/MacHooFloatingSurfacePolicy" },
+        "handoffPolicy": { "$ref": "#/$defs/MacHooSurfaceHandoffPolicy" }
+      },
+      "additionalProperties": false
+    },
+    "SurfacePatchPayload": {
+      "type": "object",
+      "required": ["pluginID", "surfaceID", "kind", "patches"],
+      "properties": {
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "surfaceID": { "$ref": "#/$defs/Identifier" },
+        "kind": { "$ref": "#/$defs/MacHooSurfaceKind" },
+        "patches": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/MacHooNodePatch" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SurfaceDismissPayload": {
+      "type": "object",
+      "required": ["pluginID"],
+      "properties": {
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "surfaceID": { "type": "string" },
+        "kind": { "$ref": "#/$defs/MacHooSurfaceKind" }
+      },
+      "additionalProperties": false
+    },
+    "ContributionSyncPayload": {
+      "type": "object",
+      "required": ["pluginID", "launcherItems", "actionRingItems", "mcpTools"],
+      "properties": {
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "launcherItems": { "type": "array", "maxItems": 32, "items": { "type": "object" } },
+        "actionRingItems": { "type": "array", "maxItems": 16, "items": { "type": "object" } },
+        "mcpTools": { "type": "array", "maxItems": 16, "items": { "type": "object" } },
+        "notchDropActions": { "type": "array", "maxItems": 16, "items": { "type": "object" } },
+        "extensionIntents": { "type": "array", "maxItems": 16, "items": { "type": "object" } },
+        "supportsLiveLauncherQuery": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "MCPToolResultPayload": {
+      "type": "object",
+      "required": ["pluginID", "invocationID", "toolName", "isError", "contentText"],
+      "properties": {
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "invocationID": { "$ref": "#/$defs/NonEmptyText" },
+        "toolName": { "$ref": "#/$defs/NonEmptyText" },
+        "isError": { "type": "boolean" },
+        "contentText": { "type": "string", "maxLength": 65536 },
+        "structuredJSON": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "LauncherDynamicResult": {
+      "type": "object",
+      "required": ["id", "title", "actionID"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "subtitle": { "type": "string" },
+        "symbolName": { "type": "string" },
+        "badgeText": { "type": "string" },
+        "actionID": { "type": "string", "minLength": 1 },
+        "score": { "type": "number" },
+        "parameters": { "$ref": "#/$defs/StringMap" },
+        "previewNode": { "$ref": "#/$defs/MacHooViewNode" }
+      },
+      "additionalProperties": false
+    },
+    "LauncherQueryResultPayload": {
+      "type": "object",
+      "required": ["pluginID", "queryID", "results"],
+      "properties": {
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "queryID": { "$ref": "#/$defs/NonEmptyText" },
+        "results": {
+          "type": "array",
+          "maxItems": 24,
+          "items": { "$ref": "#/$defs/LauncherDynamicResult" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ExtensionIntentResult": {
+      "type": "object",
+      "required": ["invocationID", "pluginID", "isError", "outputJSON"],
+      "properties": {
+        "invocationID": { "$ref": "#/$defs/NonEmptyText" },
+        "pluginID": { "$ref": "#/$defs/PluginID" },
+        "intentID": { "type": "string" },
+        "isError": { "type": "boolean" },
+        "outputJSON": { "type": "string" },
+        "errorMessage": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "WireAckPayload": {
+      "type": "object",
+      "required": ["inReplyTo", "accepted"],
+      "properties": {
+        "inReplyTo": { "$ref": "#/$defs/NonEmptyText" },
+        "accepted": { "type": "boolean" },
+        "message": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "WireErrorPayload": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "inReplyTo": { "type": "string" },
+        "code": { "$ref": "#/$defs/WireErrorCode" },
+        "message": { "$ref": "#/$defs/NonEmptyText" }
+      },
+      "additionalProperties": false
+    }
+  }
 }
