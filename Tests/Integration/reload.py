@@ -89,6 +89,7 @@ def run(root):
             pid, _ = generation(1, "initial", 1, 41, "activated")
             duplicate = subprocess.run(command, env=env, capture_output=True, text=True, timeout=8)
             assert duplicate.returncode != 0 and "Another development session" in duplicate.stderr
+            # Removing @main must not leave the repaired single-file executable in top-level script mode.
             replace(source, "broken swift syntax\n")
             wait_for(lambda: "Previous generation running" in contents())
             assert alive(pid) and "Generation #2" not in contents()
@@ -101,6 +102,7 @@ def run(root):
                     replace(source, original.replace('= "initial"', f'= "v{number}"'))
                 old = pid
                 pid, ready = generation(number, "v2" if number < 4 else "v4", 1 if number == 2 else 2, 40 + number)
+                assert "'main' attribute cannot be used" not in contents()
                 assert pid != old and not alive(old)
                 stopped = float(re.search(rf"stopped {old} \S+ \d+ \d+ ([0-9.]+)", contents()).group(1))
                 print(f"save_to_restore={ready - saved:.3f}s interruption={ready - stopped:.3f}s", flush=True)

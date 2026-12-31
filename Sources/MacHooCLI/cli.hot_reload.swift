@@ -29,6 +29,7 @@ final class HotReloadOrchestrator {
     private let developmentSession = UUID()
     private var lastReady: UInt64?
     private var failures = 0
+    private var rebuildPlan = false
 
     init(config: Configuration) {
 
@@ -154,10 +155,14 @@ final class HotReloadOrchestrator {
 
             let build = Process()
             build.executableURL = command
-            build.arguments = arguments + ["--product", config.product]
+            // SwiftPM can cache a single-file target's entry style while a broken edit lacks @main.
+            // Replan the next save once so the repaired source regains -parse-as-library.
+            let recovery = rebuildPlan ? ["--disable-build-manifest-caching"] : []
+            build.arguments = arguments + recovery + ["--product", config.product]
             try build.run()
             build.waitUntilExit()
-            guard build.terminationStatus == 0 else { throw failure("SwiftPM build failed.") }
+            rebuildPlan = build.terminationStatus != 0
+            guard !rebuildPlan else { throw failure("SwiftPM build failed.") }
 
         }
 
