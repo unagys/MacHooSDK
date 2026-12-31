@@ -26,6 +26,7 @@ final class HotReloadOrchestrator {
     private var active: Process?
     private var knownGood: URL?
     private var generation: UInt64 = 0
+    private let developmentSession = UUID()
     private var lastReady: UInt64?
     private var failures = 0
 
@@ -229,6 +230,8 @@ final class HotReloadOrchestrator {
         env[MacHooSDK.reloadStateEnvironmentKey] = state.path
         env["MACHOO_RELOAD_GENERATION"] = String(generation)
         env["MACHOO_PREDECESSOR"] = lastReady.map(String.init)
+        env["MACHOO_DEVELOPMENT_SESSION"] = developmentSession.uuidString
+        env["MACHOO_RELOAD_EPOCH"] = developmentSession.uuidString
         env["MACHOO_READY_FILE"] = ready.path
         let child = Process()
         child.executableURL = executable

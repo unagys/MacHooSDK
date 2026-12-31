@@ -22,6 +22,15 @@ public struct HandshakePayload: Sendable, Hashable, Codable {
     /// Additional event channels understood by this client. The host separately checks live grants.
     public let additionalEvents: [HostEventKind]?
 
+    /// Identifies this launch. Omission keeps legacy clients on the original handshake contract.
+    public let reloadGeneration: UInt64?
+
+    /// The last successfully activated launch, which can precede a failed candidate.
+    public let predecessorGeneration: UInt64?
+
+    /// Correlates launches of one development command. This identifier never grants a permission.
+    public let developmentSession: UUID?
+
     // MARK: - Lifecycle
 
     /// Creates a wire handshake payload.
@@ -36,7 +45,10 @@ public struct HandshakePayload: Sendable, Hashable, Codable {
         clientName: String,
         clientVersion: String,
         requestedPermissions: [PluginPermission] = [.ipc],
-        additionalEvents: [HostEventKind]? = nil
+        additionalEvents: [HostEventKind]? = nil,
+        reloadGeneration: UInt64? = nil,
+        predecessorGeneration: UInt64? = nil,
+        developmentSession: UUID? = nil
     ) {
 
         self.pluginID             = pluginID
@@ -44,6 +56,9 @@ public struct HandshakePayload: Sendable, Hashable, Codable {
         self.clientVersion        = clientVersion
         self.requestedPermissions = requestedPermissions
         self.additionalEvents     = additionalEvents
+        self.reloadGeneration     = reloadGeneration
+        self.predecessorGeneration = predecessorGeneration
+        self.developmentSession   = developmentSession
 
     }
 
@@ -965,6 +980,18 @@ public struct MacHooWireMessage: Sendable, Hashable {
         switch payload {
         case .handshake(let handshake):
             try PluginManifest.validatePluginID(handshake.pluginID)
+
+            if let generation = handshake.reloadGeneration {
+
+                guard generation > 0,
+                    handshake.predecessorGeneration.map({ $0 > 0 && $0 < generation }) ?? true
+                else { throw .invalidWirePayload(reason: "Invalid reload generation or predecessor.") }
+
+            } else if handshake.predecessorGeneration != nil || handshake.developmentSession != nil {
+
+                throw .invalidWirePayload(reason: "Reload metadata requires a launch generation.")
+
+            }
 
             if handshake.clientName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 

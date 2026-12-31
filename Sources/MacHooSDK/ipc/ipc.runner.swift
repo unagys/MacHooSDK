@@ -23,6 +23,7 @@ public final class MacHooOutOfProcessRunner {
 
     private let reloadStateURL: URL?
     private let generation: UInt64
+    private let reloadEpoch: UUID?
     private let predecessor: UInt64?
     private var context: IPCPluginContext?
     private var isStarted = false
@@ -53,7 +54,8 @@ public final class MacHooOutOfProcessRunner {
         socketURL: URL = MacHooSDK.defaultSocketURL,
         reloadStateURL: URL? = ProcessInfo.processInfo.environment[MacHooSDK.reloadStateEnvironmentKey]
             .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) },
-        generation: UInt64 = UInt64(ProcessInfo.processInfo.environment["MACHOO_RELOAD_GENERATION"] ?? "") ?? 1,
+        generation: UInt64 = UInt64(ProcessInfo.processInfo.environment["MACHOO_RELOAD_GENERATION"] ?? "1") ?? 0,
+        reloadEpoch: UUID? = ProcessInfo.processInfo.environment["MACHOO_RELOAD_EPOCH"].flatMap(UUID.init(uuidString:)),
         predecessor: UInt64? = UInt64(ProcessInfo.processInfo.environment["MACHOO_PREDECESSOR"] ?? ""),
         storage: (any PluginStorage)? = nil
     ) {
@@ -63,6 +65,7 @@ public final class MacHooOutOfProcessRunner {
         self.capabilities   = DefaultHostCapabilities()
         self.reloadStateURL = reloadStateURL
         self.generation     = generation
+        self.reloadEpoch    = reloadEpoch
         self.predecessor    = predecessor ?? (generation > 1 ? generation - 1 : nil)
         self.storage        = storage ?? UserDefaultsPluginStorage(pluginID: plugin.manifest.id)
 
@@ -77,11 +80,17 @@ public final class MacHooOutOfProcessRunner {
         guard termination == nil, !isStarted, !isStarting else { throw MacHooServiceError.inactive }
         let (events, continuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
         termination = continuation
+        let startup = Task { @MainActor in try await start() }
         let sources = [SIGUSR1, SIGINT, SIGTERM].map { number in
 
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-            source.setEventHandler { continuation.yield(number == SIGUSR1) }
+            source.setEventHandler {
+
+                startup.cancel()
+                continuation.yield(number == SIGUSR1)
+
+            }
             source.resume()
             return source
 
@@ -93,7 +102,15 @@ public final class MacHooOutOfProcessRunner {
             for source in sources { source.cancel() }
 
         }
-        try await start()
+        try await withTaskCancellationHandler {
+
+            try await startup.value
+
+        } onCancel: {
+
+            startup.cancel()
+
+        }
         var iterator = events.makeAsyncIterator()
         let reload = await iterator.next() ?? false
         await stop(preparingForReload: reload)
@@ -119,7 +136,25 @@ public final class MacHooOutOfProcessRunner {
 
         let manifest = plugin.manifest
         try manifest.validate()
+        try Task.checkCancellation()
+        guard generation > 0, predecessor.map({ $0 > 0 && $0 < generation }) ?? true else {
 
+            throw MacHooError.reloadStateInvalid(reason: "Invalid launch generation or predecessor.")
+
+        }
+        let snapshot = try reloadStateURL.flatMap {
+
+            try PluginReloadStateStore.load(from: $0, expectedPluginID: manifest.id)
+
+        }
+        // A host restart can reset the generation counter. Keep another epoch's snapshot untouched.
+        let handoff = snapshot?.envelope.epoch == reloadEpoch ? snapshot : nil
+        if let handoff, !acceptsState(generation: handoff.envelope.generation) {
+
+            throw MacHooError.reloadStateInvalid(reason: "Reload state belongs to a different generation.")
+
+        }
+        pendingRestore = handoff?.envelope.payload
         try client.connect()
 
         // Wire every outbound capability hook BEFORE handshake and activate(in:) so capability calls
@@ -507,46 +542,34 @@ public final class MacHooOutOfProcessRunner {
             clientName: manifest.name,
             clientVersion: manifest.version,
             requestedPermissions: permissions.sorted { $0.rawValue < $1.rawValue },
-            additionalEvents: requested.isEmpty ? nil : requested
+            additionalEvents: requested,
+            reloadGeneration: generation,
+            predecessorGeneration: predecessor,
+            developmentSession: ProcessInfo.processInfo.environment["MACHOO_DEVELOPMENT_SESSION"]
+                .flatMap(UUID.init(uuidString:))
         )
         do {
 
             try await accept(.init(payload: .handshake(handshake)))
+            try Task.checkCancellation()
+            guard client.isConnected else { throw MacHooServiceError.inactive }
             try await plugin.activate(in: bridgeContext)
             try Task.checkCancellation()
             guard client.isConnected else { throw MacHooServiceError.inactive }
 
-            // Both the host and the supervisor may carry the same bytes. Restore once, after activation.
-            if let reloadStateURL, let envelope = try PluginReloadStateStore.read(
-                from: reloadStateURL, expectedPluginID: manifest.id, consume: false
-            ) {
-
-                guard acceptsState(generation: envelope.generation) else {
-
-                    throw MacHooError.reloadStateInvalid(reason: "Reload state belongs to a different generation.")
-
-                }
-                pendingRestore = envelope.payload
-                try FileManager.default.removeItem(at: reloadStateURL)
-
-            }
-            if let pendingRestore {
-
-                restored = true
-                self.pendingRestore = nil
-                await plugin.restoreReloadState(pendingRestore, in: bridgeContext)
-
-            }
+            // Both the host and supervisor can carry the same bytes. Keep the file until readiness succeeds.
+            try await restorePending(in: bridgeContext)
             try await accept(.init(payload: .reloadNotice(.init(
                 pluginID: manifest.id, phase: .ready, generation: generation
             ))))
-            try Task.checkCancellation()
-            guard client.isConnected else { throw MacHooServiceError.inactive }
+            // A legacy host may send the handoff concurrently with the readiness acknowledgement.
+            try await restorePending(in: bridgeContext)
             if let path = ProcessInfo.processInfo.environment["MACHOO_READY_FILE"], !path.isEmpty {
 
                 try Data(String(generation).utf8).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
 
             }
+            try? handoff?.consume()
             isStarted = true
             let buffered = pendingActions
             pendingActions.removeAll()
@@ -610,6 +633,7 @@ public final class MacHooOutOfProcessRunner {
                     let envelope = PluginReloadEnvelope(
                         pluginID: pluginID,
                         generation: generation,
+                        epoch: reloadEpoch,
                         payload: stateData
                     )
                     try? PluginReloadStateStore.write(envelope, to: reloadStateURL)
@@ -1009,6 +1033,20 @@ public final class MacHooOutOfProcessRunner {
 
     }
 
+    private func restorePending(in context: IPCPluginContext) async throws {
+
+        if let pendingRestore, !restored {
+
+            restored = true
+            self.pendingRestore = nil
+            await plugin.restoreReloadState(pendingRestore, in: context)
+
+        }
+        try Task.checkCancellation()
+        guard client.isConnected else { throw MacHooServiceError.inactive }
+
+    }
+
     private func handleIncoming(_ message: MacHooWireMessage) {
 
         switch message.payload {
@@ -1025,7 +1063,7 @@ public final class MacHooOutOfProcessRunner {
         case .reloadRestoreState(let saved):
             guard saved.pluginID == plugin.manifest.id, !restored, acceptsState(generation: saved.generation), let context,
                 let data = try? saved.decodedStateData() else { return }
-            if isStarting {
+            if isStarting, pendingRestore == nil {
 
                 pendingRestore = data
 

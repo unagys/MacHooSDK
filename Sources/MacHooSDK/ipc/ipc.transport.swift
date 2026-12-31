@@ -25,6 +25,15 @@ public struct ConnectedIPCPlugin: Sendable, Hashable, Identifiable {
     /// The capability permissions requested during handshake.
     public let requestedPermissions: [PluginPermission]
 
+    /// Kernel-reported PID. Never derived from a client-provided identity.
+    public let processID: Int32?
+
+    /// The launch generation negotiated on this socket, when supported.
+    public let launchGeneration: UInt64?
+
+    /// True after this connection has confirmed activation and before it starts handoff.
+    public let isReady: Bool
+
     /// The timestamp when the server accepted this client's socket connection.
     public let connectedAt: Date
 
@@ -98,7 +107,15 @@ public final class MacHooIPCServer {
     // MARK: - Private Storage
 
     @ObservationIgnored private var surfacesByKey: [String: SurfaceUpsertPayload] = [:]
-    @ObservationIgnored private var pendingReloadStateByPlugin: [String: ReloadStatePayload] = [:]
+    private struct SavedState {
+
+        let peer: pid_t
+        let payload: ReloadStatePayload
+        let expires: ContinuousClock.Instant
+
+    }
+
+    @ObservationIgnored private var pendingReloadStateByPlugin: [String: SavedState] = [:]
     @ObservationIgnored private let codec: MacHooWireCodec
     // SAFETY: `deinit` is nonisolated on macOS 14 targets, so teardown handles opt out of actor
     // checking. Sound exclusively because ARC guarantees no concurrent callers survive into `deinit`,
@@ -280,6 +297,7 @@ public final class MacHooIPCServer {
         }
         pendingReloadCleanup.removeAll()
         preparingReloadPlugins.removeAll()
+        pendingReloadStateByPlugin.removeAll()
 
         let existingFDs = Array(clients.keys)
         for fd in existingFDs {
@@ -519,6 +537,24 @@ public final class MacHooIPCServer {
 
         switch message.payload {
         case .handshake(let handshake):
+            guard conn.pluginID == nil else {
+
+                sendError(to: conn.fd, inReplyTo: message.requestID, code: .invalidPayload,
+                          message: "A connection can only handshake once.")
+                return
+
+            }
+            guard !clients.values.contains(where: {
+
+                $0.pluginID == handshake.pluginID && $0.launchGeneration != nil && !$0.prepared
+
+            }) else {
+
+                sendError(to: conn.fd, inReplyTo: message.requestID, code: .unauthorizedPlugin,
+                          message: "Another instance is still active.")
+                return
+
+            }
             // Evict any superseded socket holding the same pluginID with `preserveDuringReload: true`
             // so the incoming hot-swap process takes over ownership without flickering active visuals.
             for (otherFD, other) in clients where otherFD != conn.fd && other.pluginID == handshake.pluginID {
@@ -531,21 +567,24 @@ public final class MacHooIPCServer {
             conn.clientName           = handshake.clientName
             conn.clientVersion        = handshake.clientVersion
             conn.requestedPermissions = handshake.requestedPermissions
+            conn.launchGeneration     = handshake.reloadGeneration
 
             pendingReloadCleanup[handshake.pluginID]?.cancel()
             pendingReloadCleanup.removeValue(forKey: handshake.pluginID)
             preparingReloadPlugins.remove(handshake.pluginID)
 
             refreshConnectedPlugins()
-            sendAck(to: conn.fd, inReplyTo: message.requestID, message: "connected")
-
-            if let savedState = pendingReloadStateByPlugin.removeValue(forKey: handshake.pluginID),
-                let frame = try? codec.encodeLine(MacHooWireMessage(payload: .reloadRestoreState(savedState)))
+            // Cross-process CLI replacements use a private file. A plugin ID alone cannot claim state.
+            if let saved = pendingReloadStateByPlugin.removeValue(forKey: handshake.pluginID),
+                saved.peer == conn.peerPID, saved.expires >= .now,
+                handshake.reloadGeneration == nil || handshake.predecessorGeneration == saved.payload.generation,
+                let frame = try? codec.encodeLine(MacHooWireMessage(payload: .reloadRestoreState(saved.payload)))
             {
 
                 writeFrame(frame, to: conn.fd)
 
             }
+            sendAck(to: conn.fd, inReplyTo: message.requestID, message: "connected")
 
         case .activityUpsert(let upsert):
             guard conn.pluginID == upsert.pluginID else {
@@ -698,11 +737,25 @@ public final class MacHooIPCServer {
 
             }
 
+            if let generation = conn.launchGeneration {
+
+                guard generation == notice.generation, !conn.prepared, conn.ready == (notice.phase == .prepare) else {
+
+                    sendError(to: conn.fd, inReplyTo: message.requestID, code: .invalidPayload,
+                              message: "Invalid reload phase or generation.")
+                    return
+
+                }
+
+            }
+            conn.ready = notice.phase == .ready
+            conn.prepared = notice.phase == .prepare
+            refreshConnectedPlugins()
             switch notice.phase {
             case .prepare:
                 preparingReloadPlugins.insert(notice.pluginID)
                 pendingReloadCleanup[notice.pluginID]?.cancel()
-                let grace = Duration.milliseconds(notice.gracePeriodMilliseconds)
+                let grace = Duration.milliseconds(max(0, min(10_000, notice.gracePeriodMilliseconds)))
                 let targetID = notice.pluginID
                 // Coarse 100 ms timer tolerance avoids burning CPU wakeups while still sweeping
                 // orphaned visuals if the replacement process crashes before reconnecting.
@@ -711,6 +764,7 @@ public final class MacHooIPCServer {
                     guard !Task.isCancelled, let self else { return }
                     self.preparingReloadPlugins.remove(targetID)
                     self.pendingReloadCleanup.removeValue(forKey: targetID)
+                    self.pendingReloadStateByPlugin.removeValue(forKey: targetID)
                     if !self.clients.values.contains(where: { $0.pluginID == targetID }) {
 
                         self.dismissAllActivities(for: targetID)
@@ -882,7 +936,26 @@ public final class MacHooIPCServer {
                 return
 
             }
-            pendingReloadStateByPlugin[state.pluginID] = state
+            if let generation = conn.launchGeneration, generation != state.generation || !conn.ready || conn.prepared {
+
+                sendError(to: conn.fd, inReplyTo: message.requestID, code: .invalidPayload,
+                          message: "Reload state must belong to the active generation.")
+                return
+
+            }
+            pendingReloadStateByPlugin = pendingReloadStateByPlugin.filter { $0.value.expires >= .now }
+            guard let peer = conn.peerPID,
+                pendingReloadStateByPlugin[state.pluginID] != nil || pendingReloadStateByPlugin.count < 64
+            else {
+
+                sendError(to: conn.fd, inReplyTo: message.requestID, code: .invalidPayload,
+                          message: "No available handoff slot for this peer.")
+                return
+
+            }
+            pendingReloadStateByPlugin[state.pluginID] = SavedState(
+                peer: peer, payload: state, expires: .now + .seconds(10)
+            )
             sendAck(to: conn.fd, inReplyTo: message.requestID, message: "saved")
 
         case .launcherResult(let result):
@@ -943,6 +1016,8 @@ public final class MacHooIPCServer {
 
         if let pluginID = conn.pluginID, !preserveDuringReload {
 
+            if conn.launchGeneration != nil { pendingReloadStateByPlugin.removeValue(forKey: pluginID) }
+
             let stillConnected = clients.values.contains { $0.pluginID == pluginID }
             if !stillConnected {
 
@@ -996,6 +1071,9 @@ public final class MacHooIPCServer {
                     clientName: conn.clientName,
                     clientVersion: conn.clientVersion,
                     requestedPermissions: conn.requestedPermissions,
+                    processID: conn.peerPID,
+                    launchGeneration: conn.launchGeneration,
+                    isReady: conn.ready,
                     connectedAt: conn.connectedAt
                 )
             }
@@ -1161,11 +1239,18 @@ private final class ClientConnection {
     var clientName    = ""
     var clientVersion = "0.0.0"
     var requestedPermissions: [PluginPermission] = []
+    let peerPID: pid_t?
+    var launchGeneration: UInt64?
+    var ready = false
+    var prepared = false
 
     init(fd: Int32, source: DispatchSourceRead) {
 
         self.fd     = fd
         self.source = source
+        var pid: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        self.peerPID = getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0 && pid > 0 ? pid : nil
 
     }
 

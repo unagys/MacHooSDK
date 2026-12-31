@@ -44,6 +44,30 @@ struct ProbeMain {
             return
 
         }
+        if CommandLine.arguments.contains("--waiting") {
+
+            let manifest = PluginManifest(
+                id: "dev.machoo.test.waiting", name: "Waiting", version: "1.0.0", summary: "Pending activation",
+                category: .system, symbolName: "bolt", requiredPermissions: [.ipc, .systemEvents]
+            )
+            let feature = MacHooFeature(manifest: manifest) { services in
+
+                FileHandle.standardError.write(Data("waiting for power\n".utf8))
+                _ = try await services.battery.changes.wait()
+
+            }
+            do {
+
+                try await MacHooOutOfProcessRunner(plugin: feature).runUntilStopped()
+
+            } catch is CancellationError {
+
+                FileHandle.standardError.write(Data("activation cancelled\n".utf8))
+
+            }
+            return
+
+        }
         let sibling = CommandLine.arguments.contains("--sibling")
         let plugin = ReloadProbe(sibling: sibling)
         try await MacHooOutOfProcessRunner(plugin: plugin).runUntilStopped()
@@ -64,7 +88,7 @@ private final class ReloadProbe: MacHooPlugin {
         manifest = PluginManifest(
             id: sibling ? "dev.machoo.test.sibling" : "dev.machoo.test.reload",
             name: "Reload", version: "1.0.0", summary: "Reload probe",
-            category: .utilities, symbolName: "bolt", requiredPermissions: [.ipc]
+            category: .utilities, symbolName: "bolt", requiredPermissions: [.ipc, .expandedPanel]
         )
 
     }
@@ -73,6 +97,7 @@ private final class ReloadProbe: MacHooPlugin {
 
         if label == "reject" { throw MacHooServiceError.unavailable }
         value = 41
+        try await publish(in: context)
         record("activated")
 
     }
@@ -84,11 +109,31 @@ private final class ReloadProbe: MacHooPlugin {
         if restored { record("duplicate") }
         restored = true
         value = Int(data.first ?? 0)
+        do {
+
+            try await publish(in: context)
+
+        } catch {
+
+            record("publishFailed")
+            return
+
+        }
         record("restored")
 
     }
 
     func deactivate() async { record("stopped") }
+
+    private func publish(in context: any MacHooHostContext) async throws {
+
+        let panel = SurfaceUpsertPayload(
+            pluginID: manifest.id, surfaceID: "value", kind: .expandedPanel, title: "Reload",
+            node: .text(value: "\(label) · \(sharedValue) · \(value)")
+        )
+        try await context.capabilities.surfaces.publishSurface(panel)
+
+    }
 
     private func record(_ name: String) {
 

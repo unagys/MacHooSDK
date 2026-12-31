@@ -268,7 +268,8 @@ struct ServicesTests {
         let server = MacHooIPCServer(socketURL: socket)
         defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
         try server.start()
-        let plugin = MacHooFeature(manifest: manifest) { _ in }
+        var activations = 0
+        let plugin = MacHooFeature(manifest: manifest) { _ in activations += 1 }
         let runner = MacHooOutOfProcessRunner(plugin: plugin, socketURL: socket, reloadStateURL: state, generation: 5)
         for generation: UInt64 in [1, 5, 6] {
 
@@ -283,9 +284,115 @@ struct ServicesTests {
 
             } catch MacHooError.reloadStateInvalid {}
             #expect(!runner.client.isConnected)
+            #expect(activations == 0)
             #expect(try PluginReloadStateStore.read(from: state, expectedPluginID: manifest.id)?.generation == generation)
 
         }
+
+    }
+
+    @Test func boundedReloadFiles() throws {
+
+        let dir = URL(fileURLWithPath: "/tmp/mh-\(UUID().uuidString)")
+        let state = dir.appending(path: "reload.json")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let data = Data(repeating: 0xff, count: ReloadStatePayload.maxStateBytes)
+        let allowed = PluginReloadEnvelope(pluginID: manifest.id, generation: 2, payload: data)
+        try PluginReloadStateStore.write(allowed, to: state)
+        let bytes = try Data(contentsOf: state)
+        let tooLarge = PluginReloadEnvelope(pluginID: manifest.id, generation: 3, payload: data + Data([1]))
+        #expect(throws: MacHooError.self) { try PluginReloadStateStore.write(tooLarge, to: state) }
+        #expect(try Data(contentsOf: state) == bytes)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let invalid = try encoder.encode(tooLarge)
+        try invalid.write(to: state)
+        #expect(throws: MacHooError.self) {
+
+            try PluginReloadStateStore.read(from: state, expectedPluginID: manifest.id)
+
+        }
+        #expect(FileManager.default.fileExists(atPath: state.path))
+        try bytes.write(to: state)
+        let alias = dir.appending(path: "other")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: state)
+        #expect(throws: MacHooError.self) {
+
+            try PluginReloadStateStore.read(from: alias, expectedPluginID: manifest.id)
+
+        }
+        #expect(try PluginReloadStateStore.read(from: state, expectedPluginID: manifest.id)?.payload == data)
+
+    }
+
+    @Test func readyIsBoundToOneGeneration() async throws {
+
+        let dir = URL(fileURLWithPath: "/tmp/mh-\(UUID().uuidString)")
+        let socket = dir.appending(path: "test.sock")
+        let server = MacHooIPCServer(socketURL: socket)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        try server.start()
+        let plugin = MacHooFeature(manifest: manifest) { _ in }
+        let runner = MacHooOutOfProcessRunner(plugin: plugin, socketURL: socket, generation: 7)
+        try await runner.start()
+        let before = server.reloadGeneration
+        let session = try #require(server.connectedPlugins.first)
+        #expect(session.isReady)
+        #expect(session.processID == ProcessInfo.processInfo.processIdentifier)
+        #expect(session.launchGeneration == 7)
+        for generation: UInt64 in [0, 6, 7, 8] {
+
+            let reply = try await runner.client.sendRequest(.init(payload: .reloadNotice(.init(
+                pluginID: manifest.id, phase: .ready, generation: generation
+            ))))
+            guard case .error(let error) = reply.payload else {
+
+                Issue.record("The server acknowledged duplicate or unrelated readiness")
+                continue
+
+            }
+            #expect(error.code == .invalidPayload)
+
+        }
+        #expect(server.reloadGeneration == before)
+        await runner.stop()
+
+    }
+
+    @Test func handoffIsScopedToSupervisorAndPreservedUntilReady() async throws {
+
+        let dir = URL(fileURLWithPath: "/tmp/mh-\(UUID().uuidString)")
+        let socket = dir.appending(path: "test.sock")
+        let state = dir.appending(path: "reload.json")
+        let server = MacHooIPCServer(socketURL: socket)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        try server.start()
+        let epoch = UUID()
+        let snapshot = PluginReloadEnvelope(pluginID: manifest.id, generation: 3, epoch: epoch, payload: Data([2]))
+        try PluginReloadStateStore.write(snapshot, to: state)
+        let fresh = MacHooOutOfProcessRunner(
+            plugin: MacHooFeature(manifest: manifest) { _ in }, socketURL: socket,
+            reloadStateURL: state, generation: 1, reloadEpoch: UUID()
+        )
+        try await fresh.start()
+        #expect(FileManager.default.fileExists(atPath: state.path))
+        await fresh.stop()
+        try await until { server.connectedPlugins.isEmpty }
+
+        let failed = MacHooOutOfProcessRunner(
+            plugin: MacHooFeature(manifest: manifest) { _ in throw MacHooServiceError.unavailable },
+            socketURL: socket, reloadStateURL: state, generation: 4, reloadEpoch: epoch
+        )
+        await #expect(throws: MacHooServiceError.unavailable) { try await failed.start() }
+        try await until { server.connectedPlugins.isEmpty }
+        #expect(try PluginReloadStateStore.read(from: state, expectedPluginID: manifest.id, consume: false)?.epoch == epoch)
+        let recovered = MacHooOutOfProcessRunner(
+            plugin: MacHooFeature(manifest: manifest) { _ in }, socketURL: socket,
+            reloadStateURL: state, generation: 5, reloadEpoch: epoch, predecessor: 3
+        )
+        try await recovered.start()
+        #expect(!FileManager.default.fileExists(atPath: state.path))
+        await recovered.stop()
 
     }
 
