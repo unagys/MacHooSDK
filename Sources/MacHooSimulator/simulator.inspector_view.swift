@@ -291,7 +291,18 @@ public struct SimulatorInspectorView: View {
             keyValueRow("Client", "\(session.clientName) (\(session.clientVersion))")
             unavailableRow("Negotiated Wire", availability: session.negotiatedWireVersion)
             unavailableRow("Peer PID", availability: session.peerProcessID)
+            if let launch = session.launchGeneration {
+
+                keyValueRow("Generation", String(launch))
+                keyValueRow("Activation", session.isReady ? "Ready" : "Inactive")
+
+            }
             keyValueRow("Permissions Policy", session.permissionGrantStatus)
+            if let grants = session.grantedPermissions {
+
+                keyValueRow("Granted", grants.isEmpty ? "None" : grants.map(\.rawValue).joined(separator: ", "))
+
+            }
 
             if !session.requestedPermissions.isEmpty {
 

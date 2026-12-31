@@ -207,7 +207,7 @@ enum MacHooProjectScaffolder {
     static let publicSDKRepositoryURL = "https://github.com/unagys/MacHooSDK.git"
 
     /// Reachable public `MacHooSDK` 2.2 (wire 1.7) revision pinned for remote builds when `MACHOO_LOCAL_SDK` is unset.
-    static let pinnedPublicSDKRevision = "f74ae81b94531d91c7a15cea92c0270033e7cad5"
+    static let pinnedPublicSDKRevision = "0f30084e1e7ba2fe7c15f8cdffdbccf61f3c9ae8"
 
     // MARK: - Options
 
@@ -485,11 +485,10 @@ enum MacHooProjectScaffolder {
     private static func renderRunnerRuntimeSwift() -> String {
 
         """
-        import Darwin
         import Foundation
         import MacHooSDK
 
-        /// Hosts a `MacHooPlugin` over local Unix socket IPC with hot-reload (`SIGUSR1`) and clean shutdown signals.
+        /// The SDK owns activation, reload state and signal-driven shutdown.
         @MainActor
         enum ExtensionRuntime {
 
@@ -504,63 +503,8 @@ enum MacHooProjectScaffolder {
                     socketURL = URL(fileURLWithPath: arguments[index + 1])
 
                 }
-
                 let runner = MacHooOutOfProcessRunner(plugin: plugin, socketURL: socketURL)
-                try await runner.start()
-
-                let gate = ShutdownGate()
-                let preparingForReload = await withCheckedContinuation { continuation in
-                    gate.arm(runner: runner, continuation: continuation)
-                }
-
-                await runner.stop(preparingForReload: preparingForReload)
-
-            }
-
-        }
-
-        @MainActor
-        private final class ShutdownGate {
-
-            private var continuation: CheckedContinuation<Bool, Never>?
-            private var sources: [any DispatchSourceSignal] = []
-
-            func arm(
-                runner: MacHooOutOfProcessRunner,
-                continuation: CheckedContinuation<Bool, Never>
-            ) {
-
-                self.continuation = continuation
-
-                let previousDisconnect = runner.client.onDisconnect
-                runner.client.onDisconnect = { [weak self] in
-                    previousDisconnect?()
-                    self?.finish(preparingForReload: false)
-                }
-
-                for (sig, reload) in [(SIGUSR1, true), (SIGTERM, false), (SIGINT, false)] {
-
-                    Darwin.signal(sig, SIG_IGN)
-                    let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-                    source.setEventHandler { [weak self] in
-                        Task { @MainActor in
-                            self?.finish(preparingForReload: reload)
-                        }
-                    }
-                    source.resume()
-                    sources.append(source)
-
-                }
-
-            }
-
-            func finish(preparingForReload: Bool) {
-
-                guard let continuation else { return }
-                self.continuation = nil
-                for source in sources { source.cancel() }
-                sources.removeAll()
-                continuation.resume(returning: preparingForReload)
+                try await runner.runUntilStopped()
 
             }
 

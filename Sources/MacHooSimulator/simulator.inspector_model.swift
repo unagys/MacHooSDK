@@ -317,8 +317,13 @@ public struct SimulatorPluginSessionRecord: Sendable, Hashable, Identifiable {
     /// Timestamp when disconnection was observed, or `nil` while connected.
     public var disconnectedAt: Date?
 
-    /// Permissions declared by the plugin during handshake (observed only, not enforced).
+    /// Permissions declared by the plugin during handshake.
     public var requestedPermissions: [PluginPermission]
+
+    /// A missing decision is distinct from an explicit denial of every permission.
+    public let grantedPermissions: [PluginPermission]?
+    public let launchGeneration: UInt64?
+    public var isReady: Bool
 
     /// Sorted distinct capability action identifiers observed from this plugin while inspector was open.
     public var observedCapabilityActions: [String]
@@ -1257,7 +1262,7 @@ final class SimulatorProcessResourceSampler {
             thermalStateLabel: thermalLabel,
             isLowPowerModeEnabled: ProcessInfo.processInfo.isLowPowerModeEnabled,
             pluginChildTelemetry: .unavailable(
-                reason: "Peer PID and child process RSS/CPU/hibernation telemetry are not exposed by MacHooIPCServer."
+                reason: "Child resource and hibernation telemetry is unavailable from the local server."
             )
         )
 
@@ -1952,6 +1957,8 @@ public final class SimulatorInspectorStore {
                 .sorted { $0.rawValue < $1.rawValue }
             let observedActions = observedActionsByPlugin[plugin.pluginID, default: []].sorted()
 
+            let previous = sessionByPluginID[plugin.pluginID]
+            let grants = plugin.grantedPermissions?.sorted { $0.rawValue < $1.rawValue }
             sessionByPluginID[plugin.pluginID] = SimulatorPluginSessionRecord(
                 pluginID: plugin.pluginID,
                 clientName: plugin.clientName,
@@ -1960,21 +1967,24 @@ public final class SimulatorInspectorStore {
                 connectedAt: plugin.connectedAt,
                 disconnectedAt: nil,
                 requestedPermissions: plugin.requestedPermissions,
+                grantedPermissions: grants,
+                launchGeneration: plugin.launchGeneration,
+                isReady: plugin.isReady,
                 observedCapabilityActions: observedActions,
                 observedSurfaceKinds: surfaceKinds,
-                negotiatedWireVersion: .unavailable(
-                    reason: "Client handshake protocolVersion is not exposed by MacHooIPCServer."
+                negotiatedWireVersion: .measured(plugin.protocolVersion),
+                peerProcessID: plugin.processID.map { .measured($0) } ?? .unavailable(
+                    reason: "The operating system did not report the peer PID."
                 ),
-                peerProcessID: .unavailable(
-                    reason: "Peer PID is not exposed by MacHooIPCServer."
-                ),
-                permissionGrantStatus: "Requested in handshake only (simulator does not enforce or grant permissions).",
+                permissionGrantStatus: grants.map { "\($0.count) granted by the local permission provider" }
+                    ?? "Unknown. The simulator does not enforce permissions without a local provider.",
                 pluginResourceTelemetry: .unavailable(
                     reason: "Child process RSS/CPU/hibernation telemetry is not exposed by MacHooIPCServer."
                 )
             )
 
-            if recordTransitions && !lastConnectedIDs.contains(plugin.pluginID) {
+            if recordTransitions && (!lastConnectedIDs.contains(plugin.pluginID)
+                || previous?.connectedAt != plugin.connectedAt || previous?.launchGeneration != plugin.launchGeneration) {
 
                 appendEvent(
                     direction: .lifecycle,
@@ -1994,6 +2004,7 @@ public final class SimulatorInspectorStore {
             if var record = sessionByPluginID[previousID] {
 
                 record.connectionState      = .disconnected
+                record.isReady              = false
                 record.disconnectedAt       = now
                 record.observedSurfaceKinds = []
                 sessionByPluginID[previousID] = record

@@ -55,6 +55,8 @@ public struct SimulatorLaunchOptions: Sendable, Equatable {
 
     /// Indicates whether `machoo-sim` should print CLI usage instructions and exit.
     public let showHelp: Bool
+    /// Keep the simulator serving IPC without activating an AppKit window.
+    public let headless: Bool
 
     // MARK: - Initialization
 
@@ -73,7 +75,8 @@ public struct SimulatorLaunchOptions: Sendable, Equatable {
         scenarioID: String? = nil,
         selfCheck: Bool = false,
         listScenarios: Bool = false,
-        showHelp: Bool = false
+        showHelp: Bool = false,
+        headless: Bool = false
     ) {
 
         self.socketURL     = socketURL
@@ -82,6 +85,7 @@ public struct SimulatorLaunchOptions: Sendable, Equatable {
         self.selfCheck     = selfCheck
         self.listScenarios = listScenarios
         self.showHelp      = showHelp
+        self.headless      = headless
 
     }
 
@@ -115,6 +119,7 @@ public struct SimulatorLaunchOptions: Sendable, Equatable {
         var selfCheck     = false
         var listScenarios = false
         var showHelp      = false
+        var headless      = false
 
         var index = 0
         while index < arguments.count {
@@ -124,6 +129,11 @@ public struct SimulatorLaunchOptions: Sendable, Equatable {
             if arg == "--inspect" {
 
                 inspect = true
+                index += 1
+
+            } else if arg == "--headless" {
+
+                headless = true
                 index += 1
 
             } else if arg == "--self-check" {
@@ -219,7 +229,8 @@ public struct SimulatorLaunchOptions: Sendable, Equatable {
             scenarioID: scenarioID,
             selfCheck: selfCheck,
             listScenarios: listScenarios,
-            showHelp: showHelp
+            showHelp: showHelp,
+            headless: headless
         )
 
     }
@@ -238,6 +249,7 @@ public struct SimulatorLaunchOptions: Sendable, Equatable {
           --scenario <id>       Execute a deterministic named IPC scenario after startup.
           --list-scenarios      Print all available deterministic scenario identifiers and exit.
           --self-check          Verify socket bind/unlink health headlessly and print JSON status.
+          --headless            Keep serving extensions without creating a window.
           -h, --help            Show this usage message and exit.
         """
 

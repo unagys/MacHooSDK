@@ -12,8 +12,9 @@ swift run machoo-sim [options]
 | --- | --- |
 | `--socket <path>` / `--socket=<path>` | Bind the local Unix domain socket at a custom temporary path instead of the default socket URL. |
 | `--inspect` | Open the opt-in Development Inspector immediately at launch. |
-| `--scenario <id>` / `--scenario=<id>` | Validate and execute a deterministic named IPC scenario after the server binds. |
+| `--scenario <id>` / `--scenario=<id>` | Deliver a deterministic named IPC scenario to each ready runner, including a replacement after a reload. |
 | `--list-scenarios` | Print all built-in scenario identifiers, categories, and `HostEventKind` sequences, then exit. |
+| `--headless` | Keep serving activated extensions until termination, without opening a window. |
 | `--self-check` | Bind, optionally execute `--scenario <id>`, emit a JSON readiness summary, unlink the socket, and exit without launching AppKit UI. |
 | `-h`, `--help` | Print CLI usage instructions and exit. |
 
@@ -39,21 +40,24 @@ The inspector never fabricates placeholder values. Fields that `MacHooIPCServer`
 
 | Dimension | Measured in Simulator | Explicitly Unavailable (SDK Boundary) |
 | --- | --- | --- |
-| Session identity | Simulator PID, SDK version, host wire version, socket path, listening status, `pluginID`, `clientName`, `clientVersion`, `connectedAt` | Client peer PID (`LOCAL_PEERPID`), per-connection session ID |
-| Wire protocol | Host configured/enforced wire version (`MacHooProtocolVersion`) | Client handshake `protocolVersion` (validated internally by `MacHooIPCServer`, not exposed on `ConnectedIPCPlugin`) |
-| Permissions | `requestedPermissions` declared during handshake, observed capability action names, observed surface kinds | Permission grant/denial state — simulator **does not** enforce permissions or provide approval controls |
+| Session identity | Simulator PID, SDK version, host wire version, socket path, listening status, `pluginID`, `clientName`, `clientVersion`, `connectedAt`, kernel peer PID, launch generation, readiness | Per-connection session UUID |
+| Wire protocol | Host wire version and negotiated client protocol (`MacHooProtocolVersion`) | Raw frame contents |
+| Permissions | Requested permissions, actual grants when a permission provider is configured, observed capability names and surface kinds | No local decision is reported as unknown. Simulator grants do not convey access to a production host. |
 | Surfaces & node tree | Active `SurfaceUpsertPayload` metadata, redacted `MacHooViewNode` AST tree, active `NotchActivity` metadata, synced contributions | Distinction between `surface.upsert` vs `surface.patch` frame types |
 | Events & lifecycle | Server start/stop, plugin connect/disconnect, surface/activity/contribution diffs, `reloadGeneration`, outbound broadcasts/actions, inbound capability/action/MCP/launcher/intent callbacks | Server-internal raw wire frames (`reload.notice`, `reload.saveState`, `reload.restoreState`, `.ack`) |
 | Errors | Server start errors, undelivered outbound actions, capability handler/response errors, MCP and extension intent `isError` results, scenario errors | Server-internal JSON decode / version / `unauthorizedPlugin` `WireErrorPayload` rejections (`MacHooIPCServer` exposes no `onWireError` hook) |
 | Throughput | Sliding 10s window rates and totals for outbound events, outbound actions, inbound callbacks, and generation bumps | Raw socket frame and byte counters per peer |
-| Process & resources | Simulator process `phys_footprint` and `resident_size` (`proc_pid_rusage`), simulator delta CPU % (`getrusage`, marked unavailable on initial sample until a real delta window exists), thermal state, Low Power Mode | Connected out-of-process plugin child PID, RSS, CPU %, and hibernation/watchdog telemetry |
+| Process & resources | Simulator process `phys_footprint` and `resident_size` (`proc_pid_rusage`), simulator delta CPU % (`getrusage`, marked unavailable on initial sample until a real delta window exists), thermal state, Low Power Mode | Connected out-of-process plugin RSS, CPU %, and hibernation/watchdog telemetry |
 
 ## Deterministic Named Scenarios
 
-All 17 built-in scenarios in `SimulatorScenarioCatalog` use a fixed reference timestamp (`2026-01-01T00:00:00Z`) and synthetic non-personal fixtures (`example.invalid`, RFC 5737 `203.0.113.10`) encoded with sorted JSON keys so repeated runs produce byte-identical `HostEventPayload` frames over real `AF_UNIX` IPC.
+All 20 built-in scenarios in `SimulatorScenarioCatalog` use a fixed reference timestamp (`2026-01-01T00:00:00Z`) and synthetic non-personal fixtures (`example.invalid`, RFC 5737 `203.0.113.10`) encoded with sorted JSON keys so repeated runs produce byte-identical `HostEventPayload` frames over real `AF_UNIX` IPC.
 
 | Scenario ID | Aliases | Category | Typed Public Events Dispatched |
 | --- | --- | --- | --- |
+| `preview` | `blank`, `notch-activity`, `floating-card`, `menu-bar`, `settings` | Lifecycle | Selected environment with camera clearance and motion policy |
+| `media-playing` | — | Media | Playback, word-timed lyrics and output route |
+| `automation` | — | Desktop | Deterministic launcher query |
 | `media` | — | Media | `.mediaPlayback` (`MediaPlaybackSnapshot` wire 1.7) |
 | `queue` | — | Media | `.mediaPlayback` (`MediaPlaybackSnapshot` with 3 `MediaQueueItem` entries) |
 | `lyrics` | — | Media | `.mediaPlayback`, `.mediaLyrics` (`MediaLyricsSnapshot` word-timed + romanization) |
@@ -67,7 +71,7 @@ All 17 built-in scenarios in `SimulatorScenarioCatalog` use a fixed reference ti
 | `app` | — | Desktop | `.activeAppChanged` (windowed -> full-screen `ActiveAppSnapshot`) |
 | `focus` | — | Desktop | `.focusChanged` (`FocusStateSnapshot`) |
 | `connectivity` | — | System | `.networkChanged`, `.vpnChanged` (Wi-Fi + VPN connected -> dropped -> offline) |
-| `power` | — | Power | `.batteryChanged` (Low Power Mode), `.environmentChanged`, `.systemStatsChanged` (`serious` thermal) |
+| `power` | `desktop-widget` | Power | `.batteryChanged` (Low Power Mode), `.environmentChanged`, `.systemStatsChanged` (`serious` thermal) |
 | `sleep-lock` | `sleep_lock`, `sleep/lock`, `sleep`, `lock` | Lifecycle | `.screenLockChanged`, `.displaySleepChanged` (lock/sleep/wake/unlock cycle) |
 | `provider-loss` | `provider_loss`, `provider loss` | Resilience | `.mediaPlayback` (`nil`), `.mediaLyrics` (`nil`), `.audioDeviceChanged` (empty routes), `.vpnChanged` (`nil`), `.weather` (`nil`), `.devicesChanged` (`[]`), `.calendarChanged` (`[]`), `.networkChanged` (offline) |
 | `lifecycle` | — | Lifecycle | `.environmentChanged` (Hardware Notch -> Dynamic Island Reduced Motion -> restored), `.screenLockChanged`, `.displaySleepChanged`. *Note: host-to-plugin `lifecycle.hibernateNotice` cannot be dispatched because `MacHooIPCServer` does not currently expose a public hibernation send API.* |

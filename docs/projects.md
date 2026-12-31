@@ -55,7 +55,13 @@ focus-timer/
 Generated `Package.swift` manifests never hardcode local or private filesystem paths:
 
 - **Local development / offline CI:** export `MACHOO_LOCAL_SDK=/path/to/MacHooSDK` to resolve `.package(path: ...)` dynamically (matching the checkout's directory basename as the SwiftPM package identity).
-- **Remote / standalone builds:** when `MACHOO_LOCAL_SDK` is unset, `Package.swift` resolves `https://github.com/unagys/MacHooSDK.git` pinned to the public 2.2 (wire 1.7) revision `f74ae81b94531d91c7a15cea92c0270033e7cad5`.
+- **Remote / standalone builds:** when `MACHOO_LOCAL_SDK` is unset, `Package.swift` resolves `https://github.com/unagys/MacHooSDK.git` pinned to the public 2.2 (wire 1.7) revision `0f30084e1e7ba2fe7c15f8cdffdbccf61f3c9ae8`.
+
+Use the same SwiftPM settings for build, test, preview and pack. Explicit SwiftPM arguments after
+`--` override `MACHOO_BUILD_SYSTEM` and `MACHOO_BUILD_DIR`. For example, if the project was compiled
+with `--build-system native`, export `MACHOO_BUILD_SYSTEM=native` before `machoo preview --no-build`
+or `machoo pack --no-build`. A missing binary is an error. The CLI never selects a stale binary from
+a different build configuration.
 
 ## Built-in Templates
 
@@ -94,11 +100,14 @@ The descriptor stores exact metadata preserved across `build`, `dev`, `preview`,
 - `machoo inspect` prints project and bundle inspection metadata and launches `machoo-sim --socket <isolated> --inspect [--scenario <id>]` (pass `--static` or `--json` for non-interactive metadata output).
 - `machoo simulate [<scenario>]` forwards `--scenario <id>` to `machoo-sim` (pass `--list` to inspect scenario identifiers).
 - Closing the simulator window or pressing `Ctrl-C` (`SIGINT`/`SIGTERM`) terminates the managed `machoo-sim` child and removes the isolated temporary socket directory.
+- Pass `--headless` to run the simulator and extension together without displaying a window. The CLI delivers the selected scenario after each runner confirms readiness. An explicit preview socket path must be unused.
 - Pass `--self-check` for headless verification without opening a simulator window. Pass `--sim-bin <path>` or set `MACHOO_SIM_BIN` if `machoo-sim` is not next to `machoo` or on `PATH`.
 
 ## Hot-Reload Signal Contract
 
 Every generated executable hosts its `MacHooPlugin` with `MacHooOutOfProcessRunner`:
+
+The generated entry point calls `runner.runUntilStopped()` once. The SDK owns each transition.
 
 1. `runner.start()` connects, completes the wire handshake, activates the plugin, restores any pending reload state, and sends `reload.notice(phase: .ready)`.
 2. `SIGUSR1` invokes `runner.stop(preparingForReload: true)` so the runner saves `captureReloadState()` and sends `reload.notice(phase: .prepare)` before exiting `0`.
@@ -110,9 +119,9 @@ Every generated executable hosts its `MacHooPlugin` with `MacHooOutOfProcessRunn
 machoo create <slug> [--template <name>] [--dir <path>] [--name <Title>] [--id <rev-dns>] [--author <Author>] [--activation alwaysOn|onDemand]
 machoo build [--project <path>] [--product <exec>] [-- <swift-build-args...>]
 machoo test [--project <path> | --package <dir>] [--filter <pattern>] [-- <swift-test-args...>]
-machoo preview [--project <path>] [--scenario <id>] [--inspect] [--once] [--self-check] [--socket <path>] [--sim-bin <path>]
-machoo inspect [--project <path>] [--scenario <id>] [--static] [--json] [--once] [--self-check] [--socket <path>] [--sim-bin <path>]
-machoo simulate [<scenario>] [--project <path>] [--scenario <id>] [--inspect] [--list] [--once] [--self-check] [--socket <path>] [--sim-bin <path>]
+machoo preview [--project <path>] [--scenario <id>] [--inspect] [--once] [--self-check] [--headless] [--socket <path>] [--sim-bin <path>]
+machoo inspect [--project <path>] [--scenario <id>] [--static] [--json] [--once] [--self-check] [--headless] [--socket <path>] [--sim-bin <path>]
+machoo simulate [<scenario>] [--project <path>] [--scenario <id>] [--inspect] [--list] [--once] [--self-check] [--headless] [--socket <path>] [--sim-bin <path>]
 machoo dev [--project <path>] [--package <dir> --product <exec>] [--watch <dir>] [--socket <path>] [--once] [-- <args...>]
 machoo pack [--project <path>] [--output <out.machooext>] [--no-build] [-- <swift-build-args...>]
 machoo validate [<bundle.machooext>] [--project <path>] [--project-only]

@@ -71,6 +71,10 @@ public final class MacHooIPCServer {
     @ObservationIgnored
     public var resolvePermissions: (@MainActor (HandshakePayload) -> Set<PluginPermission>?)?
 
+    /// Fires once for each activated connection, after its ready acknowledgement has been sent.
+    @ObservationIgnored
+    public var onClientReady: (@MainActor (_ pluginID: String) -> Void)?
+
     /// The monotonically incremented counter bumped whenever a plugin hot-reloads or mutates a surface or activity.
     public private(set) var reloadGeneration: UInt64 = 0
 
@@ -131,6 +135,7 @@ public final class MacHooIPCServer {
     // checking. Sound exclusively because ARC guarantees no concurrent callers survive into `deinit`,
     // and every DispatchSource handler captures `[weak self]`.
     @ObservationIgnored private nonisolated(unsafe) var listenFD: Int32 = -1
+    @ObservationIgnored private nonisolated(unsafe) var boundSocket: SocketIdentity?
     @ObservationIgnored private nonisolated(unsafe) var acceptSource: DispatchSourceRead?
     @ObservationIgnored private nonisolated(unsafe) var clients: [Int32: ClientConnection] = [:]
     @ObservationIgnored private var activitiesByQualifiedID: [String: NotchActivity] = [:]
@@ -171,7 +176,6 @@ public final class MacHooIPCServer {
         // WARNING: Never `close()` an fd while a `DispatchSourceRead` still owns it. Canceling the
         // source delegates `close()` to its cancel handler; closing early lets Darwin recycle the
         // integer descriptor underneath libdispatch and corrupt an unrelated open file or socket.
-        let wasListening = acceptSource != nil || listenFD >= 0
         if let source = acceptSource {
 
             source.cancel()
@@ -182,18 +186,7 @@ public final class MacHooIPCServer {
 
         }
 
-        if wasListening {
-
-            // SAFETY: `lstat` (not `stat`) refuses to follow symlinks, and checking `S_IFSOCK`
-            // ensures teardown never unlinks a regular file someone swapped into `socketURL`.
-            var info = stat()
-            if lstat(socketURL.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFSOCK {
-
-                unlink(socketURL.path)
-
-            }
-
-        }
+        boundSocket?.unlinkIfOwned(socketURL)
 
     }
 
@@ -219,17 +212,6 @@ public final class MacHooIPCServer {
             attributes: [.posixPermissions: 0o700]
         )
 
-        try removeStaleSocketIfPresent(at: socketURL)
-
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else {
-
-            throw MacHooError.ipcTransportFailed(reason: "socket() failed: \(String(cString: strerror(errno)))")
-
-        }
-
-        configureNonBlocking(fd)
-
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
 
@@ -239,7 +221,6 @@ public final class MacHooIPCServer {
         let maxLength = MemoryLayout.size(ofValue: address.sun_path)
         guard pathBytes.count <= maxLength else {
 
-            close(fd)
             throw MacHooError.ipcTransportFailed(reason: "Socket path exceeds Unix domain limit (\(maxLength) bytes).")
 
         }
@@ -251,6 +232,15 @@ public final class MacHooIPCServer {
                 buffer.copyMemory(from: source)
             }
         }
+
+        try removeStaleSocketIfPresent(at: socketURL, address: &address)
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+
+            throw MacHooError.ipcTransportFailed(reason: "socket() failed: \(String(cString: strerror(errno)))")
+
+        }
+        configureNonBlocking(fd)
 
         // SAFETY: POSIX `bind(2)` demands a generic `sockaddr *` for every address family; rebinding
         // `sockaddr_un` to `sockaddr` is strictly scoped to the syscall and passes the full struct size.
@@ -268,18 +258,21 @@ public final class MacHooIPCServer {
 
         }
 
-        // Restrict the socket node to the current UID; `getpeereid` on accept closes the tiny
-        // TOCTOU race window between `bind()` and `chmod()`.
-        chmod(socketURL.path, 0o600)
+        guard let identity = SocketIdentity(socketURL) else {
 
-        guard Darwin.listen(fd, 16) == 0 else {
+            close(fd)
+            throw MacHooError.ipcTransportFailed(reason: "Cannot identify bound socket.")
+
+        }
+        guard chmod(socketURL.path, 0o600) == 0, Darwin.listen(fd, 16) == 0 else {
 
             let message = String(cString: strerror(errno))
             close(fd)
-            unlink(socketURL.path)
-            throw MacHooError.ipcTransportFailed(reason: "listen() failed: \(message)")
+            identity.unlinkIfOwned(socketURL)
+            throw MacHooError.ipcTransportFailed(reason: "Cannot listen on a private socket: \(message)")
 
         }
+        boundSocket = identity
 
         listenFD = fd
 
@@ -329,7 +322,11 @@ public final class MacHooIPCServer {
 
         }
 
-        try? removeStaleSocketIfPresent(at: socketURL)
+        boundSocket?.unlinkIfOwned(socketURL)
+        boundSocket = nil
+        surfacesByKey.removeAll()
+        activeSurfaces.removeAll()
+        contributionsByPlugin.removeAll()
 
         if !activitiesByQualifiedID.isEmpty {
 
@@ -791,6 +788,7 @@ public final class MacHooIPCServer {
                 }
 
             }
+            let becameReady = notice.phase == .ready && !conn.ready
             conn.ready = notice.phase == .ready
             conn.prepared = notice.phase == .prepare
             refreshConnectedPlugins()
@@ -822,6 +820,7 @@ public final class MacHooIPCServer {
             }
 
             sendAck(to: conn.fd, inReplyTo: message.requestID, message: notice.phase.rawValue)
+            if becameReady, clients[conn.fd] === conn { onClientReady?(notice.pluginID) }
 
         case .surfaceUpsert(let surface):
             guard conn.pluginID == surface.pluginID else {
@@ -1224,22 +1223,59 @@ public final class MacHooIPCServer {
 
     }
 
-    private func removeStaleSocketIfPresent(at url: URL) throws {
+    private struct SocketIdentity: Equatable, Sendable {
 
-        // SAFETY: `lstat` inspects the path entry without traversing symlinks so a symlink planted
-        // at `socketURL` can never trick startup into unlinking an arbitrary target file.
-        var info = stat()
-        guard lstat(url.path, &info) == 0 else { return }
+        let device: dev_t
+        let inode: ino_t
 
-        guard (info.st_mode & S_IFMT) == S_IFSOCK else {
+        init?(_ url: URL) {
 
-            throw MacHooError.ipcTransportFailed(
-                reason: "Refusing to overwrite non-socket file at \(url.path)."
-            )
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_uid == geteuid(),
+                info.st_mode & S_IFMT == S_IFSOCK else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
 
         }
 
-        unlink(url.path)
+        func unlinkIfOwned(_ url: URL) {
+
+            if SocketIdentity(url) == self { unlink(url.path) }
+
+        }
+
+    }
+
+    private func removeStaleSocketIfPresent(at url: URL, address: inout sockaddr_un) throws {
+
+        var info = stat()
+        if lstat(url.path, &info) != 0, errno == ENOENT { return }
+        guard let identity = SocketIdentity(url) else {
+
+            throw MacHooError.ipcTransportFailed(reason: "Refusing to replace an unowned or non-socket entry.")
+
+        }
+        let probe = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard probe >= 0 else { throw MacHooError.ipcTransportFailed(reason: "Cannot check socket ownership.") }
+        defer { close(probe) }
+        configureNonBlocking(probe)
+        // SAFETY: The rebound pointer lives only for this syscall. Only a refused connection
+        // establishes staleness. A busy or still-starting owner must keep its socket.
+        let result = withUnsafePointer(to: &address) { pointer in
+
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+
+                Darwin.connect(probe, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+
+            }
+
+        }
+        guard result < 0, errno == ECONNREFUSED else {
+
+            throw MacHooError.ipcTransportFailed(reason: "Socket already in use. Choose a different --socket path.")
+
+        }
+        identity.unlinkIfOwned(url)
 
     }
 

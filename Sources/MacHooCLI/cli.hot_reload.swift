@@ -36,7 +36,7 @@ final class HotReloadOrchestrator {
 
     }
 
-    func run() throws {
+    func run(buildInitially: Bool = true, startSimulator: ((ReloadWake) throws -> Void)? = nil) throws {
 
         guard !config.product.isEmpty, !config.product.contains("/"), ![".", ".."].contains(config.product)
         else { throw failure("Invalid executable name.") }
@@ -59,13 +59,18 @@ final class HotReloadOrchestrator {
             try? files.removeItem(at: directory)
 
         }
+        try startSimulator?(wake)
+        guard !wake.stopped else { return }
         let shared = (environment["MACHOO_WATCH_PATHS"] ?? "").split(separator: ":").map { URL(fileURLWithPath: String($0)) }
         let watch = SourceDirectoryWatcher(
             paths: [config.watchDirectory, config.packagePath.appending(path: "Package.swift")] + shared, wake: wake
         )
         var snapshot = watch.fingerprint()
-        log("Building \(config.product) · \(watch.fallback ? "timestamp fallback" : "FSEvents")")
-        try replace(with: build())
+        let operation = buildInitially ? "Building" : "Loading"
+        log("\(operation) \(config.product) · \(watch.fallback ? "timestamp fallback" : "FSEvents")")
+        let first = try build(compile: buildInitially)
+        guard !wake.stopped else { return }
+        try replace(with: first)
         while !wake.stopped {
 
             wake.wait(fallback: !config.runOnce && watch.fallback)
@@ -140,24 +145,25 @@ final class HotReloadOrchestrator {
 
     }
 
-    private func build() throws -> URL {
+    private func build(compile: Bool = true) throws -> URL {
 
         var arguments = ["swift", "build", "--package-path", config.packagePath.path]
-        if let scratch = environment["MACHOO_BUILD_DIR"], !scratch.isEmpty {
+        arguments += MacHooProjectCommands.buildOptions(overrides: [])
+        let command = URL(fileURLWithPath: "/usr/bin/env")
+        if compile {
 
-            arguments += ["--scratch-path", scratch]
+            let build = Process()
+            build.executableURL = command
+            build.arguments = arguments + ["--product", config.product]
+            try build.run()
+            build.waitUntilExit()
+            guard build.terminationStatus == 0 else { throw failure("SwiftPM build failed.") }
 
         }
-        let build = Process()
-        build.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        build.arguments = arguments + ["--product", config.product]
-        try build.run()
-        build.waitUntilExit()
-        guard build.terminationStatus == 0, !wake.stopped else { throw failure("SwiftPM build failed.") }
 
         let resolve = Process()
         let output = Pipe()
-        resolve.executableURL = build.executableURL
+        resolve.executableURL = command
         resolve.arguments = arguments + ["--show-bin-path"]
         resolve.standardOutput = output
         try resolve.run()
@@ -172,7 +178,13 @@ final class HotReloadOrchestrator {
         do {
 
             let executable = staging.appending(path: config.product)
-            try files.copyItem(at: bin.appending(path: config.product), to: executable)
+            let product = bin.appending(path: config.product)
+            guard files.isExecutableFile(atPath: product.path) else {
+
+                throw failure("Missing built product \(config.product). Re-run without --no-build.")
+
+            }
+            try files.copyItem(at: product, to: executable)
             for item in try files.contentsOfDirectory(at: bin, includingPropertiesForKeys: nil)
                 where ["bundle", "dylib", "framework"].contains(item.pathExtension) {
 

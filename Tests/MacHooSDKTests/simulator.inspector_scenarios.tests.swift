@@ -362,6 +362,32 @@ struct SimulatorInspectorSafetyTests {
 @Suite("Simulator deterministic scenarios & real IPC inspector")
 struct SimulatorScenariosRealIPCTests {
 
+    @Test("A failed preview and stale teardown cannot unlink another host's socket")
+    @MainActor
+    func testSocketOwnership() throws {
+
+        let temp = try makeShortTempDirectory(prefix: "mh-owner")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let endpoint = temp.appending(path: "h.sock")
+        let host = MacHooIPCServer(socketURL: endpoint)
+        let preview = MacHooIPCServer(socketURL: endpoint)
+        try host.start()
+        defer { host.stop() }
+        let attributes = try FileManager.default.attributesOfItem(atPath: endpoint.path)
+        let original = try #require(attributes[.systemFileNumber] as? NSNumber)
+        #expect(throws: MacHooError.self) { try preview.start() }
+        preview.stop()
+        let current = try FileManager.default.attributesOfItem(atPath: endpoint.path)
+        #expect(current[.systemFileNumber] as? NSNumber == original)
+
+        try FileManager.default.moveItem(at: endpoint, to: temp.appending(path: "previous.sock"))
+        try preview.start()
+        defer { preview.stop() }
+        host.stop()
+        #expect(FileManager.default.fileExists(atPath: endpoint.path))
+
+    }
+
     @Test("All 17 required scenario categories exist and produce deterministic payloads across runs")
     func testScenarioCatalogCompletenessAndDeterminism() throws {
 
@@ -371,14 +397,60 @@ struct SimulatorScenariosRealIPCTests {
             "connectivity", "power", "sleep-lock", "provider-loss", "lifecycle"
         ]
 
-        for id in requiredIDs {
+        let descriptors = SimulatorScenarioCatalog.all
+        #expect(Set(requiredIDs).isSubset(of: Set(descriptors.map(\.id))))
+        for item in descriptors {
 
+            let id = item.id
             let descriptor = try #require(SimulatorScenarioCatalog.scenario(named: id), "Missing scenario '\(id)'")
             let firstRun   = try SimulatorScenarioCatalog.buildSteps(for: descriptor.id)
             let secondRun  = try SimulatorScenarioCatalog.buildSteps(for: descriptor.id)
 
             #expect(!firstRun.isEmpty, "Scenario '\(id)' produced no events")
+            #expect(firstRun.map(\.kind) == descriptor.eventKinds)
+            for alias in descriptor.aliases {
+
+                #expect(try SimulatorScenarioCatalog.buildSteps(for: alias) == firstRun)
+
+            }
             #expect(firstRun == secondRun, "Scenario '\(id)' is non-deterministic")
+
+        }
+
+    }
+
+    @Test("Startup samples reach an activated runner and its replacement on an isolated socket")
+    @MainActor
+    func testScenarioOnReadiness() async throws {
+
+        let temp = try makeShortTempDirectory(prefix: "mh-ready")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let socket = temp.appending(path: "s.sock")
+        let model = MacHooSimulatorModel(socketURL: socket)
+        model.startupScenarioID = "media-playing"
+        try model.start()
+        defer { model.stop() }
+
+        for generation in 1...2 {
+
+            let plugin = InspectorTestPlugin()
+            let runner = MacHooOutOfProcessRunner(
+                plugin: plugin,
+                socketURL: socket,
+                generation: UInt64(generation),
+                storage: InMemoryPluginStorage(pluginID: plugin.manifest.id)
+            )
+            try await runner.start()
+            try await waitUntil(timeoutSeconds: 2) {
+
+                runner.capabilities.currentPlayback?.trackID == "sim-track-01"
+                    && runner.capabilities.currentLyrics != nil
+                    && runner.capabilities.currentOutput != nil
+
+            }
+            #expect(model.lastScenarioResult?.eventsDispatched == 3)
+            await runner.stop()
+            try await waitUntil(timeoutSeconds: 2) { model.server.connectedPlugins.isEmpty }
 
         }
 
@@ -421,12 +493,11 @@ struct SimulatorScenariosRealIPCTests {
         #expect(session.requestedPermissions.contains(.mediaRead))
         #expect(session.requestedPermissions.contains(.expandedPanel))
         #expect(session.permissionGrantStatus.localizedCaseInsensitiveContains("not enforce"))
-        if case .unavailable = session.negotiatedWireVersion {} else {
-            Issue.record("Negotiated client wire version must be explicitly unavailable")
-        }
-        if case .unavailable = session.peerProcessID {} else {
-            Issue.record("Peer PID must be explicitly unavailable")
-        }
+        #expect(session.negotiatedWireVersion.measuredValue == .current)
+        #expect(session.peerProcessID.measuredValue == getpid())
+        #expect(session.launchGeneration == 1)
+        #expect(session.isReady)
+        #expect(session.grantedPermissions == nil)
 
         let inspectedSurface = try #require(model.inspector.surfaces.first)
         #expect(inspectedSurface.pluginID == plugin.manifest.id)
@@ -493,6 +564,12 @@ struct SimulatorScenariosRealIPCTests {
                 && caps.upcomingEvents.isEmpty
                 && caps.currentNetwork?.isOnline == false
         }
+
+        #expect(model.server.setGrantedPermissions([.expandedPanel], for: plugin.manifest.id))
+        try await waitUntil(timeoutSeconds: 2) { caps.permissionReport?.granted == [.expandedPanel] }
+        model.inspector.refreshNow()
+        #expect(model.inspector.pluginSessions.first?.grantedPermissions == [.expandedPanel])
+        #expect(model.server.setGrantedPermissions(plugin.manifest.requiredPermissions, for: plugin.manifest.id))
 
         // Trigger a real surface action over IPC back to the plugin.
         let surface = try #require(model.server.activeSurfaces.first)

@@ -99,7 +99,6 @@ struct MacHooSimulatorApp {
 
         }
 
-        let app   = NSApplication.shared
         let model = MacHooSimulatorModel(
             socketURL: options.socketURL,
             inspectOnStart: options.inspect
@@ -116,14 +115,35 @@ struct MacHooSimulatorApp {
 
         }
 
-        if let scenarioID = options.scenarioID {
+        // The CLI binds this host before launching its runner. Broadcasting here loses every sample.
+        model.startupScenarioID = options.scenarioID
 
-            _ = model.runScenario(id: scenarioID)
+        if options.headless {
+
+            let sources = [SIGINT, SIGTERM, SIGHUP].map { number in
+
+                signal(number, SIG_IGN)
+                let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+                source.setEventHandler { CFRunLoopStop(CFRunLoopGetMain()) }
+                source.resume()
+                return source
+
+            }
+            let port = Port()
+            RunLoop.main.add(port, forMode: .default)
+            let ready = "Serving simulator on \(options.socketURL.path) (PID \(getpid()))\n"
+            FileHandle.standardOutput.write(Data(ready.utf8))
+            CFRunLoopRun()
+            port.invalidate()
+            for source in sources { source.cancel() }
+            model.stop()
+            return
 
         }
 
         // Bare SwiftPM executables have no `.app` bundle or `Info.plist`; without `.regular`,
         // AppKit launches them background-only with no Dock icon and unfocusable windows.
+        let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let window = NSWindow(
             contentViewController: NSHostingController(rootView: MacHooSimulatorView(model: model))

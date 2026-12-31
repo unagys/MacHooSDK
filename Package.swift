@@ -20,8 +20,9 @@ let package = Package(
         .target(name: "MacHooUI"),
         .target(name: "MacHooSDK", dependencies: ["MacHooUI"]),
         .target(name: "MacHooSDKTesting", dependencies: ["MacHooSDK"]),
-        .target(name: "MacHooSimulator", dependencies: ["MacHooSDK"]),
-        .executableTarget(name: "MacHooCLI", dependencies: ["MacHooSDK"]),
+        .target(name: "MacHooScenarios", dependencies: ["MacHooSDK"]),
+        .target(name: "MacHooSimulator", dependencies: ["MacHooSDK", "MacHooScenarios"]),
+        .executableTarget(name: "MacHooCLI", dependencies: ["MacHooSDK", "MacHooScenarios"]),
         .executableTarget(name: "MacHooSimulatorApp", dependencies: ["MacHooSDK", "MacHooSimulator"]),
         .target(
             name: "PomodoroPlugin",
@@ -41,7 +42,9 @@ let package = Package(
         .testTarget(
             name: "MacHooProjectIntegrationTests",
             dependencies: ["MacHooSDK", "MacHooSDKTesting"],
-            path: "Tests/Integration"
+            path: "Tests/Integration",
+            // The Python harness builds its own nested SwiftPM executable as an IPC peer.
+            exclude: ["Reload", "reload.py"]
         )
     ]
 )

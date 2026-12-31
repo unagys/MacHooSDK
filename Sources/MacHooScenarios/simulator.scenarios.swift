@@ -198,8 +198,30 @@ public enum SimulatorScenarioCatalog {
 
     // MARK: - Catalog Listing
 
-    /// Ordered list of all 17 built-in deterministic simulator scenarios.
+    /// Ordered list shared by the CLI and the simulator.
     public static let all: [SimulatorScenarioDescriptor] = [
+        SimulatorScenarioDescriptor(
+            id: "preview",
+            aliases: ["blank", "notch-activity", "floating-card", "menu-bar", "settings"],
+            title: "Preview Environment",
+            category: .lifecycle,
+            summary: "Supplies the selected surface, camera clearance, and motion preference.",
+            eventKinds: [.environmentChanged]
+        ),
+        SimulatorScenarioDescriptor(
+            id: "media-playing",
+            title: "Playback, Lyrics and Output",
+            category: .media,
+            summary: "Supplies a playing track, word-timed lyrics, and the active audio route.",
+            eventKinds: [.mediaPlayback, .mediaLyrics, .audioDeviceChanged]
+        ),
+        SimulatorScenarioDescriptor(
+            id: "automation",
+            title: "Launcher Query",
+            category: .desktop,
+            summary: "Sends a deterministic query to the extension's launcher provider.",
+            eventKinds: [.launcherQuery]
+        ),
         SimulatorScenarioDescriptor(
             id: "media",
             title: "Media Playing (Wire 1.7)",
@@ -293,6 +315,7 @@ public enum SimulatorScenarioCatalog {
         ),
         SimulatorScenarioDescriptor(
             id: "power",
+            aliases: ["desktop-widget"],
             title: "Low Power & Thermal Pressure",
             category: .power,
             summary: "Broadcasts Low Power Mode battery/environment updates alongside serious thermal SystemStatsSnapshot.",
@@ -391,6 +414,20 @@ public enum SimulatorScenarioCatalog {
         let cutout: CameraCutoutMetrics = surfaceKind == .dynamicIsland ? .standardPill : .none
 
         switch canonical {
+        case "preview":
+            let environment = HostEnvironmentInfo(
+                surfaceKind: surfaceKind,
+                cameraCutout: cutout,
+                prefersReducedMotion: prefersReducedMotion,
+                appearance: .dark,
+                isLowPowerMode: false
+            )
+            return [try makeStep(kind: .environmentChanged, label: "preview.environment", value: environment)]
+        case "media-playing":
+            return try buildSteps(for: "lyrics") + buildSteps(for: "output")
+        case "automation":
+            let query = LauncherQueryEvent(queryID: "sim-query-1", query: "sample")
+            return [try makeStep(kind: .launcherQuery, label: "automation.query", value: query)]
         case "media":
             let playback = makeBasePlayback(
                 isPlaying: true,

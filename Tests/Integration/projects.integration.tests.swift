@@ -45,7 +45,7 @@ struct MacHooProjectIntegrationTests {
             let homePath     = FileManager.default.homeDirectoryForCurrentUser.path
             #expect(packageSwift.contains("MACHOO_LOCAL_SDK"))
             #expect(packageSwift.contains("https://github.com/unagys/MacHooSDK.git"))
-            #expect(packageSwift.contains("f74ae81b94531d91c7a15cea92c0270033e7cad5"))
+            #expect(packageSwift.contains("0f30084e1e7ba2fe7c15f8cdffdbccf61f3c9ae8"))
             #expect(!packageSwift.contains(env.sdkRootURL.path))
             #expect(!packageSwift.contains(homePath))
 
@@ -69,6 +69,14 @@ struct MacHooProjectIntegrationTests {
             )
             let descriptorObj = try #require(inspectJSON["descriptor"] as? [String: Any])
             #expect(descriptorObj["template"] as? String == item.expectedTemplate)
+
+            let preview = try env.runCLI(
+                useAlias: true,
+                arguments: ["preview", "--self-check", "--no-build", "--sim-bin", env.simBinaryURL.path],
+                workingDirectory: projectDir
+            )
+            #expect(preview.status == 0, "Invalid template scenario for \(item.slug): \(preview.stderr)")
+            #expect(preview.stdout.contains("SELF-CHECK OK (preview)"))
 
             // Build and run the generated project's own Swift Testing suite independently against MACHOO_LOCAL_SDK.
             let build = try env.runCLI(
@@ -262,7 +270,10 @@ struct MacHooProjectIntegrationTests {
         defer { if gen1.isRunning { gen1.terminate() } }
 
         try await waitUntil(timeoutSeconds: 5.0) {
-            server.isPluginConnected("dev.machoo.ext.signal-notch")
+            server.connectedPlugins.contains {
+                $0.pluginID == "dev.machoo.ext.signal-notch" && $0.processID == gen1.processIdentifier
+                    && $0.launchGeneration == 1 && $0.isReady
+            }
                 && !server.activeActivities.isEmpty
                 && !server.activeSurfaces.isEmpty
         }
@@ -282,7 +293,10 @@ struct MacHooProjectIntegrationTests {
         defer { if gen2.isRunning { gen2.terminate() } }
 
         try await waitUntil(timeoutSeconds: 5.0) {
-            server.connectedPlugins.contains { $0.pluginID == "dev.machoo.ext.signal-notch" }
+            server.connectedPlugins.contains {
+                $0.pluginID == "dev.machoo.ext.signal-notch" && $0.processID == gen2.processIdentifier
+                    && $0.launchGeneration == 2 && $0.isReady
+            }
                 && server.activeActivities.first?.content?.badgeText == "ON"
         }
 
@@ -374,6 +388,20 @@ struct MacHooProjectIntegrationTests {
         )
         #expect(missingSim.status != 0)
         #expect(missingSim.stderr.contains("Missing simulator binary"))
+
+        // An explicit socket is never permission to replace an existing endpoint.
+        let host = Data("occupied".utf8)
+        try host.write(to: fakeDefaultHostSocket)
+        let occupied = try env.runCLI(
+            useAlias: true,
+            arguments: [
+                "preview", "--socket", fakeDefaultHostSocket.path,
+                "--no-build", "--self-check", "--sim-bin", env.simBinaryURL.path
+            ],
+            workingDirectory: projectDir
+        )
+        #expect(occupied.status != 0)
+        #expect(try Data(contentsOf: fakeDefaultHostSocket) == host)
 
     }
 

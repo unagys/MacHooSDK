@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import MacHooSDK
+import MacHooScenarios
 
 // MARK: - Project Workflow Commands
 
@@ -579,6 +580,7 @@ enum MacHooProjectCommands {
         var watchOverride: String?
         var runOnce     = false
         var selfCheck   = false
+        var headless    = false
         var skipBuild   = false
         var featureArgs: [String] = []
 
@@ -613,6 +615,8 @@ enum MacHooProjectCommands {
                 runOnce = true
             case "--self-check":
                 selfCheck = true
+            case "--headless":
+                headless = true
             case "--no-build":
                 skipBuild = true
             case "--":
@@ -694,24 +698,14 @@ enum MacHooProjectCommands {
 
         }
 
-        if !skipBuild {
-
-            try runSwiftBuild(
-                packagePath: project.rootURL,
-                product: project.descriptor.package.executableProduct,
-                extraArgs: []
-            )
-
-        }
-
         let simSession = ManagedSimulatorSession(
             simulatorBinaryURL: simBinaryURL,
             socketURL: isolation.socketURL,
             inspect: inspectFlag,
+            headless: headless,
             scenario: resolvedScenario,
             cleanupDirectory: isolation.ownedTempDirectory
         )
-        try simSession.startAndWaitForSocket(timeoutSeconds: 8.0)
         defer { simSession.stop() }
 
         let watchDir = watchOverride.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? project.watchDirectoryURL
@@ -727,7 +721,11 @@ enum MacHooProjectCommands {
                 runOnce: runOnce
             )
         )
-        try orchestrator.run()
+        try orchestrator.run(buildInitially: !skipBuild) { wake in
+
+            try simSession.startAndWaitForSocket(timeoutSeconds: 8.0, wake: wake)
+
+        }
 
     }
 
@@ -854,16 +852,7 @@ enum MacHooProjectCommands {
 
     private static func printScenarios(asJSON: Bool) {
 
-        let scenarios: [(id: String, description: String)] = [
-            ("blank", "Idle isolated simulator host ready for minimal activity testing."),
-            ("notch-activity", "Dynamic Island and hardware notch activity + expanded panel preview."),
-            ("floating-card", "Floating popover card preview with size presets and edge stashing."),
-            ("desktop-widget", "Desktop-level pinned mini-widget preview with simulated system stats."),
-            ("media-playing", "Active media playback snapshot with word-timed lyrics and audio device state."),
-            ("menu-bar", "Menu bar extra popover preview with interactive controls."),
-            ("automation", "Launcher live-query, MCP tool invocation, and URL route simulation."),
-            ("settings", "Declarative Settings form preview with persisted preference updates.")
-        ]
+        let scenarios = SimulatorScenarioCatalog.all.map { (id: $0.id, description: $0.summary) }
 
         if asJSON {
 
@@ -891,10 +880,27 @@ enum MacHooProjectCommands {
 
     // MARK: - SwiftPM & Simulator Process Helpers
 
-    /// Runs `swift build` structurally (never via shell interpolation) against `packagePath`.
+    /// Keeps product lookup, compilation and tests in the same SwiftPM lane, including no-build previews.
+    static func buildOptions(overrides: [String]) -> [String] {
+
+        var result: [String] = []
+        let environment = ProcessInfo.processInfo.environment
+        for (name, flag) in [("MACHOO_BUILD_DIR", "--scratch-path"), ("MACHOO_BUILD_SYSTEM", "--build-system")] {
+
+            guard let value = environment[name], !value.isEmpty,
+                !overrides.contains(where: { $0 == flag || $0.hasPrefix(flag + "=") }) else { continue }
+            result += [flag, value]
+
+        }
+        return result
+
+    }
+
+    /// Invokes SwiftPM with separate arguments, even for project paths containing spaces.
     static func runSwiftBuild(packagePath: URL, product: String?, extraArgs: [String]) throws {
 
         var arguments = ["swift", "build", "--package-path", packagePath.path]
+        arguments += buildOptions(overrides: extraArgs)
         if let product, !product.isEmpty {
 
             arguments.append(contentsOf: ["--product", product])
@@ -927,6 +933,7 @@ enum MacHooProjectCommands {
         // Strip `--product` if caller passed it in `extraArgs`, while keeping `--build-system` /
         // `--scratch-path` / `-c` / `--configuration` so `--show-bin-path` matches the build lane.
         var binPathArgs = ["swift", "build", "--package-path", packagePath.path]
+        binPathArgs += buildOptions(overrides: extraArgs)
         var idx = 0
         while idx < extraArgs.count {
 
@@ -1212,6 +1219,12 @@ struct IsolatedSocketAllocation {
         if let explicitSocketPath, !explicitSocketPath.isEmpty {
 
             let url = URL(fileURLWithPath: explicitSocketPath).standardizedFileURL
+            var info = stat()
+            guard lstat(url.path, &info) != 0, errno == ENOENT else {
+
+                throw MacHooError.ipcTransportFailed(reason: "A preview requires an unused --socket path.")
+
+            }
             // Darwin sockaddr_un.sun_path hard limit is 104 bytes including NUL terminator.
             guard url.path.utf8.count < 103 else {
 
@@ -1253,22 +1266,15 @@ struct IsolatedSocketAllocation {
 // MARK: - Managed Simulator Lifecycle
 
 /// Supervises a child `machoo-sim` process on an isolated Unix socket and guarantees signal-safe cleanup.
-final class ManagedSimulatorSession: @unchecked Sendable {
-
-    // MARK: - Properties
+final class ManagedSimulatorSession {
 
     private let simulatorBinaryURL: URL
     private let socketURL: URL
     private let inspect: Bool
+    private let headless: Bool
     private let scenario: String?
     private let cleanupDirectory: URL?
-
-    // SAFETY: All mutations of `process`, `signalSources`, and `isStopped` are serialized through `lock`
-    // because signal handlers fire on a background DispatchQueue while the main thread blocks inside
-    // `HotReloadOrchestrator.run()`.
-    private let lock = NSLock()
     private var process: Process?
-    private var signalSources: [any DispatchSourceSignal] = []
     private var isStopped = false
 
     // MARK: - Lifecycle
@@ -1277,6 +1283,7 @@ final class ManagedSimulatorSession: @unchecked Sendable {
         simulatorBinaryURL: URL,
         socketURL: URL,
         inspect: Bool,
+        headless: Bool,
         scenario: String?,
         cleanupDirectory: URL?
     ) {
@@ -1284,6 +1291,7 @@ final class ManagedSimulatorSession: @unchecked Sendable {
         self.simulatorBinaryURL = simulatorBinaryURL
         self.socketURL          = socketURL
         self.inspect            = inspect
+        self.headless           = headless
         self.scenario           = scenario
         self.cleanupDirectory   = cleanupDirectory
 
@@ -1297,10 +1305,11 @@ final class ManagedSimulatorSession: @unchecked Sendable {
 
     // MARK: - Control
 
-    /// Launches `machoo-sim` on `socketURL`, installs signal teardown guards, and waits until the socket is bound.
-    func startAndWaitForSocket(timeoutSeconds: TimeInterval) throws {
+    /// Exit is a wakeup for the same supervisor that owns the runner, even if the window closes first.
+    func startAndWaitForSocket(timeoutSeconds: TimeInterval, wake: ReloadWake) throws {
 
         var args = ["--socket", socketURL.path]
+        if headless { args.append("--headless") }
         if inspect { args.append("--inspect") }
         if let scenario { args.append(contentsOf: ["--scenario", scenario]) }
 
@@ -1314,22 +1323,9 @@ final class ManagedSimulatorSession: @unchecked Sendable {
         child.standardOutput = FileHandle.standardOutput
         child.standardError  = FileHandle.standardError
 
-        child.terminationHandler = { [weak self] _ in
-            guard let self else { return }
-            let shouldExit = self.lock.withLock { !self.isStopped }
-            if shouldExit {
-
-                self.cleanupSocketOnly()
-                // When the user closes the interactive simulator window while HotReloadOrchestrator
-                // is sleeping in its blocking watch loop, exit cleanly instead of stranding the terminal.
-                exit(0)
-
-            }
-        }
-
+        child.terminationHandler = { _ in wake.signal(stop: true) }
         try child.run()
-        lock.withLock { self.process = child }
-        installSignalHandlers()
+        process = child
 
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         while Date() < deadline {
@@ -1344,6 +1340,7 @@ final class ManagedSimulatorSession: @unchecked Sendable {
 
             }
 
+            if wake.stopped, child.isRunning { return }
             if !child.isRunning {
 
                 stop()
@@ -1364,20 +1361,13 @@ final class ManagedSimulatorSession: @unchecked Sendable {
 
     }
 
-    /// Terminates the managed `machoo-sim` child, cancels signal sources, and deletes the isolated temp socket directory.
+    /// Only the CLI owner performs teardown. Returning from the watch loop also drains its runner.
     func stop() {
 
-        let (child, sources): (Process?, [any DispatchSourceSignal]) = lock.withLock {
-            if isStopped { return (nil, []) }
-            isStopped = true
-            let currentProcess = process
-            let currentSources = signalSources
-            process = nil
-            signalSources.removeAll()
-            return (currentProcess, currentSources)
-        }
-
-        for source in sources { source.cancel() }
+        guard !isStopped else { return }
+        isStopped = true
+        let child = process
+        process = nil
 
         if let child, child.isRunning {
 
@@ -1403,27 +1393,6 @@ final class ManagedSimulatorSession: @unchecked Sendable {
 
     // MARK: - Private Helpers
 
-    private func installSignalHandlers() {
-
-        let queue = DispatchQueue(label: "dev.machoo.cli.sim-signals", qos: .userInitiated)
-        var installed: [any DispatchSourceSignal] = []
-
-        for sig in [SIGINT, SIGTERM] {
-
-            Darwin.signal(sig, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: sig, queue: queue)
-            source.setEventHandler { [weak self] in
-                self?.stop()
-                exit(128 + sig)
-            }
-            source.resume()
-            installed.append(source)
-
-        }
-
-        lock.withLock { self.signalSources = installed }
-
-    }
 
     private func cleanupSocketOnly() {
 

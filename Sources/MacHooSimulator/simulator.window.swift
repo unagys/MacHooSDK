@@ -68,6 +68,9 @@ public final class MacHooSimulatorModel {
     /// Result summary from the most recently executed deterministic named scenario.
     public private(set) var lastScenarioResult: SimulatorScenarioResult?
 
+    /// The initial fixture is delivered after activation, including replacement runners.
+    public var startupScenarioID: String?
+
     /// Preview mode for `MacHooSimulatorView`.
     public enum SimulatorPreviewMode: String, CaseIterable, Sendable {
 
@@ -226,7 +229,7 @@ public final class MacHooSimulatorModel {
     ///
     /// - Returns: Execution summary indicating dispatched event count or failure reason.
     @discardableResult
-    public func runScenario(id: String) -> SimulatorScenarioResult {
+    public func runScenario(id: String, targetPluginID: String? = nil) -> SimulatorScenarioResult {
 
         guard let canonical = SimulatorScenarioCatalog.canonicalID(for: id) else {
 
@@ -269,7 +272,12 @@ public final class MacHooSimulatorModel {
             )
             for step in steps {
 
-                broadcastHostEvent(step.payload, scenarioID: canonical)
+                let event = HostEventPayload(
+                    kind: step.kind,
+                    targetPluginID: targetPluginID ?? step.payload.targetPluginID,
+                    data: step.payload.data
+                )
+                broadcastHostEvent(event, scenarioID: canonical)
 
             }
             synchronizeSimulatorControls(afterScenario: canonical)
@@ -526,6 +534,13 @@ public final class MacHooSimulatorModel {
     }
 
     private func installDefaultServerObservationHooks() {
+
+        server.onClientReady = { [weak self] pluginID in
+
+            guard let self, let id = self.startupScenarioID else { return }
+            self.runScenario(id: id, targetPluginID: pluginID)
+
+        }
 
         // When the inspector is closed (`isEnabled == false`), each closure short-circuits on a
         // single boolean branch with zero allocations and without altering wire `.ack` behavior.
