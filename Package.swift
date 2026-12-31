@@ -12,6 +12,7 @@ let package = Package(
         .library(name: "MacHooSDK", targets: ["MacHooSDK"]),
         .library(name: "MacHooSDKTesting", targets: ["MacHooSDKTesting"]),
         .library(name: "MacHooSimulator", targets: ["MacHooSimulator"]),
+        .executable(name: "machoo", targets: ["MacHooCLI"]),
         .executable(name: "machoo-dev", targets: ["MacHooCLI"]),
         .executable(name: "machoo-sim", targets: ["MacHooSimulatorApp"])
     ],
@@ -36,6 +37,11 @@ let package = Package(
         .testTarget(
             name: "MacHooSDKTests",
             dependencies: ["MacHooUI", "MacHooSDK", "MacHooSDKTesting", "MacHooSimulator", "PomodoroPlugin", "HelloActivityPlugin"]
+        ),
+        .testTarget(
+            name: "MacHooProjectIntegrationTests",
+            dependencies: ["MacHooSDK", "MacHooSDKTesting"],
+            path: "Tests/Integration"
         )
     ]
 )
