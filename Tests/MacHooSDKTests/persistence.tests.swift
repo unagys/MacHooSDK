@@ -1064,4 +1064,85 @@ struct FilePluginStoragePersistenceTests {
 
     }
 
+    @Test("Restores backups deterministically near maxTotalPayloadBytes when keys swap size with growth and shrink")
+    func restoreBackupNearTotalPayloadLimitOrdersShrinkBeforeGrowth() throws {
+
+        let dir = try makeDisposableDirectory()
+        defer { removeDisposableDirectory(dir) }
+
+        let limits = FilePluginStorageLimits(
+            maxKeyBytes: 32,
+            maxValueBytes: 128,
+            maxKeyCount: 8,
+            maxTotalPayloadBytes: 128,
+            maxFileBytes: 2_048
+        )
+        let schema = PluginBackupSchema(
+            stringKeys: ["k0", "k1", "k2", "k3", "k4"]
+        )
+
+        // Repeat across 10 independent swaps where 4 keys grow and 1 key shrinks heavily so randomized
+        // Swift Dictionary iteration order would fail with overwhelming probability (~1 - 0.2^10)
+        // unless restoreBackup deterministically orders shrinking writes before growing writes.
+        let bigPayload   = String(repeating: "Z", count: 80) // JSON 82 bytes + 2 byte key = 84 bytes
+        let midPayload   = String(repeating: "M", count: 20) // JSON 22 bytes + 2 byte key = 24 bytes
+        let tinyPayload  = "t"                               // JSON 3 bytes  + 2 byte key = 5 bytes
+
+        for iteration in 0..<10 {
+
+            let iterDir = dir.appending(path: "swap-\(iteration)", directoryHint: .isDirectory)
+            let store   = try FilePluginStorage(pluginID: "com.example.swap", directory: iterDir, limits: limits)
+
+            // Initial state: k0 is big (84 B), k1..k4 are tiny (4 * 5 = 20 B) -> total = 104 B <= 128 B.
+            try store.transaction { tx in
+                try tx.set(bigPayload, forKey: "k0")
+                try tx.set(tinyPayload, forKey: "k1")
+                try tx.set(tinyPayload, forKey: "k2")
+                try tx.set(tinyPayload, forKey: "k3")
+                try tx.set(tinyPayload, forKey: "k4")
+            }
+
+            // Target backup: k0 shrinks to tiny (5 B), k1..k4 each grow to mid (4 * 24 = 96 B) -> total = 101 B <= 128 B.
+            // If ANY k1..k4 write executes before k0 shrinks, 104 + 19 = 123 (ok for 1st), 2nd hits 142 > 128 -> FAIL!
+            let swapBackup = try PluginStorageBackup(
+                pluginID: "com.example.swap",
+                schemaVersion: 0,
+                entries: [
+                    "k0": try JSONEncoder().encode(tinyPayload),
+                    "k1": try JSONEncoder().encode(midPayload),
+                    "k2": try JSONEncoder().encode(midPayload),
+                    "k3": try JSONEncoder().encode(midPayload),
+                    "k4": try JSONEncoder().encode(midPayload)
+                ]
+            )
+
+            let mode: PluginStorageRestoreMode = (iteration % 2 == 0) ? .merge : .replaceSchemaKeys
+            let report = try store.restoreBackup(swapBackup, schema: schema, mode: mode)
+            #expect(report.restoredKeys == ["k0", "k1", "k2", "k3", "k4"])
+            #expect(try store.readValue(forKey: "k0", as: String.self) == tinyPayload)
+            #expect(try store.readValue(forKey: "k4", as: String.self) == midPayload)
+
+        }
+
+        // Genuinely oversized backup (final total > 128 B) must still fail eagerly without mutating storage.
+        let overDir   = dir.appending(path: "oversized-restore", directoryHint: .isDirectory)
+        let overStore = try FilePluginStorage(pluginID: "com.example.swap", directory: overDir, limits: limits)
+        try overStore.set(tinyPayload, forKey: "k0")
+
+        let oversizedBackup = try PluginStorageBackup(
+            pluginID: "com.example.swap",
+            schemaVersion: 0,
+            entries: [
+                "k0": try JSONEncoder().encode(bigPayload),
+                "k1": try JSONEncoder().encode(bigPayload)
+            ]
+        )
+        #expect(throws: FilePluginStorageError.self) {
+            try overStore.restoreBackup(oversizedBackup, schema: schema, mode: .merge)
+        }
+        #expect(try overStore.readValue(forKey: "k0", as: String.self) == tinyPayload)
+        #expect(try overStore.readData(forKey: "k1") == nil)
+
+    }
+
 }

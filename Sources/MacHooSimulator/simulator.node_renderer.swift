@@ -201,17 +201,17 @@ public struct MacHooNodeRendererView: View {
             ))
             .font(.caption)
 
-        case .slider(let key, let title, let value, let minVal, let maxVal, _, let actionID):
-            VStack(alignment: .leading, spacing: 2) {
-                if let title { Text(title).font(.caption) }
-                Slider(
-                    value: Binding(
-                        get: { min(max(value, minVal), maxVal) },
-                        set: { next in onAction(actionID, ["key": key, "value": String(next)]) }
-                    ),
-                    in: minVal...maxVal
-                )
-            }
+        case .slider(let key, let title, let value, let minVal, let maxVal, let step, let actionID):
+            SimulatorSliderView(
+                key: key,
+                title: title,
+                value: value,
+                minVal: minVal,
+                maxVal: maxVal,
+                step: step,
+                actionID: actionID,
+                onAction: onAction
+            )
 
         case .picker(let key, let title, let options, let selectedID, let actionID):
             Picker(title, selection: Binding(
@@ -353,21 +353,16 @@ public struct MacHooNodeRendererView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
 
-        case .disclosure(_, let title, let symbolName, let isExpanded, let actionID, let child):
-            DisclosureGroup(
-                isExpanded: Binding(
-                    get: { isExpanded },
-                    set: { next in
-                        if let actionID { onAction(actionID, ["expanded": next ? "true" : "false"]) }
-                    }
-                )
+        case .disclosure(let id, let title, let symbolName, let isExpanded, let actionID, let child):
+            SimulatorDisclosureView(
+                disclosureID: id,
+                title: title,
+                symbolName: symbolName,
+                initialExpanded: isExpanded,
+                actionID: actionID,
+                onAction: onAction
             ) {
                 MacHooNodeRendererView(node: child, pluginID: pluginID, onAction: onAction)
-            } label: {
-                HStack(spacing: 5) {
-                    if let symbolName { Image(systemName: symbolName) }
-                    Text(title).font(.caption.weight(.medium))
-                }
             }
 
         case .secureField(let key, let placeholder, let submitActionID):
@@ -546,22 +541,13 @@ public struct MacHooNodeRendererView: View {
             }
 
         case .colorPicker(let key, let title, let hexValue, let actionID):
-            ColorPicker(title, selection: Binding(
-                get: { colorFromHex(hexValue) ?? .accentColor },
-                set: { next in
-                    let ns = NSColor(next).usingColorSpace(.sRGB)
-                    let hex = ns.map {
-                        String(
-                            format: "#%02X%02X%02X",
-                            Int(($0.redComponent * 255).rounded()),
-                            Int(($0.greenComponent * 255).rounded()),
-                            Int(($0.blueComponent * 255).rounded())
-                        )
-                    } ?? hexValue
-                    onAction(actionID, ["key": key, "value": hex])
-                }
-            ))
-            .font(.caption)
+            SimulatorColorPickerView(
+                key: key,
+                title: title,
+                hexValue: hexValue,
+                actionID: actionID,
+                onAction: onAction
+            )
 
         case .datePicker(let key, let title, let epochSeconds, let components, let actionID):
             let displayed: DatePickerComponents = switch components {
@@ -662,6 +648,18 @@ public struct MacHooNodeRendererView: View {
 
     private func colorFromHex(_ hex: String) -> Color? {
 
+        SimulatorColorCodec.color(fromHex: hex)
+
+    }
+
+}
+
+// MARK: - Stateful Disclosure, Slider & Color Controls
+
+internal enum SimulatorColorCodec {
+
+    static func color(fromHex hex: String) -> Color? {
+
         let stripped = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
         guard stripped.count == 6 || stripped.count == 8, let raw = UInt64(stripped, radix: 16) else {
 
@@ -682,6 +680,722 @@ public struct MacHooNodeRendererView: View {
             green: Double((raw >> 16) & 0xFF) / 255.0,
             blue: Double((raw >> 8) & 0xFF) / 255.0,
             opacity: Double(raw & 0xFF) / 255.0
+        )
+
+    }
+
+    static func normalizeHex(_ hex: String) -> String {
+
+        let trimmed  = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+        return "#\(stripped.uppercased())"
+
+    }
+
+    static func hexString(from color: Color, includeAlpha: Bool) -> String? {
+
+        guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return nil }
+        let r = max(0, min(255, Int((rgb.redComponent * 255).rounded())))
+        let g = max(0, min(255, Int((rgb.greenComponent * 255).rounded())))
+        let b = max(0, min(255, Int((rgb.blueComponent * 255).rounded())))
+        if includeAlpha {
+
+            let a = max(0, min(255, Int((rgb.alphaComponent * 255).rounded())))
+            return String(format: "#%02X%02X%02X%02X", r, g, b, a)
+
+        }
+        return String(format: "#%02X%02X%02X", r, g, b)
+
+    }
+
+    static func hasAlphaChannel(_ hex: String) -> Bool {
+
+        let stripped = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+        return stripped.count == 8
+
+    }
+
+}
+
+/// Owns local expansion state for `.disclosure` nodes so collapsible sections with `actionID == nil`
+/// toggle smoothly with zero IPC, matching native host disclosure behavior.
+@MainActor
+internal final class SimulatorDisclosureController: ObservableObject {
+
+    @Published private(set) var isExpanded: Bool
+
+    private var boundDisclosureID: String
+    private var lastInitialExpanded: Bool
+
+    init(disclosureID: String, initialExpanded: Bool) {
+
+        self.boundDisclosureID   = disclosureID
+        self.lastInitialExpanded = initialExpanded
+        self.isExpanded          = initialExpanded
+
+    }
+
+    func setExpanded(
+        _ next: Bool,
+        disclosureID: String,
+        actionID: String?,
+        onAction: (String, [String: String]) -> Void
+    ) {
+
+        isExpanded = next
+        if let actionID {
+
+            onAction(actionID, ["id": disclosureID, "expanded": next ? "true" : "false"])
+
+        }
+
+    }
+
+    func syncExternal(disclosureID: String, initialExpanded: Bool) {
+
+        if disclosureID != boundDisclosureID {
+
+            boundDisclosureID   = disclosureID
+            lastInitialExpanded = initialExpanded
+            isExpanded          = initialExpanded
+            return
+
+        }
+        if initialExpanded != lastInitialExpanded {
+
+            lastInitialExpanded = initialExpanded
+            isExpanded          = initialExpanded
+
+        }
+
+    }
+
+}
+
+internal protocol SimulatorInspectableDisclosure {
+
+    @MainActor var inspectableBody: Any { get }
+
+}
+
+internal struct SimulatorDisclosureView<Content: View>: View, SimulatorInspectableDisclosure {
+
+    @MainActor var inspectableBody: Any { body }
+
+    let disclosureID: String
+    let title: String
+    let symbolName: String?
+    let initialExpanded: Bool
+    let actionID: String?
+    let onAction: (String, [String: String]) -> Void
+    let content: () -> Content
+
+    @StateObject private var controller: SimulatorDisclosureController
+
+    init(
+        disclosureID: String,
+        title: String,
+        symbolName: String?,
+        initialExpanded: Bool,
+        actionID: String?,
+        onAction: @escaping (String, [String: String]) -> Void,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+
+        self.disclosureID    = disclosureID
+        self.title           = title
+        self.symbolName      = symbolName
+        self.initialExpanded = initialExpanded
+        self.actionID        = actionID
+        self.onAction        = onAction
+        self.content         = content
+        self._controller     = StateObject(
+            wrappedValue: SimulatorDisclosureController(
+                disclosureID: disclosureID,
+                initialExpanded: initialExpanded
+            )
+        )
+
+    }
+
+    var body: some View {
+
+        let activeController = controller
+        DisclosureGroup(
+            isExpanded: Binding(
+                get: { activeController.isExpanded },
+                set: { next in
+                    activeController.setExpanded(
+                        next,
+                        disclosureID: disclosureID,
+                        actionID: actionID,
+                        onAction: onAction
+                    )
+                }
+            )
+        ) {
+            content()
+                .padding(.top, 4)
+        } label: {
+            HStack(spacing: 5) {
+                if let symbolName { Image(systemName: symbolName) }
+                Text(title).font(.caption.weight(.medium))
+            }
+        }
+        .onChange(of: disclosureID) { _, nextID in
+            activeController.syncExternal(disclosureID: nextID, initialExpanded: initialExpanded)
+        }
+        .onChange(of: initialExpanded) { _, nextExpanded in
+            activeController.syncExternal(disclosureID: disclosureID, initialExpanded: nextExpanded)
+        }
+
+    }
+
+}
+
+/// Buffers continuous slider drag ticks locally and emits a single commit action on drag completion
+/// (or immediately for discrete non-drag edits), avoiding per-tick writes while preserving final values.
+@MainActor
+internal final class SimulatorSliderController: ObservableObject {
+
+    @Published private(set) var draftValue: Double
+    private(set) var isEditing: Bool = false
+    private(set) var committedValue: Double
+
+    private var hasPendingDraft: Bool = false
+    private var boundKey: String
+    private var boundActionID: String
+    private var safeMin: Double
+    private var safeMax: Double
+    private var validStep: Double?
+    private var latestOnAction: ((String, [String: String]) -> Void)?
+
+    init(
+        key: String,
+        actionID: String,
+        value: Double,
+        minVal: Double,
+        maxVal: Double,
+        step: Double?,
+        onAction: @escaping (String, [String: String]) -> Void
+    ) {
+
+        let resolved        = Self.resolveBounds(value: value, minVal: minVal, maxVal: maxVal, step: step)
+        self.boundKey       = key
+        self.boundActionID  = actionID
+        self.safeMin        = resolved.min
+        self.safeMax        = resolved.max
+        self.validStep      = resolved.step
+        self.draftValue     = resolved.value
+        self.committedValue = resolved.value
+        self.latestOnAction = onAction
+
+    }
+
+    var resolvedRange: ClosedRange<Double> { safeMin...safeMax }
+    var resolvedStep: Double? { validStep }
+
+    func updateDraft(_ rawNext: Double, onAction: ((String, [String: String]) -> Void)? = nil) {
+
+        if let onAction { latestOnAction = onAction }
+        let snapped = Self.snap(rawNext, min: safeMin, max: safeMax, step: validStep)
+        draftValue  = snapped
+        if isEditing {
+
+            hasPendingDraft = (snapped != committedValue)
+            return
+
+        }
+        guard snapped != committedValue else {
+
+            hasPendingDraft = false
+            return
+
+        }
+        committedValue  = snapped
+        hasPendingDraft = false
+        latestOnAction?(boundActionID, ["key": boundKey, "value": Self.formatWireValue(snapped)])
+
+    }
+
+    func editingChanged(_ editing: Bool, onAction: ((String, [String: String]) -> Void)? = nil) {
+
+        if let onAction { latestOnAction = onAction }
+        if editing {
+
+            isEditing = true
+            return
+
+        }
+        isEditing = false
+        commitPendingDraftIfNeeded()
+
+    }
+
+    func flushOnDisappear() {
+
+        guard isEditing else { return }
+        isEditing = false
+        commitPendingDraftIfNeeded()
+
+    }
+
+    func syncExternal(
+        key: String,
+        actionID: String,
+        value: Double,
+        minVal: Double,
+        maxVal: Double,
+        step: Double?,
+        onAction: @escaping (String, [String: String]) -> Void
+    ) {
+
+        let resolved   = Self.resolveBounds(value: value, minVal: minVal, maxVal: maxVal, step: step)
+        latestOnAction = onAction
+        boundActionID  = actionID
+        safeMin        = resolved.min
+        safeMax        = resolved.max
+        validStep      = resolved.step
+
+        if key != boundKey {
+
+            boundKey        = key
+            isEditing       = false
+            hasPendingDraft = false
+            committedValue  = resolved.value
+            draftValue      = resolved.value
+            return
+
+        }
+
+        committedValue = resolved.value
+        if !isEditing {
+
+            draftValue      = resolved.value
+            hasPendingDraft = false
+
+        }
+
+    }
+
+    private func commitPendingDraftIfNeeded() {
+
+        guard hasPendingDraft, draftValue != committedValue else {
+
+            hasPendingDraft = false
+            return
+
+        }
+        let finalValue  = draftValue
+        committedValue  = finalValue
+        hasPendingDraft = false
+        latestOnAction?(boundActionID, ["key": boundKey, "value": Self.formatWireValue(finalValue)])
+
+    }
+
+    static func resolveBounds(
+        value: Double,
+        minVal: Double,
+        maxVal: Double,
+        step: Double?
+    ) -> (min: Double, max: Double, step: Double?, value: Double) {
+
+        let validBounds = minVal.isFinite && maxVal.isFinite && maxVal > minVal
+            && (maxVal - minVal).isFinite && (maxVal - minVal) >= MacHooUIValidationLimits.minNumericSpan
+        let resolvedMin = validBounds ? minVal : 0.0
+        let resolvedMax = validBounds ? maxVal : 1.0
+        let span        = resolvedMax - resolvedMin
+        let resolvedStep: Double? = {
+            guard let step, step.isFinite, step >= MacHooUIValidationLimits.minNumericSpan, step <= span else {
+
+                return nil
+
+            }
+            return step
+        }()
+        let clamped = value.isFinite ? min(max(value, resolvedMin), resolvedMax) : resolvedMin
+        let snapped = snap(clamped, min: resolvedMin, max: resolvedMax, step: resolvedStep)
+        return (min: resolvedMin, max: resolvedMax, step: resolvedStep, value: snapped)
+
+    }
+
+    static func snap(_ raw: Double, min minVal: Double, max maxVal: Double, step: Double?) -> Double {
+
+        let clamped = raw.isFinite ? min(max(raw, minVal), maxVal) : minVal
+        guard let step else {
+
+            return clamped == 0 ? 0.0 : clamped
+
+        }
+        let upperTolerance = Swift.min(1e-6, step * 1e-4)
+        if abs(clamped - maxVal) <= upperTolerance {
+
+            return maxVal == 0 ? 0.0 : maxVal
+
+        }
+        let nearest = ((clamped - minVal) / step).rounded()
+        let snapped = min(max(minVal + nearest * step, minVal), maxVal)
+        return snapped == 0 ? 0.0 : snapped
+
+    }
+
+    static func formatWireValue(_ value: Double) -> String {
+
+        String(value == 0 ? 0.0 : value)
+
+    }
+
+}
+
+private struct SimulatorSliderView: View {
+
+    let key: String
+    let title: String?
+    let value: Double
+    let minVal: Double
+    let maxVal: Double
+    let step: Double?
+    let actionID: String
+    let onAction: (String, [String: String]) -> Void
+
+    @StateObject private var controller: SimulatorSliderController
+
+    init(
+        key: String,
+        title: String?,
+        value: Double,
+        minVal: Double,
+        maxVal: Double,
+        step: Double?,
+        actionID: String,
+        onAction: @escaping (String, [String: String]) -> Void
+    ) {
+
+        self.key         = key
+        self.title       = title
+        self.value       = value
+        self.minVal      = minVal
+        self.maxVal      = maxVal
+        self.step        = step
+        self.actionID    = actionID
+        self.onAction    = onAction
+        self._controller = StateObject(
+            wrappedValue: SimulatorSliderController(
+                key: key,
+                actionID: actionID,
+                value: value,
+                minVal: minVal,
+                maxVal: maxVal,
+                step: step,
+                onAction: onAction
+            )
+        )
+
+    }
+
+    var body: some View {
+
+        let activeController = controller
+        let binding = Binding<Double>(
+            get: { activeController.draftValue },
+            set: { next in activeController.updateDraft(next, onAction: onAction) }
+        )
+
+        VStack(alignment: .leading, spacing: 2) {
+            if let title {
+                HStack {
+                    Text(title).font(.caption)
+                    Spacer()
+                    Text(String(format: "%.2f", activeController.draftValue))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let validStep = activeController.resolvedStep {
+                Slider(
+                    value: binding,
+                    in: activeController.resolvedRange,
+                    step: validStep,
+                    onEditingChanged: { editing in activeController.editingChanged(editing, onAction: onAction) }
+                )
+            } else {
+                Slider(
+                    value: binding,
+                    in: activeController.resolvedRange,
+                    onEditingChanged: { editing in activeController.editingChanged(editing, onAction: onAction) }
+                )
+            }
+        }
+        .onChange(of: key) { _, _ in sync() }
+        .onChange(of: actionID) { _, _ in sync() }
+        .onChange(of: value) { _, _ in sync() }
+        .onChange(of: minVal) { _, _ in sync() }
+        .onChange(of: maxVal) { _, _ in sync() }
+        .onChange(of: step) { _, _ in sync() }
+        .onDisappear { activeController.flushOnDisappear() }
+
+    }
+
+    private func sync() {
+
+        controller.syncExternal(
+            key: key,
+            actionID: actionID,
+            value: value,
+            minVal: minVal,
+            maxVal: maxVal,
+            step: step,
+            onAction: onAction
+        )
+
+    }
+
+}
+
+/// Thread-safe task cancellation box avoiding Swift 6.1-only `isolated deinit` on `@MainActor` controllers.
+private final class SimulatorTaskSlot: @unchecked Sendable {
+
+    // SAFETY: `task` is read and mutated exclusively while holding `lock`.
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+
+    func replace(with next: Task<Void, Never>?) {
+
+        let previous: Task<Void, Never>? = lock.withLock {
+            let old = task
+            task    = next
+            return old
+        }
+        previous?.cancel()
+
+    }
+
+    func cancel() {
+
+        replace(with: nil)
+
+    }
+
+    deinit {
+
+        cancel()
+
+    }
+
+}
+
+/// Coalesces rapid continuous `ColorPicker` drag ticks via a cancellable trailing debounce while
+/// flushing any pending final selection on view disappear to guarantee lifecycle safety.
+@MainActor
+internal final class SimulatorColorPickerController: ObservableObject {
+
+    @Published private(set) var draftColor: Color
+    private(set) var draftHex: String
+    private(set) var committedHex: String
+    private(set) var supportsOpacity: Bool
+
+    private var pendingHex: String?
+    private var boundKey: String
+    private var boundActionID: String
+    private var latestOnAction: ((String, [String: String]) -> Void)?
+    private let debounceNanoseconds: UInt64
+    private let taskSlot = SimulatorTaskSlot()
+
+    init(
+        key: String,
+        actionID: String,
+        hexValue: String,
+        debounceNanoseconds: UInt64 = 150_000_000,
+        onAction: @escaping (String, [String: String]) -> Void
+    ) {
+
+        let normalized           = SimulatorColorCodec.normalizeHex(hexValue)
+        self.boundKey            = key
+        self.boundActionID       = actionID
+        self.supportsOpacity     = SimulatorColorCodec.hasAlphaChannel(normalized)
+        self.draftHex            = normalized
+        self.committedHex        = normalized
+        self.draftColor          = SimulatorColorCodec.color(fromHex: normalized) ?? .accentColor
+        self.debounceNanoseconds = debounceNanoseconds
+        self.latestOnAction      = onAction
+
+    }
+
+    func selectColor(_ next: Color, onAction: ((String, [String: String]) -> Void)? = nil) {
+
+        if let onAction { latestOnAction = onAction }
+        draftColor = next
+        guard let hex = SimulatorColorCodec.hexString(from: next, includeAlpha: supportsOpacity) else { return }
+        selectHex(hex)
+
+    }
+
+    func selectHex(_ rawHex: String) {
+
+        let normalized = SimulatorColorCodec.normalizeHex(rawHex)
+        draftHex       = normalized
+        if let parsed = SimulatorColorCodec.color(fromHex: normalized) {
+
+            draftColor = parsed
+
+        }
+
+        if normalized == committedHex {
+
+            pendingHex = nil
+            taskSlot.cancel()
+            return
+
+        }
+        guard normalized != pendingHex else { return }
+
+        pendingHex   = normalized
+        let deadline = ContinuousClock.now + .nanoseconds(debounceNanoseconds)
+        let delay    = debounceNanoseconds
+        let task     = Task { @MainActor [weak self] in
+            if delay > 0 {
+
+                try? await Task.sleep(until: deadline, clock: .continuous)
+
+            }
+            guard !Task.isCancelled else { return }
+            self?.flushPending()
+        }
+        taskSlot.replace(with: task)
+
+    }
+
+    func flushPending() {
+
+        taskSlot.cancel()
+        guard let hex = pendingHex, hex != committedHex else {
+
+            pendingHex = nil
+            return
+
+        }
+        pendingHex   = nil
+        committedHex = hex
+        latestOnAction?(boundActionID, ["key": boundKey, "value": hex])
+
+    }
+
+    func handleDisappear() {
+
+        flushPending()
+
+    }
+
+    func syncExternal(
+        key: String,
+        actionID: String,
+        hexValue: String,
+        onAction: @escaping (String, [String: String]) -> Void
+    ) {
+
+        let normalized = SimulatorColorCodec.normalizeHex(hexValue)
+        latestOnAction = onAction
+        boundActionID  = actionID
+
+        if key != boundKey {
+
+            taskSlot.cancel()
+            boundKey        = key
+            pendingHex      = nil
+            supportsOpacity = SimulatorColorCodec.hasAlphaChannel(normalized)
+            committedHex    = normalized
+            draftHex        = normalized
+            draftColor      = SimulatorColorCodec.color(fromHex: normalized) ?? .accentColor
+            return
+
+        }
+
+        supportsOpacity = SimulatorColorCodec.hasAlphaChannel(normalized)
+        if let pending = pendingHex {
+
+            if normalized == pending {
+
+                taskSlot.cancel()
+                pendingHex   = nil
+                committedHex = normalized
+
+            }
+            return
+
+        }
+
+        if normalized != committedHex {
+
+            committedHex = normalized
+            draftHex     = normalized
+            draftColor   = SimulatorColorCodec.color(fromHex: normalized) ?? .accentColor
+
+        }
+
+    }
+
+}
+
+private struct SimulatorColorPickerView: View {
+
+    let key: String
+    let title: String
+    let hexValue: String
+    let actionID: String
+    let onAction: (String, [String: String]) -> Void
+
+    @StateObject private var controller: SimulatorColorPickerController
+
+    init(
+        key: String,
+        title: String,
+        hexValue: String,
+        actionID: String,
+        onAction: @escaping (String, [String: String]) -> Void
+    ) {
+
+        self.key         = key
+        self.title       = title
+        self.hexValue    = hexValue
+        self.actionID    = actionID
+        self.onAction    = onAction
+        self._controller = StateObject(
+            wrappedValue: SimulatorColorPickerController(
+                key: key,
+                actionID: actionID,
+                hexValue: hexValue,
+                onAction: onAction
+            )
+        )
+
+    }
+
+    var body: some View {
+
+        let activeController = controller
+        ColorPicker(
+            title,
+            selection: Binding(
+                get: { activeController.draftColor },
+                set: { next in activeController.selectColor(next, onAction: onAction) }
+            ),
+            supportsOpacity: activeController.supportsOpacity
+        )
+        .font(.caption)
+        .onChange(of: key) { _, _ in sync() }
+        .onChange(of: actionID) { _, _ in sync() }
+        .onChange(of: hexValue) { _, _ in sync() }
+        .onDisappear { activeController.handleDisappear() }
+
+    }
+
+    private func sync() {
+
+        controller.syncExternal(
+            key: key,
+            actionID: actionID,
+            hexValue: hexValue,
+            onAction: onAction
         )
 
     }

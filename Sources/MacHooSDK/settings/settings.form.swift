@@ -99,6 +99,10 @@ public final class SettingsForm<State: Sendable> {
     private let storage: any PluginStorage
     private var baseline: [String: Data]
     private let formTag: String
+    private let isContinuousField: [Bool]
+    private var fieldActionRevisions: [UInt64]
+    private var activeContinuousFieldIndex: Int?
+    private var activeContinuousLastFingerprint: ActionFingerprint?
     private var processedFingerprints: Set<ActionFingerprint> = []
     private var fingerprintOrder: [ActionFingerprint]         = []
 
@@ -131,10 +135,15 @@ public final class SettingsForm<State: Sendable> {
         }
         try PluginManifest.validatePluginID(resolvedPluginID)
 
-        self.pluginID = resolvedPluginID
-        self.schema   = schema
-        self.storage  = storage
-        self.formTag  = Self.makeFormTag(pluginID: resolvedPluginID, surfaceID: schema.surfaceID)
+        self.pluginID             = resolvedPluginID
+        self.schema               = schema
+        self.storage              = storage
+        self.formTag              = Self.makeFormTag(pluginID: resolvedPluginID, surfaceID: schema.surfaceID)
+        self.isContinuousField    = schema.indexedFields.map {
+            Self.isContinuousControlNode($0.field.renderControl(schema.defaults, "probe"))
+        }
+        let initialFieldRevisions = Array(repeating: UInt64(1), count: schema.indexedFields.count)
+        self.fieldActionRevisions = initialFieldRevisions
 
         let hydrated    = try Self.hydrate(schema: schema, storage: storage)
         self.baseline   = hydrated.raw
@@ -142,7 +151,41 @@ public final class SettingsForm<State: Sendable> {
         self.loadIssues = hydrated.issues
 
         // Verify eagerly that the initial rendered AST satisfies all wire depth and node-count limits.
-        _ = try makeSurfacePayload()
+        do {
+
+            _ = try buildValidatedSurfacePayload(
+                for: hydrated.state,
+                formRevision: 1,
+                fieldRevisions: initialFieldRevisions
+            )
+
+        } catch let error {
+
+            // If externally persisted storage enabled a conditional state whose AST exceeds wire limits
+            // while schema defaults remain valid, fall back to defaults instead of locking out launch.
+            let hydratedDiffersFromDefaults = !collectFieldChanges(
+                from: schema.defaults,
+                to: hydrated.state,
+                entries: schema.indexedFields
+            ).isEmpty
+            guard hydratedDiffersFromDefaults else { throw error }
+
+            _ = try buildValidatedSurfacePayload(
+                for: schema.defaults,
+                formRevision: 1,
+                fieldRevisions: initialFieldRevisions
+            )
+            self.values     = schema.defaults
+            self.loadIssues = hydrated.issues + [
+                SettingsFormLoadIssue(
+                    key: nil,
+                    kind: .crossFieldValidationFailed(
+                        error.errorDescription ?? "Hydrated settings form AST exceeded wire limits."
+                    )
+                )
+            ]
+
+        }
 
     }
 
@@ -185,63 +228,11 @@ public final class SettingsForm<State: Sendable> {
     /// - Throws: `SettingsFormError.astValidationFailed` if the generated tree violates `MacHooUIValidationLimits`.
     public func renderNode() throws(SettingsFormError) -> MacHooViewNode {
 
-        var rootChildren: [MacHooViewNode] = []
-
-        for (sectionIndex, section) in schema.sections.enumerated() {
-
-            guard section.isVisible(in: values) else { continue }
-
-            var visibleFieldNodes: [MacHooViewNode] = []
-            for entry in schema.indexedFields where entry.sectionIndex == sectionIndex {
-
-                guard entry.field.isVisible(in: values) else { continue }
-                let actionID  = fieldActionID(fieldIndex: entry.fieldIndex, revision: revision)
-                let fieldNode = entry.field.renderControl(values, actionID)
-                    .keyed("field.\(entry.field.key)")
-                visibleFieldNodes.append(fieldNode)
-
-            }
-
-            // Omit empty sections so toggling off a parent flag collapses dependent cards cleanly.
-            guard !visibleFieldNodes.isEmpty else { continue }
-
-            let sectionNode = renderSection(
-                section,
-                sectionIndex: sectionIndex,
-                fieldNodes: visibleFieldNodes
-            )
-            rootChildren.append(sectionNode)
-
-        }
-
-        if schema.showsResetButton {
-
-            let resetRow = MacHooHStack(spacing: 8, alignment: .center) {
-                MacHooSpacer()
-                MacHooButton(
-                    id: resetAllActionID(revision: revision),
-                    title: schema.resetButtonTitle,
-                    symbolName: "arrow.counterclockwise",
-                    role: schema.resetButtonRole,
-                    parameters: ["scope": "all"]
-                )
-            }
-            .keyed("form.reset")
-            rootChildren.append(resetRow)
-
-        }
-
-        let tree = MacHooViewNode.vstack(spacing: 12, alignment: .leading, children: rootChildren)
-        do {
-
-            try tree.validateTree()
-
-        } catch let error {
-
-            throw .astValidationFailed(reason: error.errorDescription ?? "Invalid settings form AST.")
-
-        }
-        return tree
+        try buildValidatedNode(
+            for: values,
+            formRevision: revision,
+            fieldRevisions: fieldActionRevisions
+        )
 
     }
 
@@ -252,28 +243,11 @@ public final class SettingsForm<State: Sendable> {
     /// - Throws: `SettingsFormError.astValidationFailed` if validation fails.
     public func makeSurfacePayload() throws(SettingsFormError) -> SurfaceUpsertPayload {
 
-        let node = try renderNode()
-        let payload = SurfaceUpsertPayload(
-            pluginID: pluginID,
-            surfaceID: schema.surfaceID,
-            kind: .settingsForm,
-            title: schema.title,
-            subtitle: schema.subtitle,
-            symbolName: schema.symbolName,
-            cameraCutoutLayout: .belowCamera,
-            node: node,
-            metadata: ["formRevision": String(revision)]
+        try buildValidatedSurfacePayload(
+            for: values,
+            formRevision: revision,
+            fieldRevisions: fieldActionRevisions
         )
-        do {
-
-            try payload.validate()
-
-        } catch let error {
-
-            throw .astValidationFailed(reason: error.errorDescription ?? "Invalid settingsForm surface payload.")
-
-        }
-        return payload
 
     }
 
@@ -349,15 +323,17 @@ public final class SettingsForm<State: Sendable> {
 
         }
 
-        guard receivedRevision == revision else {
-
-            return .rejected(.staleAction(expectedRevision: revision, receivedRevision: receivedRevision))
-
-        }
-
         switch target {
 
         case .field(let fieldIndex):
+            let expectedRevision = (fieldIndex >= 0 && fieldIndex < fieldActionRevisions.count)
+                ? fieldActionRevisions[fieldIndex]
+                : revision
+            guard receivedRevision == expectedRevision else {
+
+                return .rejected(.staleAction(expectedRevision: expectedRevision, receivedRevision: receivedRevision))
+
+            }
             return applyFieldAction(
                 action,
                 fieldIndex: fieldIndex,
@@ -365,6 +341,11 @@ public final class SettingsForm<State: Sendable> {
             )
 
         case .resetAll:
+            guard receivedRevision == revision else {
+
+                return .rejected(.staleAction(expectedRevision: revision, receivedRevision: receivedRevision))
+
+            }
             guard schema.showsResetButton else {
 
                 return .rejected(.malformedAction(reason: "Form-wide reset is disabled on this schema."))
@@ -378,6 +359,11 @@ public final class SettingsForm<State: Sendable> {
             return applyResetAction(scope: .all, actionID: action.actionID, fingerprint: fingerprint)
 
         case .resetSection(let sectionIndex):
+            guard receivedRevision == revision else {
+
+                return .rejected(.staleAction(expectedRevision: revision, receivedRevision: receivedRevision))
+
+            }
             guard sectionIndex >= 0, sectionIndex < schema.sections.count else {
 
                 return .rejected(.malformedAction(reason: "Section index \(sectionIndex) out of bounds."))
@@ -529,15 +515,45 @@ public final class SettingsForm<State: Sendable> {
             return loadIssues
 
         }
-        baseline = hydrated.raw
-        let diffs    = collectFieldChanges(from: values, to: hydrated.state, entries: schema.indexedFields)
-        loadIssues   = hydrated.issues
+        let diffs              = collectFieldChanges(from: values, to: hydrated.state, entries: schema.indexedFields)
+        let nextRevision       = diffs.isEmpty ? revision : (revision &+ 1)
+        let nextFieldRevisions = diffs.isEmpty
+            ? fieldActionRevisions
+            : Array(repeating: nextRevision, count: schema.indexedFields.count)
+
+        do {
+
+            _ = try buildValidatedSurfacePayload(
+                for: hydrated.state,
+                formRevision: nextRevision,
+                fieldRevisions: nextFieldRevisions
+            )
+
+        } catch let error {
+
+            loadIssues = hydrated.issues + [
+                SettingsFormLoadIssue(
+                    key: nil,
+                    kind: .crossFieldValidationFailed(
+                        error.errorDescription ?? "Reloaded settings form AST exceeded wire limits."
+                    )
+                )
+            ]
+            return loadIssues
+
+        }
+
+        baseline   = hydrated.raw
+        loadIssues = hydrated.issues
 
         if !diffs.isEmpty {
 
-            let previous = values
-            values       = hydrated.state
-            revision &+= 1
+            let previous                    = values
+            values                          = hydrated.state
+            revision                        = nextRevision
+            fieldActionRevisions            = nextFieldRevisions
+            activeContinuousFieldIndex      = nil
+            activeContinuousLastFingerprint = nil
             let change = SettingsFormChange(
                 previous: previous,
                 current: hydrated.state,
@@ -598,6 +614,20 @@ public final class SettingsForm<State: Sendable> {
 
         if field.valuesEqual(values, candidate) {
 
+            do {
+
+                try verifyFileStorageBaseline()
+
+            } catch let error {
+
+                switch error {
+                case .persistenceFailed(let key, let reason):
+                    return .rejected(.persistenceFailed(key: key, reason: reason))
+                default:
+                    return .rejected(.malformedAction(reason: error.errorDescription ?? "Action failed."))
+                }
+
+            }
             return .unchanged
 
         }
@@ -615,7 +645,8 @@ public final class SettingsForm<State: Sendable> {
                 targetEntries: [entry],
                 clearStorageForTargets: false,
                 source: .userAction(actionID: action.actionID),
-                fingerprint: fingerprint
+                fingerprint: fingerprint,
+                editedFieldIndex: fieldIndex
             ) else {
 
                 return .unchanged
@@ -630,6 +661,8 @@ public final class SettingsForm<State: Sendable> {
                 return .rejected(.persistenceFailed(key: key, reason: reason))
             case .validationFailed(let key, let reason):
                 return .rejected(.validationFailed(key: key, reason: reason))
+            case .astValidationFailed(let reason):
+                return .rejected(.validationFailed(key: field.key, reason: reason))
             default:
                 return .rejected(.malformedAction(reason: error.errorDescription ?? "Action failed."))
             }
@@ -659,7 +692,8 @@ public final class SettingsForm<State: Sendable> {
                 targetEntries: targets,
                 clearStorageForTargets: true,
                 source: .reset(scope: scope),
-                fingerprint: fingerprint
+                fingerprint: fingerprint,
+                editedFieldIndex: nil
             ) else {
 
                 return .unchanged
@@ -674,6 +708,8 @@ public final class SettingsForm<State: Sendable> {
                 return .rejected(.persistenceFailed(key: key, reason: reason))
             case .validationFailed(let key, let reason):
                 return .rejected(.validationFailed(key: key, reason: reason))
+            case .astValidationFailed(let reason):
+                return .rejected(.validationFailed(key: nil, reason: reason))
             default:
                 return .rejected(.malformedAction(reason: error.errorDescription ?? "Reset action '\(actionID)' failed."))
             }
@@ -709,17 +745,62 @@ public final class SettingsForm<State: Sendable> {
 
     // MARK: - Private Write-Ahead Commit & Rollback
 
+    private struct StagedStorageWrite {
+
+        let fieldKey: String
+        let storageKey: String
+        let previous: Data?
+        let next: Data?
+
+    }
+
+    private func verifyFileStorageBaseline() throws(SettingsFormError) {
+
+        guard let disk = storage as? FilePluginStorage else { return }
+        do {
+
+            try disk.readTransaction { snapshot in
+
+                for field in schema.indexedFields {
+
+                    let key = schema.storageKey(for: field.field.key)
+                    guard try snapshot.data(forKey: key) == baseline[key] else {
+
+                        throw SettingsFormError.persistenceFailed(
+                            key: field.field.key,
+                            reason: "Settings changed in another editor. Reload before saving."
+                        )
+
+                    }
+
+                }
+
+            }
+
+        } catch let error as SettingsFormError {
+
+            throw error
+
+        } catch {
+
+            throw .persistenceFailed(key: nil, reason: error.localizedDescription)
+
+        }
+
+    }
+
     private func persistAndCommit(
         candidate: State,
         targetEntries: [SettingsFormSchema<State>.IndexedField],
         clearStorageForTargets: Bool,
         source: SettingsChangeSource,
-        fingerprint: ActionFingerprint?
+        fingerprint: ActionFingerprint?,
+        editedFieldIndex: Int? = nil
     ) throws(SettingsFormError) -> SettingsFormChange<State>? {
 
         let diffs = collectFieldChanges(from: values, to: candidate, entries: targetEntries)
 
-        var writes: [(fieldKey: String, storageKey: String, previous: Data?, next: Data?)] = []
+        var writes: [StagedStorageWrite] = []
         for entry in targetEntries {
 
             let storageKey = schema.storageKey(for: entry.field.key)
@@ -728,7 +809,14 @@ public final class SettingsForm<State: Sendable> {
 
                 if previous != nil {
 
-                    writes.append((fieldKey: entry.field.key, storageKey: storageKey, previous: previous, next: nil))
+                    writes.append(
+                        StagedStorageWrite(
+                            fieldKey: entry.field.key,
+                            storageKey: storageKey,
+                            previous: previous,
+                            next: nil
+                        )
+                    )
 
                 }
 
@@ -744,7 +832,14 @@ public final class SettingsForm<State: Sendable> {
                     throw .persistenceFailed(key: entry.field.key, reason: error.localizedDescription)
 
                 }
-                writes.append((fieldKey: entry.field.key, storageKey: storageKey, previous: previous, next: encoded))
+                writes.append(
+                    StagedStorageWrite(
+                        fieldKey: entry.field.key,
+                        storageKey: storageKey,
+                        previous: previous,
+                        next: encoded
+                    )
+                )
 
             }
 
@@ -752,9 +847,32 @@ public final class SettingsForm<State: Sendable> {
 
         if diffs.isEmpty && writes.isEmpty {
 
+            // Always verify the persisted snapshot via a read transaction even on empty/default no-ops
+            // so concurrent peer edits and on-disk corruption are never silently masked.
+            try verifyFileStorageBaseline()
             return nil
 
         }
+
+        let nextRevision = revision &+ 1
+        let projected    = projectedFieldActionRevisions(
+            for: candidate,
+            nextRevision: nextRevision,
+            source: source,
+            editedFieldIndex: editedFieldIndex
+        )
+
+        // Pre-validate the candidate AST and projected post-commit action IDs before mutating storage
+        // or in-memory state so conditional visibility can never persist an unrenderable setting.
+        _ = try buildValidatedSurfacePayload(
+            for: candidate,
+            formRevision: nextRevision,
+            fieldRevisions: projected.revisions
+        )
+
+        // Order removals and shrinking writes before growing writes so swaps near maxTotalPayloadBytes
+        // stay within eager per-write payload bounds without transient quota failures.
+        let orderedWrites = Self.orderWritesShrinkFirst(writes)
 
         if let disk = storage as? FilePluginStorage {
 
@@ -775,7 +893,7 @@ public final class SettingsForm<State: Sendable> {
                         }
 
                     }
-                    for write in writes { try transaction.setData(write.next, forKey: write.storageKey) }
+                    for write in orderedWrites { try transaction.setData(write.next, forKey: write.storageKey) }
 
                 }
 
@@ -788,12 +906,12 @@ public final class SettingsForm<State: Sendable> {
                 throw .persistenceFailed(key: nil, reason: error.localizedDescription)
 
             }
-            for write in writes { baseline[write.storageKey] = write.next }
+            for write in orderedWrites { baseline[write.storageKey] = write.next }
 
         } else {
 
             // Legacy stores only support individual writes. Report failed compensation instead of hiding it.
-            for (index, write) in writes.enumerated() {
+            for (index, write) in orderedWrites.enumerated() {
 
                 do {
 
@@ -802,7 +920,7 @@ public final class SettingsForm<State: Sendable> {
                 } catch {
 
                     var failed = false
-                    for prior in writes.prefix(index).reversed() {
+                    for prior in orderedWrites.prefix(index).reversed() {
 
                         do { try storage.setData(prior.previous, forKey: prior.storageKey) }
                         catch { failed = true }
@@ -818,12 +936,41 @@ public final class SettingsForm<State: Sendable> {
         }
 
         // Commit point passed — atomically expose new state, advance revision, and emit typed changes.
-        let previous = values
-        values       = candidate
-        revision &+= 1
-        if let fingerprint {
+        let previous         = values
+        values               = candidate
+        revision             = nextRevision
+        fieldActionRevisions = projected.revisions
 
-            recordFingerprint(fingerprint)
+        if let continuousIndex = projected.nextContinuousFieldIndex {
+
+            // Replace only the active continuous field's previous tick fingerprint so dragging back
+            // to an earlier value succeeds while immediate duplicate replay of the latest tick rejects.
+            if activeContinuousFieldIndex == continuousIndex, let prior = activeContinuousLastFingerprint {
+
+                removeFingerprint(prior)
+
+            }
+            activeContinuousFieldIndex = continuousIndex
+            if let fingerprint {
+
+                recordFingerprint(fingerprint)
+                activeContinuousLastFingerprint = fingerprint
+
+            } else {
+
+                activeContinuousLastFingerprint = nil
+
+            }
+
+        } else {
+
+            activeContinuousFieldIndex      = nil
+            activeContinuousLastFingerprint = nil
+            if let fingerprint {
+
+                recordFingerprint(fingerprint)
+
+            }
 
         }
 
@@ -840,6 +987,153 @@ public final class SettingsForm<State: Sendable> {
 
         }
         return change
+
+    }
+
+    private static func orderWritesShrinkFirst(_ writes: [StagedStorageWrite]) -> [StagedStorageWrite] {
+
+        guard writes.count > 1 else { return writes }
+
+        let indexed = writes.enumerated().map { index, write -> (index: Int, bucket: Int, delta: Int, write: StagedStorageWrite) in
+
+            let keyBytes      = write.storageKey.utf8.count
+            let previousBytes = write.previous.map { keyBytes + $0.count } ?? 0
+            let nextBytes     = write.next.map { keyBytes + $0.count } ?? 0
+            let delta         = nextBytes - previousBytes
+            let bucket: Int
+            if write.next == nil {
+
+                bucket = 0
+
+            } else if delta < 0 {
+
+                bucket = 1
+
+            } else if delta == 0 {
+
+                bucket = 2
+
+            } else if write.previous != nil {
+
+                bucket = 3
+
+            } else {
+
+                bucket = 4
+
+            }
+            return (index: index, bucket: bucket, delta: delta, write: write)
+
+        }
+
+        return indexed.sorted { lhs, rhs in
+            if lhs.bucket != rhs.bucket { return lhs.bucket < rhs.bucket }
+            if lhs.delta != rhs.delta { return lhs.delta < rhs.delta }
+            return lhs.index < rhs.index
+        }.map(\.write)
+
+    }
+
+    private func projectedFieldActionRevisions(
+        for candidate: State,
+        nextRevision: UInt64,
+        source: SettingsChangeSource,
+        editedFieldIndex: Int?
+    ) -> (revisions: [UInt64], nextContinuousFieldIndex: Int?) {
+
+        let visibilityChanged = Self.didVisibilityChange(schema: schema, from: values, to: candidate)
+        guard !visibilityChanged,
+              case .userAction = source,
+              let idx = editedFieldIndex,
+              idx >= 0,
+              idx < fieldActionRevisions.count
+        else {
+
+            return (
+                revisions: Array(repeating: nextRevision, count: schema.indexedFields.count),
+                nextContinuousFieldIndex: nil
+            )
+
+        }
+
+        var next = fieldActionRevisions
+        let hasCrossFieldValidator = schema.validateState != nil
+
+        if isContinuousField[idx] {
+
+            if hasCrossFieldValidator {
+
+                // Cross-field invariants couple sibling fields: advance every other control while
+                // keeping the active slider/color control's actionID live across drag ticks.
+                for other in next.indices where other != idx {
+
+                    next[other] = nextRevision
+
+                }
+
+            } else if let prevContinuous = activeContinuousFieldIndex, prevContinuous != idx {
+
+                next[prevContinuous] = nextRevision
+
+            }
+            return (revisions: next, nextContinuousFieldIndex: idx)
+
+        }
+
+        if hasCrossFieldValidator {
+
+            return (
+                revisions: Array(repeating: nextRevision, count: schema.indexedFields.count),
+                nextContinuousFieldIndex: nil
+            )
+
+        }
+
+        next[idx] = nextRevision
+        if let prevContinuous = activeContinuousFieldIndex {
+
+            next[prevContinuous] = nextRevision
+
+        }
+        return (revisions: next, nextContinuousFieldIndex: nil)
+
+    }
+
+    private static func didVisibilityChange(
+        schema: SettingsFormSchema<State>,
+        from oldState: State,
+        to newState: State
+    ) -> Bool {
+
+        for section in schema.sections {
+
+            if section.isVisible(in: oldState) != section.isVisible(in: newState) { return true }
+
+        }
+        for entry in schema.indexedFields {
+
+            if entry.field.isVisible(in: oldState) != entry.field.isVisible(in: newState) { return true }
+
+        }
+        return false
+
+    }
+
+    private static func isContinuousControlNode(_ node: MacHooViewNode) -> Bool {
+
+        switch node {
+        case .slider, .colorPicker:
+            return true
+        case .vstack(_, _, let children), .hstack(_, _, let children), .zstack(_, let children),
+             .grid(_, _, let children):
+            return children.contains(where: isContinuousControlNode)
+        case .keyed(_, let child), .padded(_, _, _, _, let child), .glassCard(_, _, _, let child),
+             .scroll(_, _, let child), .disclosure(_, _, _, _, _, let child), .animated(_, let child),
+             .styled(_, _, _, _, _, _, _, _, _, _, let child), .contextMenu(_, let child):
+            return isContinuousControlNode(child)
+        default:
+            return false
+        }
 
     }
 
@@ -878,11 +1172,122 @@ public final class SettingsForm<State: Sendable> {
 
     }
 
+    private func removeFingerprint(_ fingerprint: ActionFingerprint) {
+
+        guard processedFingerprints.remove(fingerprint) != nil else { return }
+        if let index = fingerprintOrder.firstIndex(of: fingerprint) {
+
+            fingerprintOrder.remove(at: index)
+
+        }
+
+    }
+
     // MARK: - Private AST Rendering Helpers
+
+    private func buildValidatedNode(
+        for state: State,
+        formRevision: UInt64,
+        fieldRevisions: [UInt64]
+    ) throws(SettingsFormError) -> MacHooViewNode {
+
+        var rootChildren: [MacHooViewNode] = []
+
+        for (sectionIndex, section) in schema.sections.enumerated() {
+
+            guard section.isVisible(in: state) else { continue }
+
+            var visibleFieldNodes: [MacHooViewNode] = []
+            for entry in schema.indexedFields where entry.sectionIndex == sectionIndex {
+
+                guard entry.field.isVisible(in: state) else { continue }
+                let actionRev = fieldRevisions[entry.fieldIndex]
+                let actionID  = fieldActionID(fieldIndex: entry.fieldIndex, revision: actionRev)
+                let fieldNode = entry.field.renderControl(state, actionID)
+                    .keyed("field.\(entry.field.key)")
+                visibleFieldNodes.append(fieldNode)
+
+            }
+
+            // Omit empty sections so toggling off a parent flag collapses dependent cards cleanly.
+            guard !visibleFieldNodes.isEmpty else { continue }
+
+            let sectionNode = renderSection(
+                section,
+                sectionIndex: sectionIndex,
+                formRevision: formRevision,
+                fieldNodes: visibleFieldNodes
+            )
+            rootChildren.append(sectionNode)
+
+        }
+
+        if schema.showsResetButton {
+
+            let resetRow = MacHooHStack(spacing: 8, alignment: .center) {
+                MacHooSpacer()
+                MacHooButton(
+                    id: resetAllActionID(revision: formRevision),
+                    title: schema.resetButtonTitle,
+                    symbolName: "arrow.counterclockwise",
+                    role: schema.resetButtonRole,
+                    parameters: ["scope": "all"]
+                )
+            }
+            .keyed("form.reset")
+            rootChildren.append(resetRow)
+
+        }
+
+        let tree = MacHooViewNode.vstack(spacing: 12, alignment: .leading, children: rootChildren)
+        do {
+
+            try tree.validateTree()
+
+        } catch let error {
+
+            throw .astValidationFailed(reason: error.errorDescription ?? "Invalid settings form AST.")
+
+        }
+        return tree
+
+    }
+
+    private func buildValidatedSurfacePayload(
+        for state: State,
+        formRevision: UInt64,
+        fieldRevisions: [UInt64]
+    ) throws(SettingsFormError) -> SurfaceUpsertPayload {
+
+        let node    = try buildValidatedNode(for: state, formRevision: formRevision, fieldRevisions: fieldRevisions)
+        let payload = SurfaceUpsertPayload(
+            pluginID: pluginID,
+            surfaceID: schema.surfaceID,
+            kind: .settingsForm,
+            title: schema.title,
+            subtitle: schema.subtitle,
+            symbolName: schema.symbolName,
+            cameraCutoutLayout: .belowCamera,
+            node: node,
+            metadata: ["formRevision": String(formRevision)]
+        )
+        do {
+
+            try payload.validate()
+
+        } catch let error {
+
+            throw .astValidationFailed(reason: error.errorDescription ?? "Invalid settingsForm surface payload.")
+
+        }
+        return payload
+
+    }
 
     private func renderSection(
         _ section: SettingsSection<State>,
         sectionIndex: Int,
+        formRevision: UInt64,
         fieldNodes: [MacHooViewNode]
     ) -> MacHooViewNode {
 
@@ -927,7 +1332,7 @@ public final class SettingsForm<State: Sendable> {
                 MacHooHStack(spacing: 8, alignment: .center) {
                     MacHooSpacer()
                     MacHooButton(
-                        id: resetSectionActionID(sectionIndex: sectionIndex, revision: revision),
+                        id: resetSectionActionID(sectionIndex: sectionIndex, revision: formRevision),
                         title: section.resetButtonTitle,
                         symbolName: "arrow.counterclockwise",
                         role: schema.resetButtonRole,

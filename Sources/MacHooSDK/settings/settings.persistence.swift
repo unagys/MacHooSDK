@@ -611,7 +611,11 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
 
             if mode == .replaceSchemaKeys {
 
-                for key in allowedKinds.keys where validatedIncoming[key] == nil {
+                let keysToRemove = allowedKinds.keys
+                    .filter { validatedIncoming[$0] == nil }
+                    .sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+
+                for key in keysToRemove {
 
                     if try tx.contains(key: key) {
 
@@ -624,11 +628,51 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
 
             }
 
-            var restoredKeys = Set<String>()
+            // Order shrinking overwrites before neutral/growing overwrites and insertions so swaps near
+            // maxTotalPayloadBytes never fail nondeterministically due to Dictionary iteration order.
+            var orderedWrites: [(key: String, raw: Data, bucket: Int, delta: Int)] = []
+            orderedWrites.reserveCapacity(validatedIncoming.count)
+
             for (key, raw) in validatedIncoming {
 
-                try tx.setData(raw, forKey: key)
-                restoredKeys.insert(key)
+                let existing      = try tx.data(forKey: key)
+                let keyBytes      = key.utf8.count
+                let previousBytes = existing.map { keyBytes + $0.count } ?? 0
+                let nextBytes     = keyBytes + raw.count
+                let delta         = nextBytes - previousBytes
+                let bucket: Int
+                if delta < 0 {
+
+                    bucket = 0
+
+                } else if delta == 0 {
+
+                    bucket = 1
+
+                } else if existing != nil {
+
+                    bucket = 2
+
+                } else {
+
+                    bucket = 3
+
+                }
+                orderedWrites.append((key: key, raw: raw, bucket: bucket, delta: delta))
+
+            }
+
+            orderedWrites.sort { lhs, rhs in
+                if lhs.bucket != rhs.bucket { return lhs.bucket < rhs.bucket }
+                if lhs.delta != rhs.delta { return lhs.delta < rhs.delta }
+                return lhs.key.utf8.lexicographicallyPrecedes(rhs.key.utf8)
+            }
+
+            var restoredKeys = Set<String>()
+            for write in orderedWrites {
+
+                try tx.setData(write.raw, forKey: write.key)
+                restoredKeys.insert(write.key)
 
             }
 

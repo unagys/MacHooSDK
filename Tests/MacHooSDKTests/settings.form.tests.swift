@@ -1501,4 +1501,410 @@ struct SettingsFormTests {
 
     }
 
+    @Test("Stale no-op reset and commit detect peer edits and corrupted storage even when baseline and defaults are empty")
+    @MainActor
+    func staleNoOpResetAndCommitDetectPeerEditsAndCorruption() throws {
+
+        let dir = FileManager.default.temporaryDirectory.appending(path: "machoo-noop-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pluginID = "dev.machoo.test.noop-stale"
+        let schema   = try ExampleFocusPlugin.makeSchema()
+
+        // Case A: Both editors start on empty storage (defaults, empty baseline).
+        // Peer A writes a value; stale Peer B attempts no-op reset/commit/actions.
+        let peerDir = dir.appending(path: "peer-stale", directoryHint: .isDirectory)
+        let storeA  = try FilePluginStorage(pluginID: pluginID, directory: peerDir)
+        let storeB  = try FilePluginStorage(pluginID: pluginID, directory: peerDir)
+        let formA   = try SettingsForm(schema: schema, storage: storeA)
+        let formB   = try SettingsForm(schema: schema, storage: storeB)
+
+        let bIndex      = EmittedASTIndex(node: try formB.renderNode())
+        let bResetAll   = try bIndex.makeButtonAction(pluginID: pluginID, surfaceID: schema.surfaceID, matchingScope: "all")
+        let bNoOpToggle = try bIndex.makeAction(pluginID: pluginID, surfaceID: schema.surfaceID, forKey: "enabled", value: "true")
+
+        _ = try formA.commit { $0.sessionLabel = "Committed By Peer A" }
+        #expect(try storeA.verifyIntegrity().revision == 1)
+
+        // Stale formB still has defaults and empty baseline; no-op reset/commit MUST fail instead of returning nil.
+        #expect(throws: SettingsFormError.self) { _ = try formB.reset(.all) }
+        #expect(throws: SettingsFormError.self) { _ = try formB.commit(formB.values) }
+        guard case .rejected(.persistenceFailed) = formB.apply(bResetAll) else {
+
+            Issue.record("Expected stale no-op reset action to reject with persistenceFailed.")
+            return
+
+        }
+        guard case .rejected(.persistenceFailed) = formB.apply(bNoOpToggle) else {
+
+            Issue.record("Expected stale no-op field action to reject with persistenceFailed.")
+            return
+
+        }
+        #expect(try storeA.readValue(forKey: "sessionLabel", as: String.self) == "Committed By Peer A")
+
+        // Case B: Editor starts on empty storage, then storage.json is corrupted on disk.
+        let corruptDir   = dir.appending(path: "corrupt-empty", directoryHint: .isDirectory)
+        let corruptStore = try FilePluginStorage(pluginID: pluginID, directory: corruptDir)
+        let formC        = try SettingsForm(schema: schema, storage: corruptStore)
+        let cIndex       = EmittedASTIndex(node: try formC.renderNode())
+        let cResetAll    = try cIndex.makeButtonAction(pluginID: pluginID, surfaceID: schema.surfaceID, matchingScope: "all")
+        let cNoOpToggle  = try cIndex.makeAction(pluginID: pluginID, surfaceID: schema.surfaceID, forKey: "enabled", value: "true")
+
+        let corruptBytes = Data("{corrupted-json".utf8)
+        try corruptBytes.write(to: corruptStore.storeFileURL)
+
+        #expect(throws: SettingsFormError.self) { _ = try formC.reset(.all) }
+        #expect(throws: SettingsFormError.self) { _ = try formC.commit(formC.values) }
+        guard case .rejected(.persistenceFailed) = formC.apply(cResetAll) else {
+
+            Issue.record("Expected no-op reset action on corrupted storage to reject with persistenceFailed.")
+            return
+
+        }
+        guard case .rejected(.persistenceFailed) = formC.apply(cNoOpToggle) else {
+
+            Issue.record("Expected no-op field action on corrupted storage to reject with persistenceFailed.")
+            return
+
+        }
+        #expect(try Data(contentsOf: corruptStore.storeFileURL) == corruptBytes)
+
+        // Case C: Healthy empty store remains unwritten on no-op reset/commit.
+        let cleanDir   = dir.appending(path: "clean-empty", directoryHint: .isDirectory)
+        let cleanStore = try FilePluginStorage(pluginID: pluginID, directory: cleanDir)
+        let formD      = try SettingsForm(schema: schema, storage: cleanStore)
+        #expect(try formD.reset(.all) == nil)
+        #expect(try formD.commit(formD.values) == nil)
+        #expect(formD.revision == 1)
+        #expect(FileManager.default.fileExists(atPath: cleanStore.storeFileURL.path) == false)
+
+    }
+
+    @Test("Conditional visibility exceeding 128 AST nodes is rejected before mutating state or persisting to storage")
+    @MainActor
+    func conditionalVisibilityExceedingASTLimitRejectedBeforeMutationOrWrite() throws {
+
+        struct ConditionalGiant: Sendable, Equatable {
+
+            var gateA: Bool = true
+            var gateB: Bool = false
+            var dummy: Bool = false
+
+        }
+
+        let schema = try SettingsFormSchema<ConditionalGiant>(
+            surfaceID: "conditional.giant",
+            title: "Conditional Giant",
+            defaults: ConditionalGiant()
+        ) {
+            SettingsSection(id: "controls", title: "Controls") {
+                SettingsField.toggle(key: "gateA", title: "Gate A", binding: \.gateA)
+                SettingsField.toggle(key: "gateB", title: "Gate B", binding: \.gateB)
+            }
+            SettingsSection(id: "huge", title: "Oversized Hidden Section") {
+                for index in 0..<70 {
+                    SettingsField.toggle(key: "f\(index)", title: "Item \(index)", binding: \.dummy)
+                }
+            }
+            .visibleWhen { $0.gateA && $0.gateB }
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appending(path: "machoo-ast-guard-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try FilePluginStorage(pluginID: "dev.machoo.test.ast-guard", directory: dir)
+        let form  = try SettingsForm(schema: schema, storage: store)
+
+        var emittedChanges = 0
+        let sub = form.onChange.connect { _ in emittedChanges += 1 }
+        defer { sub.disconnect() }
+
+        // User action enabling gateB would reveal 70 keyed toggles (> 128 AST nodes).
+        let idx = EmittedASTIndex(node: try form.renderNode())
+        let enableGateB = try idx.makeAction(
+            pluginID: form.pluginID,
+            surfaceID: schema.surfaceID,
+            forKey: "gateB",
+            value: "true"
+        )
+        guard case .rejected(.validationFailed) = form.apply(enableGateB) else {
+
+            Issue.record("Expected apply() to reject transition producing > 128 AST nodes.")
+            return
+
+        }
+        #expect(form.values.gateB == false)
+        #expect(form.revision == 1)
+        #expect(emittedChanges == 0)
+        #expect(try store.readAllKeys().isEmpty)
+
+        // Programmatic commit revealing > 128 AST nodes must fail closed before writing storage.
+        #expect(throws: SettingsFormError.self) {
+            _ = try form.commit { $0.gateB = true }
+        }
+        #expect(form.values.gateB == false)
+        #expect(form.revision == 1)
+        #expect(try store.readAllKeys().isEmpty)
+
+        // Scoped reset that re-enables gateA while gateB is true must also fail closed before writing.
+        _ = try form.commit { state in
+            state.gateA = false
+            state.gateB = true
+        }
+        #expect(form.values.gateA == false && form.values.gateB == true)
+        #expect(throws: SettingsFormError.self) {
+            _ = try form.reset(.field(key: "gateA"))
+        }
+        #expect(form.values.gateA == false && form.values.gateB == true)
+        #expect(try store.readValue(forKey: "gateA", as: Bool.self) == false)
+
+        // Subsequent relaunch must hydrate cleanly without lockout.
+        let relaunched = try SettingsForm(schema: schema, storage: store)
+        #expect(relaunched.values.gateA == false && relaunched.values.gateB == true)
+        try relaunched.makeSurfacePayload().validate()
+
+        // External storage tampering that produces > 128 AST nodes must not break reloadFromStorage or future launch.
+        try store.set(true, forKey: "gateA")
+        let reloadIssues = relaunched.reloadFromStorage()
+        #expect(!reloadIssues.isEmpty)
+        #expect(relaunched.values.gateA == false)
+        try relaunched.makeSurfacePayload().validate()
+
+        let recoveredOnLaunch = try SettingsForm(schema: schema, storage: store)
+        #expect(recoveredOnLaunch.values == ConditionalGiant())
+        #expect(!recoveredOnLaunch.loadIssues.isEmpty)
+        try recoveredOnLaunch.makeSurfacePayload().validate()
+
+    }
+
+    @Test("Allows continuous slider and color ticks plus rapid multi-field controls while retaining real stale-action rejection")
+    @MainActor
+    func continuousDragTicksAndRapidMultiFieldControls() throws {
+
+        // Part 1: Slider and ColorPicker consecutive ticks with same actionID on ExampleFocusPlugin (with validateState).
+        let focusSchema  = try ExampleFocusPlugin.makeSchema()
+        let focusStorage = InMemoryPluginStorage(pluginID: "dev.machoo.test.continuous")
+        let focusForm    = try SettingsForm(schema: focusSchema, storage: focusStorage)
+
+        let r1Focus = EmittedASTIndex(node: try focusForm.renderNode())
+        for tick in ["0.40", "0.55", "0.40", "0.80"] {
+
+            let action = try r1Focus.makeAction(
+                pluginID: focusForm.pluginID,
+                surfaceID: focusSchema.surfaceID,
+                forKey: "dimOpacity",
+                value: tick
+            )
+            guard case .applied = focusForm.apply(action) else {
+
+                Issue.record("Expected continuous slider tick '\(tick)' to apply.")
+                return
+
+            }
+
+        }
+        #expect(focusForm.values.dimOpacity == 0.80)
+        #expect(try focusStorage.value(forKey: "dimOpacity", as: Double.self) == 0.80)
+
+        // Exact duplicate replay of the latest tick is still rejected as duplicateAction.
+        let duplicateLastTick = try r1Focus.makeAction(
+            pluginID: focusForm.pluginID,
+            surfaceID: focusSchema.surfaceID,
+            forKey: "dimOpacity",
+            value: "0.80"
+        )
+        #expect(focusForm.apply(duplicateLastTick) == .rejected(.duplicateAction(actionID: duplicateLastTick.actionID)))
+
+        // ColorPicker consecutive ticks with same actionID also apply cleanly, including dragging back.
+        let colorIdx = EmittedASTIndex(node: try focusForm.renderNode())
+        for hex in ["#112233", "#445566", "#112233", "#FF2D55"] {
+
+            let action = try colorIdx.makeAction(
+                pluginID: focusForm.pluginID,
+                surfaceID: focusSchema.surfaceID,
+                forKey: "accentColor",
+                value: hex
+            )
+            guard case .applied = focusForm.apply(action) else {
+
+                Issue.record("Expected continuous color tick '\(hex)' to apply.")
+                return
+
+            }
+
+        }
+        #expect(focusForm.values.accentColor.hexString == "#FF2D55")
+
+        // Previous slider actionID from before switching to accentColor is now genuinely stale.
+        let staleOldSlider = try r1Focus.makeAction(
+            pluginID: focusForm.pluginID,
+            surfaceID: focusSchema.surfaceID,
+            forKey: "dimOpacity",
+            value: "0.65"
+        )
+        guard case .rejected(.staleAction) = focusForm.apply(staleOldSlider) else {
+
+            Issue.record("Expected old slider actionID after switching controls to be rejected as staleAction.")
+            return
+
+        }
+
+        // Part 2: Rapid multi-field controls from one rendered snapshot on an independent schema (no cross-field validateState).
+        struct IndependentSettings: Sendable, Equatable {
+
+            var enabled: Bool        = true
+            var title: String        = "Default"
+            var minutes: Int         = 20
+            var opacity: Double      = 0.5
+            var tint: SettingsColor  = SettingsColor(red: 0x0A, green: 0x84, blue: 0xFF)
+            var extraNote: String    = ""
+
+        }
+
+        let independentSchema = try SettingsFormSchema<IndependentSettings>(
+            surfaceID: "independent.prefs",
+            title: "Independent Prefs",
+            defaults: IndependentSettings()
+        ) {
+            SettingsSection(id: "main", title: "Main") {
+                SettingsField.toggle(key: "enabled", title: "Enabled", binding: \.enabled)
+                SettingsField.text(key: "title", title: "Title", binding: \.title)
+                SettingsField.stepper(key: "minutes", title: "Minutes", binding: \.minutes, in: 5...120, step: 5)
+                SettingsField.slider(key: "opacity", title: "Opacity", binding: \.opacity, in: 0.0...1.0, step: 0.05)
+                SettingsField.color(key: "tint", title: "Tint", binding: \.tint)
+                SettingsField.text(key: "extraNote", title: "Extra", binding: \.extraNote)
+                    .visibleWhen(\.enabled)
+            }
+        }
+
+        let indStorage = InMemoryPluginStorage(pluginID: "dev.machoo.test.rapid")
+        let indForm    = try SettingsForm(schema: independentSchema, storage: indStorage)
+        let r1Ind      = EmittedASTIndex(node: try indForm.renderNode())
+
+        // Rapidly apply distinct controls all emitted from the same r1 snapshot without re-rendering.
+        let setTitle   = try r1Ind.makeAction(pluginID: indForm.pluginID, surfaceID: independentSchema.surfaceID, forKey: "title", value: "Updated")
+        let setMinutes = try r1Ind.makeAction(pluginID: indForm.pluginID, surfaceID: independentSchema.surfaceID, forKey: "minutes", value: "45")
+        let setOp1     = try r1Ind.makeAction(pluginID: indForm.pluginID, surfaceID: independentSchema.surfaceID, forKey: "opacity", value: "0.70")
+        let setOp2     = try r1Ind.makeAction(pluginID: indForm.pluginID, surfaceID: independentSchema.surfaceID, forKey: "opacity", value: "0.85")
+        let setTint1   = try r1Ind.makeAction(pluginID: indForm.pluginID, surfaceID: independentSchema.surfaceID, forKey: "tint", value: "#22AA44")
+        let setTint2   = try r1Ind.makeAction(pluginID: indForm.pluginID, surfaceID: independentSchema.surfaceID, forKey: "tint", value: "#33BB55")
+
+        for action in [setTitle, setMinutes, setOp1, setOp2, setTint1, setTint2] {
+
+            guard case .applied = indForm.apply(action) else {
+
+                Issue.record("Expected rapid multi-field action \(action.parameters) to apply.")
+                return
+
+            }
+
+        }
+        #expect(indForm.values.title == "Updated")
+        #expect(indForm.values.minutes == 45)
+        #expect(abs(indForm.values.opacity - 0.85) < 1e-9)
+        #expect(indForm.values.tint.hexString == "#33BB55")
+
+        // Real stale-action rejection retained: superseded discrete field, prior continuous field, visibility change, reset.
+        let staleTitle = try r1Ind.makeAction(pluginID: indForm.pluginID, surfaceID: independentSchema.surfaceID, forKey: "title", value: "Older")
+        guard case .rejected(.staleAction) = indForm.apply(staleTitle) else {
+
+            Issue.record("Expected superseded r1 title action to reject as staleAction.")
+            return
+
+        }
+        let staleOpacity = try r1Ind.makeAction(pluginID: indForm.pluginID, surfaceID: independentSchema.surfaceID, forKey: "opacity", value: "0.25")
+        guard case .rejected(.staleAction) = indForm.apply(staleOpacity) else {
+
+            Issue.record("Expected closed r1 opacity drag action to reject as staleAction.")
+            return
+
+        }
+
+        // Visibility change invalidates previously captured actions globally.
+        let disableAction = try r1Ind.makeAction(pluginID: indForm.pluginID, surfaceID: independentSchema.surfaceID, forKey: "enabled", value: "false")
+        guard case .applied = indForm.apply(disableAction) else {
+
+            Issue.record("Expected r1 enabled toggle to apply.")
+            return
+
+        }
+        let staleAfterVisibility = try r1Ind.makeAction(pluginID: indForm.pluginID, surfaceID: independentSchema.surfaceID, forKey: "tint", value: "#998877")
+        guard case .rejected(.staleAction) = indForm.apply(staleAfterVisibility) else {
+
+            Issue.record("Expected pre-visibility-change action to reject as staleAction.")
+            return
+
+        }
+
+    }
+
+    @Test("Form commit near maxTotalPayloadBytes succeeds deterministically when one field grows while another shrinks")
+    @MainActor
+    func formCommitNearTotalPayloadLimitOrdersShrinkBeforeGrowth() throws {
+
+        struct TwoBuffers: Sendable, Equatable {
+
+            var first: String  = "a"
+            var second: String = "b"
+
+        }
+
+        let schema = try SettingsFormSchema<TwoBuffers>(
+            surfaceID: "buffers.swap",
+            title: "Buffers",
+            defaults: TwoBuffers()
+        ) {
+            SettingsSection(id: "s", title: "Buffers") {
+                SettingsField.text(key: "first", title: "First", binding: \.first)
+                SettingsField.text(key: "second", title: "Second", binding: \.second)
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appending(path: "machoo-form-swap-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let limits = FilePluginStorageLimits(
+            maxKeyBytes: 32,
+            maxValueBytes: 96,
+            maxKeyCount: 4,
+            maxTotalPayloadBytes: 112,
+            maxFileBytes: 1_024
+        )
+        let store = try FilePluginStorage(pluginID: "dev.machoo.test.swap", directory: dir, limits: limits)
+        let form  = try SettingsForm(schema: schema, storage: store)
+
+        let bigA  = String(repeating: "A", count: 80)
+        let bigB  = String(repeating: "B", count: 80)
+        let tiny  = "x"
+
+        // Seed: first is tiny, second is big (total payload = (5+3) + (6+82) = 96 <= 112).
+        _ = try form.commit { draft in
+            draft.first  = tiny
+            draft.second = bigA
+        }
+
+        // Swap: first grows (+79 bytes) before second shrinks (-79 bytes) in schema order.
+        // Without shrink-first ordering, writing `first` first transiently hits 175 > 112 and fails!
+        _ = try form.commit { draft in
+            draft.first  = bigB
+            draft.second = tiny
+        }
+        #expect(form.values.first == bigB)
+        #expect(form.values.second == tiny)
+        #expect(try store.readValue(forKey: "first", as: String.self) == bigB)
+        #expect(try store.readValue(forKey: "second", as: String.self) == tiny)
+
+        // Genuinely oversized commit (both big -> 175 > 112) must still fail eagerly and leave state intact.
+        #expect(throws: SettingsFormError.self) {
+            _ = try form.commit { draft in
+                draft.first  = bigA
+                draft.second = bigB
+            }
+        }
+        #expect(form.values.first == bigB)
+        #expect(form.values.second == tiny)
+
+    }
+
 }
