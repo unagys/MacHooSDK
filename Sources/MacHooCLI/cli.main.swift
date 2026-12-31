@@ -765,6 +765,7 @@ struct MacHooCLI {
         var activationMode = "alwaysOn"
         var triggers: [ActivationTrigger] = []
         var idleTimeoutSeconds: Int = 60
+        var persistentData: Bool?
 
         var index = 0
         while index < args.count {
@@ -792,6 +793,8 @@ struct MacHooCLI {
                 index += 1; if index < args.count, let p = PluginPermission(rawValue: args[index]) { permissions.insert(p) }
             case "--arg":
                 index += 1; if index < args.count { launchArguments.append(args[index]) }
+            case "--persistent-data":
+                persistentData = true
             case "--activation":
                 index += 1; if index < args.count { activationMode = args[index] }
             case "--trigger":
@@ -845,7 +848,8 @@ struct MacHooCLI {
             arguments: launchArguments,
             destinationBundleURL: URL(fileURLWithPath: outputPath, isDirectory: true),
             licenseURL: licensePath.map { URL(fileURLWithPath: $0) },
-            readmeURL: readmePath.map { URL(fileURLWithPath: $0) }
+            readmeURL: readmePath.map { URL(fileURLWithPath: $0) },
+            persistentData: persistentData
         )
 
         print("Packed \(bundled.plugin.id) v\(bundled.plugin.version) -> \(outputPath)")
@@ -1343,7 +1347,8 @@ struct MacHooCLI {
               inspect           [--project <path>] [--scenario <id>] [--static] [--json] [--once] [--self-check] [--headless] [--socket <path>] [--sim-bin <path>]
               simulate          [<scenario>] [--project <path>] [--scenario <id>] [--inspect] [--list] [--once] [--self-check] [--headless] [--socket <path>] [--sim-bin <path>]
               dev               [--project <path>] [--package <dir> --product <exec>] [--watch <dir>] [--socket <path>] [--once] [-- <args...>]
-              pack              [--project <path>] [--output <out.machooext>] [--no-build] | --id <id> --name <name> --binary <path> --output <out.machooext> [...]
+              pack              [--persistent-data] [--project <path>] [--output <out.machooext>] [--no-build]
+                                [--persistent-data] --id <id> --name <name> --binary <path> --output <out.machooext> [...]
               validate          [<bundle.machooext>] [--project <path>] [--project-only]
               list              [--dir <path>] [--templates] [--json]
 

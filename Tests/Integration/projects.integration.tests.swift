@@ -163,6 +163,19 @@ struct MacHooProjectIntegrationTests {
         #expect(manifest.backupSchema.stringKeys == ["accentHex"])
         #expect(manifest.licenseFile == "LICENSE.txt")
         #expect(manifest.readmeFile == "README.md")
+        #expect(manifest.persistentData == nil)
+
+        let retained = workspace.appending(path: "Retained.machooext", directoryHint: .isDirectory)
+        let retainedPack = try env.runCLI(
+            useAlias: true,
+            arguments: [
+                "pack", "--no-build", "--persistent-data", "--output", retained.path,
+                "--", "--build-system", "native"
+            ],
+            workingDirectory: settingsDir
+        )
+        #expect(retainedPack.status == 0, "\(retainedPack.stderr)")
+        #expect(try ExtensionBundleTool.validateBundle(at: retained).persistentData == true)
 
         func repack(_ destination: URL) throws -> Int32 {
 
@@ -585,6 +598,18 @@ struct MacHooProjectIntegrationTests {
         )
         #expect(legacyValidate.status == 0, "\(legacyValidate.stderr)")
         #expect(legacyValidate.stdout.contains("VALID com.example.legacy-tool"))
+        #expect(try ExtensionBundleTool.validateBundle(at: legacyBundle).persistentData == nil)
+
+        let binaryPack = try env.runCLI(
+            useAlias: false,
+            arguments: [
+                "pack", "--id", "com.example.legacy-tool", "--name", "Legacy Tool", "--binary", fakeBin.path,
+                "--output", legacyBundle.path, "--persistent-data"
+            ],
+            workingDirectory: workspace
+        )
+        #expect(binaryPack.status == 0, "\(binaryPack.stderr)")
+        #expect(try ExtensionBundleTool.validateBundle(at: legacyBundle).persistentData == true)
 
     }
 

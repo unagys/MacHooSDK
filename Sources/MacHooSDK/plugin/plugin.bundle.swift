@@ -35,6 +35,9 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
     /// Declares portable preference keys owned by the extension for host backup and restore.
     public let backupSchema: PluginBackupSchema
 
+    /// Requests installation-scoped storage. A missing field preserves the legacy host policy.
+    public let persistentData: Bool?
+
     /// Specifies the idle shutdown timeout in seconds, clamped to `0...86_400`.
     public let idleTimeoutSeconds: Int
 
@@ -62,6 +65,7 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
     ///   - maxMemoryMB: Memory ceiling in megabytes, clamped to `8...512`.
     ///   - licenseFile: Optional license filename bundled at the root.
     ///   - readmeFile: Optional README filename bundled at the root.
+    ///   - persistentData: Opt in to storage that survives process and host restarts.
     public init(
         formatVersion: Int = ExtensionBundleManifest.currentFormatVersion,
         plugin: PluginManifest,
@@ -72,7 +76,8 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
         idleTimeoutSeconds: Int = 300,
         maxMemoryMB: Int = 64,
         licenseFile: String? = "LICENSE.txt",
-        readmeFile: String? = "README.md"
+        readmeFile: String? = "README.md",
+        persistentData: Bool? = nil
     ) {
 
         self.formatVersion      = formatVersion
@@ -81,6 +86,7 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
         self.arguments          = arguments
         self.executableSHA256   = executableSHA256.lowercased()
         self.backupSchema       = backupSchema
+        self.persistentData     = persistentData
         // Clamp resource limits here AND in init(from:) so no extension can request a 64 GB
         // heap cap or a negative timeout that wedges the supervisor watchdog.
         self.idleTimeoutSeconds = max(0, min(86_400, idleTimeoutSeconds))
@@ -95,7 +101,7 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
     private enum CodingKeys: String, CodingKey {
 
         case formatVersion, plugin, executable, arguments, executableSHA256
-        case backupSchema, idleTimeoutSeconds, maxMemoryMB, licenseFile, readmeFile
+        case backupSchema, idleTimeoutSeconds, maxMemoryMB, licenseFile, readmeFile, persistentData
 
     }
 
@@ -114,6 +120,7 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
         self.arguments          = try c.decodeIfPresent([String].self, forKey: .arguments) ?? []
         self.executableSHA256   = try c.decode(String.self, forKey: .executableSHA256).lowercased()
         self.backupSchema       = try c.decodeIfPresent(PluginBackupSchema.self, forKey: .backupSchema) ?? .empty
+        self.persistentData     = try c.decodeIfPresent(Bool.self, forKey: .persistentData)
         self.idleTimeoutSeconds = max(0, min(86_400, try c.decodeIfPresent(Int.self, forKey: .idleTimeoutSeconds) ?? 300))
         self.maxMemoryMB        = max(8, min(512, try c.decodeIfPresent(Int.self, forKey: .maxMemoryMB) ?? 64))
         self.licenseFile        = try c.decodeIfPresent(String.self, forKey: .licenseFile)
@@ -226,6 +233,7 @@ public enum ExtensionBundleTool {
     ///   - readmeURL: Optional README file copied into the bundle root.
     ///   - idleTimeoutSeconds: Idle shutdown timeout in seconds.
     ///   - maxMemoryMB: Memory ceiling in megabytes.
+    ///   - persistentData: Request a private installation directory from compatible supervisors.
     /// - Returns: The validated `ExtensionBundleManifest` written to the bundle.
     /// - Throws: `MacHooError.invalidManifest` on validation failures, or filesystem errors if packing fails.
     public static func pack(
@@ -237,7 +245,8 @@ public enum ExtensionBundleTool {
         licenseURL: URL? = nil,
         readmeURL: URL? = nil,
         idleTimeoutSeconds: Int = 300,
-        maxMemoryMB: Int = 64
+        maxMemoryMB: Int = 64,
+        persistentData: Bool? = nil
     ) throws -> ExtensionBundleManifest {
 
         try plugin.validate()
@@ -294,7 +303,8 @@ public enum ExtensionBundleTool {
             idleTimeoutSeconds: idleTimeoutSeconds,
             maxMemoryMB: maxMemoryMB,
             licenseFile: licenseName,
-            readmeFile: readmeName
+            readmeFile: readmeName,
+            persistentData: persistentData
         )
         try manifest.validate()
 
