@@ -2,7 +2,11 @@
 
 A lightweight, zero-dependency Swift 6 SDK for building macOS 14+ notch, Dynamic Island, Shelf, Menu Bar, Launcher, Action Ring, Lock Screen, and MCP extensions with **live, zero-relaunch hot-reload** and **Ed25519 signed `.machooext` bundles**.
 
-`MacHooSDK` keeps extensions out-of-process over same-user Unix domain sockets (`AF_UNIX`, `0600`, `getpeereid` verified) so plugins can hot-reload in ~1–2 seconds while the host app stays open, cannot crash the host process, and never share memory with host internals.
+`MacHooSDK` runs extensions in separate processes over same-user Unix domain sockets. Edit and
+reload one extension while the host stays open. Build and reload time depends on the project.
+
+**[Build your first extension](docs/first_extension.md)** walks through a battery panel using the
+public SDK, a test harness and an isolated simulator. It includes packaging and validation.
 
 ## Requirements
 
@@ -26,7 +30,7 @@ dependencies: [
 | `MacHooSDK` | Library | Re-exports `MacHooUI` plus `MacHooPlugin`, declarative `@MacHooSetting` / `MacHooDeclarativePlugin`, 13 host surfaces, Media v2 confirmed readback, 28+ default-deny capabilities (Keychain Secrets, OAuth2 PKCE, Global Hotkeys, Window Control, File Dialog, Devices, On-Device AI, Extension Intents), on-demand hibernation, Seatbelt SBPL compiler, telemetry watchdog, Ed25519 signing + signed CRL, and Unix socket IPC |
 | `MacHooSDKTesting` | Library | `MockHostContext`, `MockHostCapabilities`, `MockClock`, `PluginTestHarness`, and 2× `MacHooSnapshotRenderer` with CI `assertCameraKeepoutClearance` |
 | `MacHooSimulator` | Library | `MacHooNotchPreview` and `MacHooSimulatorView` v2 for Hardware Notch, Dynamic Island, and Notchless with interactive event simulation and camera-keepout collision detection |
-| `machoo-dev` | CLI | Live hot-reload watcher, bundler, Ed25519 keygen/signer/verifier, doctor, local installer, logs, and templates (`dev`, `doctor`, `install`, `uninstall`, `logs`, `pack`, `validate`, `keygen`, `sign`, `verify-signature`, `test`, `status`, `init --template`) |
+| `machoo` / `machoo-dev` | CLI | [Standalone projects](docs/projects.md), build, test, preview, inspection, hot reload, packaging, signing and validation |
 | `machoo-sim` | CLI / App | Standalone simulator host listening on a local Unix socket for host-free plugin development |
 | `sdks/python` & `sdks/typescript` | Polyglot Thin Clients | Zero-dependency Python 3 and Node/Bun/TypeScript thin clients speaking `schemas/wire-protocol-v2.schema.json` over same-user `AF_UNIX` NDJSON |
 
@@ -91,7 +95,9 @@ Send output IDs from `AudioDeviceSnapshot.outputDevices` to `.selectOutputDevice
 
 ## Live Hot-Reload (Zero Host Restart)
 
-Write declarative native UI using `MacHooUI` (`MacHooGlassCard`, `MacHooCameraRow`, `MacHooVStack`, `MacHooSparkline`, `MacHooGauge`, `MacHooButton`, `MacHooToggle`, `MacHooSlider`, `MacHooPicker`, `MacHooTextField`, `MacHooDropZone`), implement `captureReloadState()` / `restoreReloadState(_:in:)`, and run `machoo-dev dev`. Every save compiles only your plugin target (~1–2s), hands off state via `SIGUSR1`, and updates the live host surfaces without restarting the host app.
+Write declarative native UI using `MacHooUI`, implement `captureReloadState()` and
+`restoreReloadState(_:in:)`, and run `machoo dev` from a [standalone project](docs/projects.md).
+The watcher rebuilds the runner and affected dependencies. The host remains open during replacement.
 
 ## Signed Distribution (Ed25519 + SHA-256)
 
