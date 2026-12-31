@@ -29,6 +29,11 @@ export declare const MacHooUI: {
   liveTimer(referenceEpochSeconds: number, options?: { style?: string; countingDown?: boolean; fontStyle?: string }): MacHooViewNodeJSON;
   button(id: string, title: string, options?: { symbolName?: string; role?: string; parameters?: Record<string, string> }): MacHooViewNodeJSON;
   copyableCode(text: string, options?: { label?: string; masked?: boolean }): MacHooViewNodeJSON;
+  styled(child: MacHooViewNodeJSON, options?: { minWidth?: number; maxWidth?: number; minHeight?: number; maxHeight?: number; opacity?: number; cornerRadius?: number; clipped?: boolean }): MacHooViewNodeJSON;
+  hoverOverlay(content: MacHooViewNodeJSON, overlay: MacHooViewNodeJSON, options?: { scrimOpacity?: number; transition?: string }): MacHooViewNodeJSON;
+  mediaArtwork(options?: { base64Data?: string; motionReference?: string; size?: number; cornerRadius?: number }): MacHooViewNodeJSON;
+  mediaProgress(clockAnchorEpoch: number, elapsedAtAnchor: number, duration: number, options?: { playbackRate?: number; isPlaying?: boolean; seekActionID?: string }): MacHooViewNodeJSON;
+  link(title: string, url: string, options?: { symbolName?: string }): MacHooViewNodeJSON;
 };
 
 export declare class MacHooClient {
@@ -53,4 +58,5 @@ export declare class MacHooClient {
     kind: string;
     patches: Array<[string, MacHooViewNodeJSON]>;
   }): Promise<MacHooWireEnvelope>;
+  capabilityRequest(capabilityAction: string, args?: Record<string, string>): Promise<MacHooWireEnvelope>;
 }

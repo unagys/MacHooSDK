@@ -20,7 +20,7 @@ public struct MacHooProtocolVersion: Sendable, Hashable, Comparable, CustomStrin
     public let patch: Int
 
     /// The current wire protocol version spoken by this release of `MacHooSDK`.
-    public static let current = MacHooProtocolVersion(major: 1, minor: 5, patch: 0)
+    public static let current = MacHooProtocolVersion(major: 1, minor: 6, patch: 0)
 
     /// Returns the canonical `"MAJOR.MINOR.PATCH"` representation.
     public var description: String {

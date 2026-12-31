@@ -860,3 +860,135 @@ public func MacHooLocalizedTextNode(
     )
 
 }
+
+// MARK: - Universal Styling, Hover, Media & Rich Form Constructors (v2.1)
+
+/// Creates a styled container applying bounded sizing, opacity, continuous corners, tint, border, and clipping.
+public func MacHooStyled(
+    minWidth: Double? = nil,
+    maxWidth: Double? = nil,
+    minHeight: Double? = nil,
+    maxHeight: Double? = nil,
+    opacity: Double = 1.0,
+    cornerRadius: Double? = nil,
+    background: MacHooColorToken? = nil,
+    border: MacHooColorToken? = nil,
+    borderWidth: Double = 0,
+    clipped: Bool = false,
+    @MacHooUIBuilder content: () -> [MacHooViewNode]
+) -> MacHooViewNode {
+
+    let children = content()
+    let body: MacHooViewNode = children.count == 1
+        ? children[0]
+        : .vstack(spacing: 8, alignment: .leading, children: children)
+    return .styled(
+        minWidth: minWidth,
+        maxWidth: maxWidth,
+        minHeight: minHeight,
+        maxHeight: maxHeight,
+        opacity: opacity,
+        cornerRadius: cornerRadius,
+        background: background,
+        border: border,
+        borderWidth: borderWidth,
+        clipped: clipped,
+        child: body
+    )
+
+}
+
+/// Creates a native hover-revealed overlay container rendered on the host with zero IPC on pointer hover.
+public func MacHooHoverOverlay(
+    scrimOpacity: Double = 0.4,
+    transition: MacHooTransitionHint = .smooth,
+    content: () -> MacHooViewNode,
+    overlay: () -> MacHooViewNode
+) -> MacHooViewNode {
+
+    .hoverOverlay(scrimOpacity: scrimOpacity, transition: transition, content: content(), overlay: overlay())
+
+}
+
+/// Creates a native square media artwork node supporting both static cover data and opaque host motion references.
+public func MacHooMediaArtwork(
+    imageData: Data? = nil,
+    motionReference: String? = nil,
+    size: Double = 216,
+    cornerRadius: Double = 12
+) -> MacHooViewNode {
+
+    .mediaArtwork(
+        base64Data: imageData?.base64EncodedString(),
+        motionReference: motionReference,
+        size: size,
+        cornerRadius: cornerRadius
+    )
+
+}
+
+/// Creates a zero-IPC host-driven media progress timeline with optional scrub-to-seek action routing.
+public func MacHooMediaProgress(
+    clockAnchor: Date = Date(),
+    elapsedAtAnchor: Double,
+    duration: Double,
+    playbackRate: Double = 1.0,
+    isPlaying: Bool = true,
+    seekActionID: String? = nil,
+    color: MacHooColorToken? = nil
+) -> MacHooViewNode {
+
+    .mediaProgress(
+        clockAnchorEpoch: clockAnchor.timeIntervalSince1970,
+        elapsedAtAnchor: elapsedAtAnchor,
+        duration: duration,
+        playbackRate: playbackRate,
+        isPlaying: isPlaying,
+        seekActionID: seekActionID,
+        color: color
+    )
+
+}
+
+/// Creates a safe clickable link node restricted to `https`, `http`, `mailto`, and `machoo` URLs.
+public func MacHooLink(
+    _ title: String,
+    url: String,
+    symbolName: String? = "arrow.up.right.square",
+    color: MacHooColorToken? = .accent
+) -> MacHooViewNode {
+
+    .link(title: title, url: url, symbolName: symbolName, color: color)
+
+}
+
+/// Creates a native color picker control bound to `key` and `actionID`.
+public func MacHooColorPicker(
+    key: String,
+    title: String,
+    hexValue: String,
+    actionID: String
+) -> MacHooViewNode {
+
+    .colorPicker(key: key, title: title, hexValue: hexValue, actionID: actionID)
+
+}
+
+/// Creates a native date or time picker control bound to `key` and `actionID`.
+public func MacHooDatePicker(
+    key: String,
+    title: String,
+    date: Date,
+    components: MacHooDatePickerComponents = .dateAndTime,
+    actionID: String
+) -> MacHooViewNode {
+
+    .datePicker(
+        key: key,
+        title: title,
+        epochSeconds: date.timeIntervalSince1970,
+        components: components,
+        actionID: actionID
+    )
+
+}

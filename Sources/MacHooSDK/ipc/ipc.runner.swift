@@ -25,6 +25,8 @@ public final class MacHooOutOfProcessRunner {
     private let generation: UInt64
     private var context: IPCPluginContext?
     private var isStarted = false
+    private var pendingMediaCommands: [String: (CheckedContinuation<MediaCommandResult, any Error>, Task<Void, Never>)] = [:]
+    private var pendingIntentInvocations: [String: (CheckedContinuation<ExtensionIntentResult, any Error>, Task<Void, Never>)] = [:]
 
     // MARK: - Lifecycle
 
@@ -238,6 +240,176 @@ public final class MacHooOutOfProcessRunner {
                 arguments: ["action": snap.rawValue]
             )
         }
+        capabilities.onMediaCommandRequest = { [weak self] request in
+            guard let self else {
+
+                return MediaCommandResult(
+                    requestID: request.requestID,
+                    status: .rejected,
+                    reason: "Out-of-process runner unavailable."
+                )
+
+            }
+            return try await self.dispatchMediaCommandV2(request, pluginID: pluginID)
+        }
+        capabilities.onReadSecret = { [weak self] key in
+            guard let self else { return nil }
+            let resp = try await self.sendCapabilityRPC(
+                pluginID: pluginID,
+                action: "secrets.get",
+                arguments: ["key": key]
+            )
+            struct SecretReadReply: Decodable { let value: String? }
+            return try resp.decode(SecretReadReply.self).value
+        }
+        capabilities.onWriteSecret = { [weak self] value, key in
+            guard let self else { return }
+            _ = try await self.sendCapabilityRPC(
+                pluginID: pluginID,
+                action: "secrets.set",
+                arguments: ["key": key, "value": value]
+            )
+        }
+        capabilities.onDeleteSecret = { [weak self] key in
+            guard let self else { return }
+            _ = try await self.sendCapabilityRPC(
+                pluginID: pluginID,
+                action: "secrets.delete",
+                arguments: ["key": key]
+            )
+        }
+        capabilities.onAuthorizeOAuth = { [weak self] request in
+            guard let self else { return OAuthTokenStatus(providerID: request.providerID, isAuthorized: false) }
+            try request.validate()
+            let resp = try await self.sendCapabilityRPC(
+                pluginID: pluginID,
+                action: "oauth.authorize",
+                arguments: [
+                    "providerID": request.providerID,
+                    "authorizationURL": request.authorizationURL,
+                    "tokenURL": request.tokenURL,
+                    "clientID": request.clientID,
+                    "scopes": request.scopes.joined(separator: " "),
+                    "callbackScheme": request.callbackScheme
+                ],
+                timeoutSeconds: 60.0
+            )
+            return try resp.decode(OAuthTokenStatus.self)
+        }
+        capabilities.onOAuthStatus = { [weak self] providerID in
+            guard let self else { return OAuthTokenStatus(providerID: providerID, isAuthorized: false) }
+            let resp = try await self.sendCapabilityRPC(
+                pluginID: pluginID,
+                action: "oauth.status",
+                arguments: ["providerID": providerID]
+            )
+            return try resp.decode(OAuthTokenStatus.self)
+        }
+        capabilities.onRevokeOAuth = { [weak self] providerID in
+            guard let self else { return }
+            _ = try await self.sendCapabilityRPC(
+                pluginID: pluginID,
+                action: "oauth.revoke",
+                arguments: ["providerID": providerID]
+            )
+        }
+        capabilities.onQueryActiveWindow = { [weak self] in
+            guard let self else { return nil }
+            let resp = try await self.sendCapabilityRPC(
+                pluginID: pluginID,
+                action: "window.active",
+                arguments: [:]
+            )
+            guard let json = resp.payloadJSON, json != "null" else { return nil }
+            return try resp.decode(WindowFrameSnapshot?.self)
+        }
+        capabilities.onPresentFileDialog = { [weak self] request in
+            guard let self else { return FileDialogResult(cancelled: true) }
+            var args: [String: String] = [
+                "mode": request.mode,
+                "prompt": request.prompt,
+                "allowsMultiple": request.allowsMultipleSelection ? "true" : "false",
+                "canChooseDirectories": request.canChooseDirectories ? "true" : "false",
+                "allowedTypes": request.allowedContentTypes.joined(separator: ",")
+            ]
+            if let suggested = request.suggestedFileName { args["suggestedFileName"] = suggested }
+            let resp = try await self.sendCapabilityRPC(
+                pluginID: pluginID,
+                action: "fileDialog.pick",
+                arguments: args,
+                timeoutSeconds: 60.0
+            )
+            return try resp.decode(FileDialogResult.self)
+        }
+        capabilities.onRunAIAssist = { [weak self] request in
+            guard let self else { return AIAssistResponse(outputText: "", isOnDevice: false) }
+            try request.validate()
+            let resp = try await self.sendCapabilityRPC(
+                pluginID: pluginID,
+                action: "ai.assist",
+                arguments: [
+                    "task": request.task.rawValue,
+                    "inputText": request.inputText,
+                    "labels": request.labels.joined(separator: "\u{1F}")
+                ],
+                timeoutSeconds: 30.0
+            )
+            return try resp.decode(AIAssistResponse.self)
+        }
+        capabilities.onInvokeExtensionIntent = { [weak self] invocation in
+            guard let self else {
+
+                return ExtensionIntentResult(
+                    invocationID: invocation.invocationID,
+                    pluginID: invocation.targetPluginID,
+                    intentID: invocation.intentID,
+                    isError: true,
+                    errorMessage: "Out-of-process runner unavailable."
+                )
+
+            }
+            return try await self.dispatchExtensionIntent(invocation, pluginID: pluginID)
+        }
+        capabilities.onPostNotification = { [weak self] request in
+            guard let self else { return }
+            try request.validate()
+            var args: [String: String] = [
+                "id": request.id,
+                "title": request.title,
+                "body": request.body
+            ]
+            if let subtitle = request.subtitle { args["subtitle"] = subtitle }
+            if let cue = request.soundCue { args["soundCue"] = cue.rawValue }
+            if !request.actionIDs.isEmpty { args["actionIDs"] = request.actionIDs.joined(separator: ",") }
+            _ = try await self.sendCapabilityRPC(
+                pluginID: pluginID,
+                action: "notification.post",
+                arguments: args
+            )
+        }
+        capabilities.onOpenURL = { [weak self] url in
+            guard let self else { return }
+            _ = try await self.sendCapabilityRPC(
+                pluginID: pluginID,
+                action: "system.openURL",
+                arguments: ["url": url.absoluteString]
+            )
+        }
+        capabilities.onOpenApplication = { [weak self] bundleID in
+            guard let self else { return }
+            _ = try await self.sendCapabilityRPC(
+                pluginID: pluginID,
+                action: "system.openApp",
+                arguments: ["bundleID": bundleID]
+            )
+        }
+        capabilities.onPlaySoundCue = { [weak self] cue in
+            try? self?.sendCapabilityRequest(
+                pluginID: pluginID,
+                action: "audioCue.play",
+                arguments: ["cue": cue.rawValue]
+            )
+        }
 
         let bridgeContext = IPCPluginContext(
             pluginID: manifest.id,
@@ -249,6 +421,9 @@ public final class MacHooOutOfProcessRunner {
 
         client.onMessage = { [weak self] message in
             self?.handleIncoming(message)
+        }
+        client.onDisconnect = { [weak self] in
+            self?.failAllPendingCorrelations(reason: "Host IPC socket disconnected.")
         }
 
         let handshake = HandshakePayload(
@@ -369,6 +544,7 @@ public final class MacHooOutOfProcessRunner {
 
         }
 
+        failAllPendingCorrelations(reason: "Out-of-process runner stopped.")
         client.disconnect()
         context = nil
 
@@ -389,6 +565,304 @@ public final class MacHooOutOfProcessRunner {
                 )
             )
         )
+
+    }
+
+    private func sendCapabilityRPC(
+        pluginID: String,
+        action: String,
+        arguments: [String: String],
+        timeoutSeconds: Double = 10.0
+    ) async throws -> CapabilityResponsePayload {
+
+        let message = MacHooWireMessage(
+            payload: .capabilityRequest(
+                CapabilityRequestPayload(
+                    pluginID: pluginID,
+                    capabilityAction: action,
+                    arguments: arguments
+                )
+            )
+        )
+        let reply = try await client.sendRequest(message, timeoutSeconds: timeoutSeconds)
+        switch reply.payload {
+        case .capabilityResponse(let resp):
+            if resp.accepted {
+
+                return resp
+
+            }
+            throw MacHooError.invalidWirePayload(
+                reason: resp.errorMessage ?? "Host rejected capability '\(action)'."
+            )
+        case .ack(let ack):
+            if ack.accepted {
+
+                return CapabilityResponsePayload(
+                    inReplyTo: ack.inReplyTo,
+                    pluginID: pluginID,
+                    accepted: true,
+                    payloadJSON: ack.message
+                )
+
+            }
+            throw MacHooError.invalidWirePayload(
+                reason: ack.message ?? "Host rejected capability '\(action)'."
+            )
+        case .error(let err):
+            throw MacHooError.invalidWirePayload(reason: "\(err.code.rawValue): \(err.message)")
+        default:
+            throw MacHooError.invalidWirePayload(reason: "Unexpected reply frame for capability '\(action)'.")
+        }
+
+    }
+
+    private func dispatchMediaCommandV2(
+        _ request: MediaCommandRequest,
+        pluginID: String
+    ) async throws -> MediaCommandResult {
+
+        var args: [String: String] = ["requestID": request.requestID]
+        if let expectedTrack = request.expectedTrackID { args["expectedTrackID"] = expectedTrack }
+        if let expectedSession = request.expectedSessionID { args["expectedSessionID"] = expectedSession }
+
+        switch request.action {
+        case .playPause:
+            args["command"] = "playPause"
+        case .nextTrack:
+            args["command"] = "nextTrack"
+        case .previousTrack:
+            args["command"] = "previousTrack"
+        case .seek(let seconds):
+            args["command"] = "seek"
+            args["seconds"] = String(seconds)
+        case .setVolume(let volume):
+            args["command"] = "setVolume"
+            args["volume"]  = String(volume)
+        case .setRepeatMode(let mode):
+            args["command"] = "setRepeatMode"
+            args["mode"]    = mode.rawValue
+        case .setShuffle(let enabled):
+            args["command"] = "setShuffle"
+            args["enabled"] = enabled ? "true" : "false"
+        case .setFavorite(let enabled):
+            args["command"] = "setFavorite"
+            args["enabled"] = enabled ? "true" : "false"
+        case .playQueueItem(let id):
+            args["command"] = "playQueueItem"
+            args["itemID"]  = id
+        case .selectOutputDevice(let id):
+            args["command"]  = "selectOutputDevice"
+            args["deviceID"] = id
+        }
+
+        let wire = MacHooWireMessage(
+            payload: .capabilityRequest(
+                CapabilityRequestPayload(
+                    pluginID: pluginID,
+                    capabilityAction: "media.command",
+                    arguments: args
+                )
+            )
+        )
+
+        return try await withCheckedThrowingContinuation { continuation in
+
+            let reqID = request.requestID
+            let timer = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(10), tolerance: .milliseconds(200))
+                guard !Task.isCancelled, let self,
+                      let (pending, _) = self.pendingMediaCommands.removeValue(forKey: reqID)
+                else { return }
+                pending.resume(
+                    returning: MediaCommandResult(
+                        requestID: reqID,
+                        status: .timedOut,
+                        reason: "Timed out waiting for host media readback."
+                    )
+                )
+            }
+            pendingMediaCommands[reqID] = (continuation, timer)
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+
+                    let ackReply = try await self.client.sendRequest(wire, timeoutSeconds: 5.0)
+                    switch ackReply.payload {
+                    case .error(let err):
+                        if let (pending, task) = self.pendingMediaCommands.removeValue(forKey: reqID) {
+
+                            task.cancel()
+                            pending.resume(
+                                returning: MediaCommandResult(
+                                    requestID: reqID,
+                                    status: .rejected,
+                                    reason: err.message
+                                )
+                            )
+
+                        }
+                    case .capabilityResponse(let resp) where !resp.accepted:
+                        if let (pending, task) = self.pendingMediaCommands.removeValue(forKey: reqID) {
+
+                            task.cancel()
+                            pending.resume(
+                                returning: MediaCommandResult(
+                                    requestID: reqID,
+                                    status: .rejected,
+                                    reason: resp.errorMessage ?? "Media command rejected."
+                                )
+                            )
+
+                        }
+                    default:
+                        break
+                    }
+
+                } catch {
+
+                    if let (pending, task) = self.pendingMediaCommands.removeValue(forKey: reqID) {
+
+                        task.cancel()
+                        pending.resume(throwing: error)
+
+                    }
+
+                }
+            }
+
+        }
+
+    }
+
+    private func dispatchExtensionIntent(
+        _ invocation: ExtensionIntentInvocation,
+        pluginID: String
+    ) async throws -> ExtensionIntentResult {
+
+        var args: [String: String] = [
+            "invocationID": invocation.invocationID,
+            "targetPluginID": invocation.targetPluginID,
+            "intentID": invocation.intentID,
+            "payloadJSON": invocation.payloadJSON
+        ]
+        if let leaseToken = invocation.leaseToken { args["leaseToken"] = leaseToken }
+
+        let wire = MacHooWireMessage(
+            payload: .capabilityRequest(
+                CapabilityRequestPayload(
+                    pluginID: pluginID,
+                    capabilityAction: "extensionIntent.invoke",
+                    arguments: args
+                )
+            )
+        )
+
+        return try await withCheckedThrowingContinuation { continuation in
+
+            let invID = invocation.invocationID
+            let timer = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(15), tolerance: .milliseconds(250))
+                guard !Task.isCancelled, let self,
+                      let (pending, _) = self.pendingIntentInvocations.removeValue(forKey: invID)
+                else { return }
+                pending.resume(
+                    returning: ExtensionIntentResult(
+                        invocationID: invID,
+                        pluginID: invocation.targetPluginID,
+                        intentID: invocation.intentID,
+                        isError: true,
+                        errorMessage: "Timed out waiting for extension intent result."
+                    )
+                )
+            }
+            pendingIntentInvocations[invID] = (continuation, timer)
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+
+                    let ackReply = try await self.client.sendRequest(wire, timeoutSeconds: 5.0)
+                    switch ackReply.payload {
+                    case .error(let err):
+                        if let (pending, task) = self.pendingIntentInvocations.removeValue(forKey: invID) {
+
+                            task.cancel()
+                            pending.resume(
+                                returning: ExtensionIntentResult(
+                                    invocationID: invID,
+                                    pluginID: invocation.targetPluginID,
+                                    intentID: invocation.intentID,
+                                    isError: true,
+                                    errorMessage: err.message
+                                )
+                            )
+
+                        }
+                    case .capabilityResponse(let resp) where !resp.accepted:
+                        if let (pending, task) = self.pendingIntentInvocations.removeValue(forKey: invID) {
+
+                            task.cancel()
+                            pending.resume(
+                                returning: ExtensionIntentResult(
+                                    invocationID: invID,
+                                    pluginID: invocation.targetPluginID,
+                                    intentID: invocation.intentID,
+                                    isError: true,
+                                    errorMessage: resp.errorMessage ?? "Extension intent rejected."
+                                )
+                            )
+
+                        }
+                    default:
+                        break
+                    }
+
+                } catch {
+
+                    if let (pending, task) = self.pendingIntentInvocations.removeValue(forKey: invID) {
+
+                        task.cancel()
+                        pending.resume(throwing: error)
+
+                    }
+
+                }
+            }
+
+        }
+
+    }
+
+    private func failAllPendingCorrelations(reason: String) {
+
+        let media = pendingMediaCommands
+        pendingMediaCommands.removeAll()
+        for (reqID, (continuation, timer)) in media {
+
+            timer.cancel()
+            continuation.resume(
+                returning: MediaCommandResult(requestID: reqID, status: .rejected, reason: reason)
+            )
+
+        }
+
+        let intents = pendingIntentInvocations
+        pendingIntentInvocations.removeAll()
+        for (invID, (continuation, timer)) in intents {
+
+            timer.cancel()
+            continuation.resume(
+                returning: ExtensionIntentResult(
+                    invocationID: invID,
+                    pluginID: plugin.manifest.id,
+                    isError: true,
+                    errorMessage: reason
+                )
+            )
+
+        }
 
     }
 
@@ -423,9 +897,9 @@ public final class MacHooOutOfProcessRunner {
                 await stop(preparingForReload: true)
             }
 
-        case .ack, .error, .handshake, .activityUpsert, .activityDismiss, .capabilityRequest, .reloadNotice,
-             .surfaceUpsert, .surfacePatch, .surfaceDismiss, .contributionSync, .mcpResult,
-             .reloadSaveState, .launcherResult, .extensionIntentResult:
+        case .ack, .error, .handshake, .activityUpsert, .activityDismiss, .capabilityRequest,
+             .capabilityResponse, .reloadNotice, .surfaceUpsert, .surfacePatch, .surfaceDismiss,
+             .contributionSync, .mcpResult, .reloadSaveState, .launcherResult, .extensionIntentResult:
             break
         }
 
@@ -589,6 +1063,12 @@ public final class MacHooOutOfProcessRunner {
         case .mediaCommandResult:
             if let value = try? event.decode(MediaCommandResult.self) {
 
+                if let (continuation, timer) = pendingMediaCommands.removeValue(forKey: value.requestID) {
+
+                    timer.cancel()
+                    continuation.resume(returning: value)
+
+                }
                 capabilities.pushMediaCommandResult(value)
 
             }
@@ -616,6 +1096,17 @@ public final class MacHooOutOfProcessRunner {
                 capabilities.pushExtensionIntent(value)
 
             }
+        case .extensionIntentResult:
+            if let value = try? event.decode(ExtensionIntentResult.self),
+               let (continuation, timer) = pendingIntentInvocations.removeValue(forKey: value.invocationID)
+            {
+
+                timer.cancel()
+                continuation.resume(returning: value)
+
+            }
+        case .capabilityResponse:
+            break
         }
 
     }

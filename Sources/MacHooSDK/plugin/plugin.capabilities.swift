@@ -196,6 +196,12 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
     /// Permits observing word-timed lyrics and romanization snapshots for active media playback.
     case mediaLyrics
 
+    /// Permits playing bounded host-mediated semantic audio feedback cues.
+    case audioCue
+
+    /// Permits asking the host to open validated external URLs or launch apps by bundle identifier.
+    case openURL
+
     // MARK: - Identifiable
 
     /// Returns the stable permission identifier matching `rawValue`.
@@ -246,6 +252,8 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
         case .aiAssist:          "On-Device AI Assist"
         case .extensionIntents:  "Extension Intents"
         case .mediaLyrics:       "Timed Media Lyrics"
+        case .audioCue:          "Audio Cues"
+        case .openURL:           "Open Links & Apps"
         }
 
     }

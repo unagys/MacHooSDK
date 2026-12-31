@@ -50,11 +50,14 @@ public enum MacHooUIValidationLimits {
     /// Maximum keyed replacements permitted in a single `MacHooNodePatch` batch.
     public static let maxPatchesPerBatch  = 32
 
-    /// Maximum word-timed lyric lines carried in a single `.timedLyrics` node (`256`).
-    public static let maxLyricLines       = 256
+    /// Maximum word-timed lyric lines carried in a single `.timedLyrics` node (`400`).
+    public static let maxLyricLines        = 400
 
     /// Maximum timed word spans permitted inside one lyric line (`64`).
     public static let maxWordsPerLyricLine = 64
+
+    /// Maximum right-click menu entries attached to a `.contextMenu` node (`16`).
+    public static let maxContextMenuItems  = 16
 
     // MARK: - Numeric Bounds
 
@@ -597,5 +600,75 @@ public struct MacHooTimedLyricLine: Sendable, Hashable, Codable, Identifiable {
         self.words        = words
 
     }
+
+}
+
+// MARK: - Context Menu & Date Picker Tokens (v2.1)
+
+/// Describes a single native macOS context menu action item attached to a `.contextMenu` node.
+public struct MacHooMenuItem: Sendable, Hashable, Codable, Identifiable {
+
+    // MARK: - Properties
+
+    /// Stable item identifier within the enclosing menu.
+    public let id: String
+
+    /// Human-readable menu item title.
+    public let title: String
+
+    /// Optional SF Symbol name rendered beside `title`.
+    public let symbolName: String?
+
+    /// Semantic action prominence (`.standard`, `.primary`, or `.destructive`).
+    public let role: MacHooActionRole
+
+    /// Action identifier dispatched back to the plugin when clicked.
+    public let actionID: String
+
+    /// Optional string key-value parameters forwarded alongside `actionID`.
+    public let parameters: [String: String]
+
+    // MARK: - Lifecycle
+
+    /// Creates a native context menu item descriptor.
+    ///
+    /// - Parameters:
+    ///   - id: Unique menu item identifier within the enclosing menu.
+    ///   - title: Menu title between `1` and `128` characters.
+    ///   - symbolName: Optional SF Symbol name; defaults to `nil`.
+    ///   - role: Semantic prominence; defaults to `.standard`.
+    ///   - actionID: Action identifier dispatched on click.
+    ///   - parameters: Optional string parameters; defaults to `[:]`.
+    public init(
+        id: String,
+        title: String,
+        symbolName: String? = nil,
+        role: MacHooActionRole = .standard,
+        actionID: String,
+        parameters: [String: String] = [:]
+    ) {
+
+        self.id         = id
+        self.title      = title
+        self.symbolName = symbolName
+        self.role       = role
+        self.actionID   = actionID
+        self.parameters = parameters
+
+    }
+
+}
+
+/// Selects which date and time components a declarative `.datePicker` displays.
+public enum MacHooDatePickerComponents: String, CaseIterable, Sendable, Hashable, Codable {
+
+    /// Displays calendar date controls only.
+    case date
+
+    /// Displays clock hour and minute controls only.
+    case time
+
+    /// Displays both calendar date and clock time controls.
+    case dateAndTime
 
 }

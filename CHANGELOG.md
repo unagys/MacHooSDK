@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.1.0
+
+- **Correlated Request-Response IPC (`capability.response`, wire `1.6.0`):**
+  - Added `CapabilityResponsePayload` (`capability.response`), `MacHooIPCClient.sendRequest(_:timeoutSeconds:)` with bounded timeouts and disconnect cleanup, `MacHooIPCServer.onCapabilityRequestWithResponse`, and forward-compatible `WireErrorCode` cases (`.rateLimited`, `.unauthorizedCapability`, `.timeout`, `.unknown`).
+  - Wired every out-of-process Power Capability in `MacHooOutOfProcessRunner`: `media.sendCommand(_:)` (correlated confirmed readback), `secrets` (`get`/`set`/`delete`), `oauth` (`authorize`/`status`/`revoke`), `windowControl.activeWindowFrame()`, `fileDialog.presentFileDialog(_:)`, `aiAssist.run(_:)`, and `extensionIntents.invokeIntent(_:)` (correlated `extensionIntentResult`).
+  - Added host-mediated `notifications.postNotification(_:)`, `system.openURL(_:)`, `system.openApplication(bundleID:)`, and `haptics.playSoundCue(_:)` (`AudioCueStyle`) with default-deny `.openURL` and `.audioCue` permissions.
+- **Universal `MacHooUI` v2.1 Nodes & Full Surface Simulator:**
+  - Added 8 universal declarative nodes: `.styled`, `.hoverOverlay` (zero-IPC host hover reveal), `.mediaArtwork` (static + opaque host motion artwork reference), `.mediaProgress` (zero-IPC scrubbable timeline), `.contextMenu`, `.link`, `.colorPicker`, and `.datePicker` with fluent modifiers and strict bounds/scheme validation.
+  - Added full native `MacHooNodeRendererView` inside `MacHooSimulator` (`machoo-sim`) rendering live `activeSurfaces` across all 10 surface kinds alongside Media, Lyrics, Device, and Hotkey simulation triggers.
+- **CLI Hardening, CRL Tooling, Testing & Polyglot Parity:**
+  - Hardened `machoo-dev keygen --output` with POSIX `O_CREAT|O_EXCL|O_NOFOLLOW` mode `0600` atomic creation (closing the temp-file permission race), added `machoo-dev crl sign|verify`, added `--activation` / `--trigger` / `--idle-timeout` to `machoo-dev pack`, and added `--template widget|panel|settings|ondemand` + `--layout 5file` to `machoo-dev init`.
+  - Completed `MockHostCapabilities` recording, stubs, and `simulate*` helpers across all v2.0/v2.1 capabilities and updated Python and TypeScript thin SDKs to wire `1.6.0`.
+
 ## 2.0.0
 
 - **v1.2 Surfaces, Power Capabilities & Media Control v2:**

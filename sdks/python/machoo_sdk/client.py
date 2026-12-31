@@ -10,7 +10,7 @@ import stat
 import uuid
 from typing import Any
 
-PROTOCOL_VERSION = "1.5.0"
+PROTOCOL_VERSION = "1.6.0"
 MAX_FRAME_BYTES = 1_048_576
 
 
@@ -154,4 +154,22 @@ class MacHooClient:
                     for target_id, replacement in patches
                 ],
             },
+        )
+
+    def capability_request(
+        self,
+        capability_action: str,
+        arguments: dict[str, str] | None = None,
+        *,
+        expect_reply: bool = True,
+    ) -> dict[str, Any]:
+        """Invokes a host-mediated capability RPC and returns the correlated ack, error, or capability.response."""
+        return self.send(
+            "capability.request",
+            {
+                "pluginID": self.plugin_id,
+                "capabilityAction": capability_action,
+                "arguments": arguments or {},
+            },
+            expect_reply=expect_reply,
         )

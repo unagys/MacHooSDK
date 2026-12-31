@@ -263,6 +263,28 @@ public protocol SystemEventsCapability: AnyObject {
     /// Emits when battery state changes significantly.
     var onBatteryChanged: MacHooSignal<SystemBatterySnapshot> { get }
 
+    /// Requests that the host open a validated external URL (`https`, `http`, `mailto`, or `machoo`).
+    ///
+    /// - Parameter url: Safe URL to open via the host workspace.
+    func openURL(_ url: URL) async throws
+
+    /// Requests that the host launch or activate an installed application by reverse-DNS bundle identifier.
+    ///
+    /// - Parameter bundleID: Reverse-DNS macOS bundle identifier (for example `"com.apple.Calendar"`).
+    func openApplication(bundleID: String) async throws
+
+}
+
+// MARK: - SystemEventsCapability Defaults
+
+public extension SystemEventsCapability {
+
+    /// Default no-op fallback preserving source compatibility for custom host conformers.
+    func openURL(_ url: URL) async throws {}
+
+    /// Default no-op fallback preserving source compatibility for custom host conformers.
+    func openApplication(bundleID: String) async throws {}
+
 }
 
 // MARK: - Notification Bridge Capability
@@ -404,6 +426,11 @@ public protocol NotificationBridgeCapability: AnyObject {
     /// - Throws: Any host or IPC error if the action is rejected or fails to dispatch.
     func respond(to requestID: String, actionID: String) async throws
 
+    /// Requests that the host post a local user notification on behalf of this plugin.
+    ///
+    /// - Parameter request: Validated local notification request payload.
+    func postNotification(_ request: LocalNotificationRequest) async throws
+
 }
 
 // MARK: - NotificationBridgeCapability Defaults
@@ -422,6 +449,9 @@ public extension NotificationBridgeCapability {
         try await respond(to: requestID, instanceToken: nil, actionID: actionID)
 
     }
+
+    /// Default no-op fallback preserving source compatibility for custom host conformers.
+    func postNotification(_ request: LocalNotificationRequest) async throws {}
 
 }
 
@@ -832,7 +862,7 @@ public enum HapticFeedbackStyle: String, CaseIterable, Sendable, Hashable, Codab
 
 }
 
-/// Provides host-mediated trackpad haptic feedback for plugins.
+/// Provides host-mediated trackpad haptic and semantic audio cue feedback for plugins.
 @MainActor
 public protocol HapticsCapability: AnyObject {
 
@@ -840,6 +870,20 @@ public protocol HapticsCapability: AnyObject {
     ///
     /// - Parameter style: The haptic feedback style to perform.
     func play(_ style: HapticFeedbackStyle)
+
+    /// Plays a semantic system audio cue through the host without loading an audio engine inside the plugin.
+    ///
+    /// - Parameter cue: Semantic sound cue style to play.
+    func playSoundCue(_ cue: AudioCueStyle)
+
+}
+
+// MARK: - HapticsCapability Defaults
+
+public extension HapticsCapability {
+
+    /// Default no-op fallback preserving source compatibility for custom host conformers.
+    func playSoundCue(_ cue: AudioCueStyle) {}
 
 }
 
@@ -1149,6 +1193,12 @@ public final class DefaultHostCapabilities:
     /// Emits when `pushBattery(_:)` delivers a battery snapshot.
     public let onBatteryChanged = MacHooSignal<SystemBatterySnapshot>()
 
+    /// The hook invoked by `openURL(_:)`.
+    public var onOpenURL: (@MainActor (URL) async throws -> Void)?
+
+    /// The hook invoked by `openApplication(bundleID:)`.
+    public var onOpenApplication: (@MainActor (String) async throws -> Void)?
+
     // MARK: - Notification Bridge Signals & Hooks
 
     /// Emits when `pushNotificationRequest(_:)` forwards an interactive request.
@@ -1162,6 +1212,9 @@ public final class DefaultHostCapabilities:
 
     /// The preferred notification response hook receiving `(requestID, instanceToken, actionID)`.
     public var onRespondToRequestWithToken: (@MainActor (String, String?, String) async throws -> Void)?
+
+    /// The hook invoked by `postNotification(_:)`.
+    public var onPostNotification: (@MainActor (LocalNotificationRequest) async throws -> Void)?
 
     // MARK: - Transfer Signals & Hooks
 
@@ -1255,6 +1308,9 @@ public final class DefaultHostCapabilities:
 
     /// The hook invoked by `play(_:)`.
     public var onHaptic: (@MainActor (HapticFeedbackStyle) -> Void)?
+
+    /// The hook invoked by `playSoundCue(_:)`.
+    public var onPlaySoundCue: (@MainActor (AudioCueStyle) -> Void)?
 
     // MARK: - VPN & Network State, Signals & Hooks
 
@@ -1676,6 +1732,45 @@ public final class DefaultHostCapabilities:
     public func play(_ style: HapticFeedbackStyle) {
 
         onHaptic?(style)
+
+    }
+
+    /// Invokes `onPlaySoundCue` with `cue`.
+    ///
+    /// - Parameter cue: Semantic sound cue to play.
+    public func playSoundCue(_ cue: AudioCueStyle) {
+
+        onPlaySoundCue?(cue)
+
+    }
+
+    /// Validates `url` and forwards to `onOpenURL`.
+    ///
+    /// - Parameter url: Safe external URL (`https`, `http`, `mailto`, or `machoo`).
+    public func openURL(_ url: URL) async throws {
+
+        try MacHooViewNode.validateSafeExternalURL(url.absoluteString)
+        if let onOpenURL { try await onOpenURL(url) }
+
+    }
+
+    /// Validates `bundleID` and forwards to `onOpenApplication`.
+    ///
+    /// - Parameter bundleID: Reverse-DNS application bundle identifier.
+    public func openApplication(bundleID: String) async throws {
+
+        try MacHooViewNode.validateBundleIdentifier(bundleID)
+        if let onOpenApplication { try await onOpenApplication(bundleID) }
+
+    }
+
+    /// Validates `request` and forwards to `onPostNotification`.
+    ///
+    /// - Parameter request: Local notification request descriptor.
+    public func postNotification(_ request: LocalNotificationRequest) async throws {
+
+        try request.validate()
+        if let onPostNotification { try await onPostNotification(request) }
 
     }
 

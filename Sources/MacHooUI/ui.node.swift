@@ -187,6 +187,73 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
         lineLimit: Int? = nil
     )
 
+    // MARK: - Universal Styling, Hover Reveal, Media Surfaces & Rich Controls (v2.1)
+
+    /// Wraps a child node with bounded sizing, opacity, continuous corners, background tint, border, and clipping.
+    case styled(
+        minWidth: Double? = nil,
+        maxWidth: Double? = nil,
+        minHeight: Double? = nil,
+        maxHeight: Double? = nil,
+        opacity: Double = 1.0,
+        cornerRadius: Double? = nil,
+        background: MacHooColorToken? = nil,
+        border: MacHooColorToken? = nil,
+        borderWidth: Double = 0,
+        clipped: Bool = false,
+        child: MacHooViewNode
+    )
+
+    /// Reveals `overlay` above `content` with an optional dark scrim on pointer hover using native render-server motion (zero IPC on hover).
+    case hoverOverlay(
+        scrimOpacity: Double = 0.4,
+        transition: MacHooTransitionHint = .smooth,
+        content: MacHooViewNode,
+        overlay: MacHooViewNode
+    )
+
+    /// Renders square cover art with an optional opaque host `motionReference` for live animated artwork inside a clipped mask.
+    case mediaArtwork(
+        base64Data: String? = nil,
+        motionReference: String? = nil,
+        size: Double = 216,
+        cornerRadius: Double = 12
+    )
+
+    /// Renders a host-driven scrubbable media timeline advancing on the host clock without per-second IPC frames.
+    case mediaProgress(
+        clockAnchorEpoch: Double,
+        elapsedAtAnchor: Double,
+        duration: Double,
+        playbackRate: Double = 1.0,
+        isPlaying: Bool = true,
+        seekActionID: String? = nil,
+        color: MacHooColorToken? = nil
+    )
+
+    /// Attaches a native macOS right-click context menu (`1...16` items) to a child subtree.
+    case contextMenu(items: [MacHooMenuItem], child: MacHooViewNode)
+
+    /// Renders a clickable native link restricted to safe URL schemes (`https`, `http`, `mailto`, `machoo`).
+    case link(
+        title: String,
+        url: String,
+        symbolName: String? = nil,
+        color: MacHooColorToken? = nil
+    )
+
+    /// Renders a native color picker control bound to `key` and `actionID` returning `#RRGGBB` or `#RRGGBBAA`.
+    case colorPicker(key: String, title: String, hexValue: String, actionID: String)
+
+    /// Renders a native date or time picker control bound to `key` and `actionID` returning Unix epoch seconds.
+    case datePicker(
+        key: String,
+        title: String,
+        epochSeconds: Double,
+        components: MacHooDatePickerComponents = .dateAndTime,
+        actionID: String
+    )
+
     // MARK: - Fluent Modifiers
 
     /// Returns a copy wrapped with uniform padding on all four edges.
@@ -232,6 +299,96 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
     public func transition(_ hint: MacHooTransitionHint) -> MacHooViewNode {
 
         .animated(hint: hint, child: self)
+
+    }
+
+    /// Returns a copy wrapped with bounded frame constraints.
+    ///
+    /// - Parameters:
+    ///   - minWidth: Optional minimum width in points (`0...1_200`).
+    ///   - maxWidth: Optional maximum width in points (`0...1_200`).
+    ///   - minHeight: Optional minimum height in points (`0...1_200`).
+    ///   - maxHeight: Optional maximum height in points (`0...1_200`).
+    ///
+    /// - Returns: A `.styled(...)` node wrapping `self`.
+    public func frame(
+        minWidth: Double? = nil,
+        maxWidth: Double? = nil,
+        minHeight: Double? = nil,
+        maxHeight: Double? = nil
+    ) -> MacHooViewNode {
+
+        .styled(
+            minWidth: minWidth,
+            maxWidth: maxWidth,
+            minHeight: minHeight,
+            maxHeight: maxHeight,
+            child: self
+        )
+
+    }
+
+    /// Returns a copy with opacity applied within `0...1`.
+    ///
+    /// - Parameter value: Opacity factor within `0...1`.
+    ///
+    /// - Returns: A `.styled(opacity:child:)` node wrapping `self`.
+    public func opacity(_ value: Double) -> MacHooViewNode {
+
+        .styled(opacity: value, child: self)
+
+    }
+
+    /// Returns a copy backed by a semantic color token and optional continuous corner radius.
+    ///
+    /// - Parameters:
+    ///   - color: Background semantic color token.
+    ///   - cornerRadius: Optional continuous corner radius in points (`0...256`).
+    ///
+    /// - Returns: A `.styled(cornerRadius:background:clipped:child:)` node wrapping `self`.
+    public func background(_ color: MacHooColorToken, cornerRadius: Double? = nil) -> MacHooViewNode {
+
+        .styled(cornerRadius: cornerRadius, background: color, clipped: cornerRadius != nil, child: self)
+
+    }
+
+    /// Returns a copy clipped to a continuous rounded rectangle.
+    ///
+    /// - Parameter cornerRadius: Continuous corner radius in points (`0...256`).
+    ///
+    /// - Returns: A `.styled(cornerRadius:clipped:child:)` node wrapping `self`.
+    public func clipped(cornerRadius: Double = 12) -> MacHooViewNode {
+
+        .styled(cornerRadius: cornerRadius, clipped: true, child: self)
+
+    }
+
+    /// Returns a copy that reveals `overlay` on pointer hover using native render-server motion.
+    ///
+    /// - Parameters:
+    ///   - scrimOpacity: Dark scrim opacity within `0...0.85`; defaults to `0.4`.
+    ///   - transition: Native transition hint; defaults to `.smooth`.
+    ///   - overlay: Subtree revealed on hover.
+    ///
+    /// - Returns: A `.hoverOverlay(...)` node wrapping `self`.
+    public func hoverOverlay(
+        scrimOpacity: Double = 0.4,
+        transition: MacHooTransitionHint = .smooth,
+        overlay: MacHooViewNode
+    ) -> MacHooViewNode {
+
+        .hoverOverlay(scrimOpacity: scrimOpacity, transition: transition, content: self, overlay: overlay)
+
+    }
+
+    /// Returns a copy with a native macOS right-click context menu attached.
+    ///
+    /// - Parameter items: Ordered menu items (`1...16`).
+    ///
+    /// - Returns: A `.contextMenu(items:child:)` node wrapping `self`.
+    public func contextMenu(_ items: [MacHooMenuItem]) -> MacHooViewNode {
+
+        .contextMenu(items: items, child: self)
 
     }
 
@@ -742,6 +899,147 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
 
             }
 
+        case .styled(
+            let minWidth, let maxWidth, let minHeight, let maxHeight,
+            let opacity, let cornerRadius, let background, let border,
+            let borderWidth, _, let child
+        ):
+            if let minWidth { try Self.validateFinite(minWidth, name: "styled minWidth", range: 0...1_200) }
+            if let maxWidth { try Self.validateFinite(maxWidth, name: "styled maxWidth", range: 0...1_200) }
+            if let minWidth, let maxWidth, minWidth > maxWidth {
+
+                throw .invalidPayload(reason: "styled minWidth must not exceed maxWidth.")
+
+            }
+            if let minHeight { try Self.validateFinite(minHeight, name: "styled minHeight", range: 0...1_200) }
+            if let maxHeight { try Self.validateFinite(maxHeight, name: "styled maxHeight", range: 0...1_200) }
+            if let minHeight, let maxHeight, minHeight > maxHeight {
+
+                throw .invalidPayload(reason: "styled minHeight must not exceed maxHeight.")
+
+            }
+            try Self.validateFinite(opacity, name: "styled opacity", range: 0...1)
+            if let cornerRadius { try Self.validateFinite(cornerRadius, name: "styled cornerRadius", range: 0...256) }
+            try background?.validate()
+            try border?.validate()
+            try Self.validateFinite(borderWidth, name: "styled borderWidth", range: 0...12)
+            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+        case .hoverOverlay(let scrimOpacity, _, let content, let overlay):
+            try Self.validateFinite(scrimOpacity, name: "hoverOverlay scrimOpacity", range: 0...0.85)
+            try content.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+            try overlay.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+        case .mediaArtwork(let base64Data, let motionReference, let size, let cornerRadius):
+            try Self.validateFinite(size, name: "mediaArtwork size", range: 16...600)
+            try Self.validateFinite(cornerRadius, name: "mediaArtwork cornerRadius", range: 0...256)
+            if let base64Data, !base64Data.isEmpty {
+
+                guard let decoded = Data(base64Encoded: base64Data),
+                      !decoded.isEmpty,
+                      decoded.count <= MacHooUIValidationLimits.maxImageBytes
+                else {
+
+                    throw .invalidPayload(
+                        reason: "mediaArtwork base64Data must decode to 1...\(MacHooUIValidationLimits.maxImageBytes) bytes."
+                    )
+
+                }
+
+            }
+            if let motionReference {
+
+                guard motionReference.count <= 1_024,
+                      !motionReference.contains("\0"),
+                      !motionReference.contains("\n"),
+                      !motionReference.contains("\r")
+                else {
+
+                    throw .invalidPayload(reason: "mediaArtwork motionReference must be <= 1024 single-line characters.")
+
+                }
+
+            }
+
+        case .mediaProgress(
+            let clockAnchorEpoch, let elapsedAtAnchor, let duration,
+            let playbackRate, _, let seekActionID, let color
+        ):
+            guard clockAnchorEpoch.isFinite, elapsedAtAnchor.isFinite, elapsedAtAnchor >= 0,
+                  duration.isFinite, duration >= 0, duration <= 86_400,
+                  playbackRate.isFinite, playbackRate >= 0, playbackRate <= 4.0
+            else {
+
+                throw .invalidPayload(reason: "mediaProgress timing parameters are out of bounds.")
+
+            }
+            if let seekActionID { try Self.validateIdentifier(seekActionID, field: "mediaProgress seekActionID") }
+            try color?.validate()
+
+        case .contextMenu(let items, let child):
+            guard !items.isEmpty, items.count <= MacHooUIValidationLimits.maxContextMenuItems else {
+
+                throw .invalidPayload(
+                    reason: "contextMenu requires 1...\(MacHooUIValidationLimits.maxContextMenuItems) items."
+                )
+
+            }
+            var seenMenuIDs = Set<String>()
+            for item in items {
+
+                try Self.validateIdentifier(item.id, field: "contextMenu item id")
+                try Self.validateIdentifier(item.actionID, field: "contextMenu item actionID")
+                guard !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      item.title.count <= 128
+                else {
+
+                    throw .invalidPayload(reason: "contextMenu item title must be 1...128 characters.")
+
+                }
+                if let symbol = item.symbolName { try Self.validateIdentifier(symbol, field: "contextMenu symbolName") }
+                guard seenMenuIDs.insert(item.id).inserted else {
+
+                    throw .invalidPayload(reason: "Duplicate contextMenu item id '\(item.id)'.")
+
+                }
+
+            }
+            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+        case .link(let title, let url, let symbolName, let color):
+            guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.count <= 128 else {
+
+                throw .invalidPayload(reason: "Link title must be 1...128 characters.")
+
+            }
+            try Self.validateSafeExternalURL(url)
+            if let symbolName { try Self.validateIdentifier(symbolName, field: "link symbolName") }
+            try color?.validate()
+
+        case .colorPicker(let key, let title, let hexValue, let actionID):
+            try Self.validateIdentifier(key, field: "colorPicker key")
+            try Self.validateIdentifier(actionID, field: "colorPicker actionID")
+            guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.count <= 128 else {
+
+                throw .invalidPayload(reason: "ColorPicker title must be 1...128 characters.")
+
+            }
+            try Self.validateHexColor(hexValue)
+
+        case .datePicker(let key, let title, let epochSeconds, _, let actionID):
+            try Self.validateIdentifier(key, field: "datePicker key")
+            try Self.validateIdentifier(actionID, field: "datePicker actionID")
+            guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.count <= 128 else {
+
+                throw .invalidPayload(reason: "DatePicker title must be 1...128 characters.")
+
+            }
+            try Self.validateFinite(
+                epochSeconds,
+                name: "datePicker epochSeconds",
+                range: 0...7_258_118_400
+            )
+
         }
 
     }
@@ -883,7 +1181,7 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
     /// - Parameter bundleID: Candidate reverse-DNS application bundle identifier.
     ///
     /// - Throws: `MacHooUIValidationError.invalidPayload(reason:)` if `bundleID` is malformed or contains non-ASCII scalars.
-    static func validateBundleIdentifier(_ bundleID: String) throws(MacHooUIValidationError) {
+    public static func validateBundleIdentifier(_ bundleID: String) throws(MacHooUIValidationError) {
 
         // Raw ASCII scalar bounds instead of Character.isLetter: Swift's Unicode-aware checks gladly
         // accept Cyrillic homoglyphs and fullwidth characters that spoof real bundle IDs or choke LaunchServices.
@@ -915,6 +1213,36 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
 
         guard let hex else { return }
         try validateHexColor(hex)
+
+    }
+
+    /// Validates a safe external or deep-link URL string restricted to explicit benign schemes.
+    ///
+    /// - Parameter raw: Candidate URL string.
+    ///
+    /// - Throws: `MacHooUIValidationError.invalidPayload(reason:)` if the URL is empty, oversized,
+    ///   contains control characters, or uses a disallowed scheme such as `file:` or `javascript:`.
+    public static func validateSafeExternalURL(_ raw: String) throws(MacHooUIValidationError) {
+
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.count <= 1_024,
+              !trimmed.contains("\0"),
+              !trimmed.contains("\n"),
+              !trimmed.contains("\r"),
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              ["https", "http", "mailto", "machoo"].contains(scheme)
+        else {
+
+            throw .invalidPayload(reason: "URL must use https, http, mailto, or machoo scheme and be <= 1024 chars.")
+
+        }
+        if (scheme == "https" || scheme == "http"), (url.host?.isEmpty ?? true) {
+
+            throw .invalidPayload(reason: "HTTP/HTTPS URL must include a non-empty host.")
+
+        }
 
     }
 

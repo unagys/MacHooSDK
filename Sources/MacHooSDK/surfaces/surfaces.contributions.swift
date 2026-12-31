@@ -221,6 +221,9 @@ public struct NotchDropActionContribution: Sendable, Hashable, Codable, Identifi
     /// Action identifier routed back to the plugin with a host-scoped `dropToken`.
     public let actionID: String
 
+    /// Optional 6- or 8-digit hex accent tint applied to the drop action pill.
+    public let accentHex: String?
+
     // MARK: - Initialization
 
     /// Creates a Notch Drag-to-Action contribution.
@@ -231,12 +234,14 @@ public struct NotchDropActionContribution: Sendable, Hashable, Codable, Identifi
     ///   - symbolName: SF Symbol name; defaults to `"tray.and.arrow.down"`.
     ///   - acceptedUTTypes: Non-empty Uniform Type Identifiers matched against dropped files.
     ///   - actionID: Action identifier echoed when selected.
+    ///   - accentHex: Optional hex tint string; defaults to `nil`.
     public init(
         id: String,
         title: String,
         symbolName: String = "tray.and.arrow.down",
         acceptedUTTypes: [String],
-        actionID: String
+        actionID: String,
+        accentHex: String? = nil
     ) {
 
         self.id              = id
@@ -244,6 +249,7 @@ public struct NotchDropActionContribution: Sendable, Hashable, Codable, Identifi
         self.symbolName      = symbolName
         self.acceptedUTTypes = acceptedUTTypes
         self.actionID        = actionID
+        self.accentHex       = accentHex
 
     }
 
@@ -726,6 +732,9 @@ public struct LauncherDynamicResult: Sendable, Hashable, Codable, Identifiable {
     /// Action identifier dispatched if the user executes this result.
     public let actionID: String
 
+    /// Relevance score hint used by the host to rank results across extensions (`0` by default).
+    public let score: Double
+
     /// Optional parameters forwarded alongside `actionID`.
     public let parameters: [String: String]
 
@@ -743,6 +752,7 @@ public struct LauncherDynamicResult: Sendable, Hashable, Codable, Identifiable {
     ///   - symbolName: SF Symbol name; defaults to `"magnifyingglass"`.
     ///   - badgeText: Optional trailing badge.
     ///   - actionID: Action identifier dispatched on selection.
+    ///   - score: Optional ranking score hint; defaults to `0`.
     ///   - parameters: Optional action parameters; defaults to `[:]`.
     ///   - previewNode: Optional declarative preview subtree.
     public init(
@@ -752,6 +762,7 @@ public struct LauncherDynamicResult: Sendable, Hashable, Codable, Identifiable {
         symbolName: String = "magnifyingglass",
         badgeText: String? = nil,
         actionID: String,
+        score: Double = 0,
         parameters: [String: String] = [:],
         previewNode: MacHooViewNode? = nil
     ) {
@@ -762,8 +773,32 @@ public struct LauncherDynamicResult: Sendable, Hashable, Codable, Identifiable {
         self.symbolName  = symbolName
         self.badgeText   = badgeText
         self.actionID    = actionID
+        self.score       = score.isFinite ? score : 0
         self.parameters  = parameters
         self.previewNode = previewNode
+
+    }
+
+    private enum CodingKeys: String, CodingKey {
+
+        case id, title, subtitle, symbolName, badgeText, actionID, score, parameters, previewNode
+
+    }
+
+    /// Decodes a dynamic Launcher result, defaulting `score` to `0` when omitted by older peers.
+    public init(from decoder: any Decoder) throws {
+
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id          = try c.decode(String.self, forKey: .id)
+        self.title       = try c.decode(String.self, forKey: .title)
+        self.subtitle    = try c.decodeIfPresent(String.self, forKey: .subtitle)
+        self.symbolName  = try c.decodeIfPresent(String.self, forKey: .symbolName) ?? "magnifyingglass"
+        self.badgeText   = try c.decodeIfPresent(String.self, forKey: .badgeText)
+        self.actionID    = try c.decode(String.self, forKey: .actionID)
+        let rawScore     = try c.decodeIfPresent(Double.self, forKey: .score) ?? 0
+        self.score       = rawScore.isFinite ? rawScore : 0
+        self.parameters  = try c.decodeIfPresent([String: String].self, forKey: .parameters) ?? [:]
+        self.previewNode = try c.decodeIfPresent(MacHooViewNode.self, forKey: .previewNode)
 
     }
 

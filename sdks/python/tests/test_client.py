@@ -5,16 +5,42 @@ import tempfile
 import threading
 import unittest
 
-from machoo_sdk import MacHooClient, MacHooWireError, keyed, live_timer, text, vstack
+from machoo_sdk import (
+    MacHooClient,
+    MacHooWireError,
+    hover_overlay,
+    keyed,
+    link,
+    live_timer,
+    media_artwork,
+    media_progress,
+    styled,
+    text,
+    vstack,
+)
 
 
 class PythonThinSDKTests(unittest.TestCase):
     def test_ui_builders_match_swift_codable_shape(self) -> None:
-        node = vstack([keyed("status", text("Running")), live_timer(1700000000.0, counting_down=True)])
+        node = vstack([
+            keyed("status", text("Running")),
+            live_timer(1700000000.0, counting_down=True),
+            styled(
+                hover_overlay(
+                    media_artwork(motion_reference="ref-1", size=216),
+                    link("Open", "https://example.com"),
+                ),
+                corner_radius=12,
+                clipped=True,
+            ),
+            media_progress(1700000000.0, 12.0, 200.0, seek_action_id="seek"),
+        ])
         self.assertIn("vstack", node)
         children = node["vstack"]["children"]
         self.assertEqual(children[0]["keyed"]["id"], "status")
         self.assertTrue(children[1]["liveTimer"]["countingDown"])
+        self.assertEqual(children[2]["styled"]["cornerRadius"], 12)
+        self.assertEqual(children[3]["mediaProgress"]["seekActionID"], "seek")
 
     def test_live_unix_socket_handshake_upsert_and_patch(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mh-py-") as tmpdir:
@@ -30,7 +56,7 @@ class PythonThinSDKTests(unittest.TestCase):
                 conn, _ = server.accept()
                 with conn:
                     buf = b""
-                    while len(received) < 3:
+                    while len(received) < 4:
                         chunk = conn.recv(4096)
                         if not chunk:
                             break
@@ -40,7 +66,7 @@ class PythonThinSDKTests(unittest.TestCase):
                             frame = json.loads(line.decode("utf-8"))
                             received.append(frame)
                             ack = {
-                                "protocolVersion": "1.5.0",
+                                "protocolVersion": "1.6.0",
                                 "requestID": "ack-1",
                                 "sentAt": "2026-01-01T00:00:00Z",
                                 "type": "ack",
@@ -60,11 +86,16 @@ class PythonThinSDKTests(unittest.TestCase):
                 self.assertEqual(r1["type"], "ack")
                 r2 = client.patch_surface("panel", "expandedPanel", [("k1", text("3 containers"))])
                 self.assertEqual(r2["type"], "ack")
+                r3 = client.capability_request("secrets.get", {"key": "token"})
+                self.assertEqual(r3["type"], "ack")
 
             t.join(timeout=2.0)
             server.close()
 
-            self.assertEqual([f["type"] for f in received], ["handshake", "surface.upsert", "surface.patch"])
+            self.assertEqual(
+                [f["type"] for f in received],
+                ["handshake", "surface.upsert", "surface.patch", "capability.request"],
+            )
 
     def test_rejects_symlinked_socket(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mh-py-sym-") as tmpdir:

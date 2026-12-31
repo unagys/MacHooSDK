@@ -133,3 +133,88 @@ def copyable_code(value: str, *, label: str | None = None, masked: bool = False)
     if label is not None:
         body["label"] = label
     return {"copyableCode": body}
+
+
+def styled(
+    child: dict[str, Any],
+    *,
+    min_width: float | None = None,
+    max_width: float | None = None,
+    min_height: float | None = None,
+    max_height: float | None = None,
+    opacity: float = 1.0,
+    corner_radius: float | None = None,
+    clipped: bool = False,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"opacity": opacity, "borderWidth": 0, "clipped": clipped, "child": child}
+    if min_width is not None:
+        body["minWidth"] = min_width
+    if max_width is not None:
+        body["maxWidth"] = max_width
+    if min_height is not None:
+        body["minHeight"] = min_height
+    if max_height is not None:
+        body["maxHeight"] = max_height
+    if corner_radius is not None:
+        body["cornerRadius"] = corner_radius
+    return {"styled": body}
+
+
+def hover_overlay(
+    content: dict[str, Any],
+    overlay: dict[str, Any],
+    *,
+    scrim_opacity: float = 0.4,
+    transition: str = "smooth",
+) -> dict[str, Any]:
+    return {
+        "hoverOverlay": {
+            "scrimOpacity": scrim_opacity,
+            "transition": transition,
+            "content": content,
+            "overlay": overlay,
+        }
+    }
+
+
+def media_artwork(
+    *,
+    base64_data: str | None = None,
+    motion_reference: str | None = None,
+    size: float = 216.0,
+    corner_radius: float = 12.0,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"size": size, "cornerRadius": corner_radius}
+    if base64_data is not None:
+        body["base64Data"] = base64_data
+    if motion_reference is not None:
+        body["motionReference"] = motion_reference
+    return {"mediaArtwork": body}
+
+
+def media_progress(
+    clock_anchor_epoch: float,
+    elapsed_at_anchor: float,
+    duration: float,
+    *,
+    playback_rate: float = 1.0,
+    is_playing: bool = True,
+    seek_action_id: str | None = None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "clockAnchorEpoch": clock_anchor_epoch,
+        "elapsedAtAnchor": elapsed_at_anchor,
+        "duration": duration,
+        "playbackRate": playback_rate,
+        "isPlaying": is_playing,
+    }
+    if seek_action_id is not None:
+        body["seekActionID"] = seek_action_id
+    return {"mediaProgress": body}
+
+
+def link(title: str, url: str, *, symbol_name: str | None = None) -> dict[str, Any]:
+    body: dict[str, Any] = {"title": title, "url": url}
+    if symbol_name is not None:
+        body["symbolName"] = symbol_name
+    return {"link": body}

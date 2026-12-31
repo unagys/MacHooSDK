@@ -74,6 +74,11 @@ public final class MacHooIPCServer {
     @ObservationIgnored
     public var onCapabilityRequest: (@MainActor (CapabilityRequestPayload) async throws -> Void)?
 
+    /// Optional request-response capability handler returning a structured `CapabilityResponsePayload`.
+    /// When set, the server transmits `capability.response` back to the requesting client instead of a bare `ack`.
+    @ObservationIgnored
+    public var onCapabilityRequestWithResponse: (@MainActor (String, CapabilityRequestPayload) async throws -> CapabilityResponsePayload)?
+
     /// Invoked when a connected plugin sends an outbound `PluginAction`.
     @ObservationIgnored
     public var onPluginAction: (@MainActor (PluginAction) async throws -> Void)?
@@ -639,6 +644,37 @@ public final class MacHooIPCServer {
 
             }
 
+            if let responseHandler = onCapabilityRequestWithResponse {
+
+                let replyFD   = conn.fd
+                let requestID = message.requestID
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    do {
+
+                        let response = try await responseHandler(requestID, request)
+                        let envelope = MacHooWireMessage(payload: .capabilityResponse(response))
+                        if let frame = try? self.codec.encodeLine(envelope) {
+
+                            self.writeFrame(frame, to: replyFD)
+
+                        }
+
+                    } catch {
+
+                        self.sendError(
+                            to: replyFD,
+                            inReplyTo: requestID,
+                            code: .internalError,
+                            message: error.localizedDescription
+                        )
+
+                    }
+                }
+                return
+
+            }
+
             sendAck(to: conn.fd, inReplyTo: message.requestID)
 
             if let handler = onCapabilityRequest {
@@ -891,7 +927,7 @@ public final class MacHooIPCServer {
 
             }
 
-        case .hostEvent, .reloadRestoreState, .hibernateNotice, .ack, .error:
+        case .hostEvent, .reloadRestoreState, .hibernateNotice, .capabilityResponse, .ack, .error:
             break
         }
 
@@ -1163,6 +1199,7 @@ public final class MacHooIPCClient {
     private nonisolated(unsafe) var writeSource: DispatchSourceWrite?
     private var buffer      = Data()
     private var writeBuffer = Data()
+    private var pendingRequests: [String: (CheckedContinuation<MacHooWireMessage, any Error>, Task<Void, Never>)] = [:]
 
     // MARK: - Lifecycle
 
@@ -1391,8 +1428,82 @@ public final class MacHooIPCClient {
 
     }
 
+    /// Sends `message` and suspends until the host replies with a matching `.ack`, `.error`, or `.capabilityResponse`.
+    ///
+    /// - Parameters:
+    ///   - message: The versioned wire envelope carrying a unique `requestID`.
+    ///   - timeoutSeconds: Maximum seconds to wait before throwing `.ipcTransportFailed`; defaults to `10`.
+    ///
+    /// - Returns: The correlated host reply `MacHooWireMessage`.
+    public func sendRequest(
+        _ message: MacHooWireMessage,
+        timeoutSeconds: Double = 10.0
+    ) async throws -> MacHooWireMessage {
+
+        guard fd >= 0 else {
+
+            throw MacHooError.ipcTransportFailed(reason: "IPC client is not connected.")
+
+        }
+        let reqID = message.requestID
+        guard pendingRequests[reqID] == nil else {
+
+            throw MacHooError.ipcTransportFailed(reason: "Duplicate in-flight requestID '\(reqID)'.")
+
+        }
+        let clampedSec = max(0.2, min(120.0, timeoutSeconds))
+
+        return try await withCheckedThrowingContinuation { continuation in
+
+            let timer = Task { @MainActor [weak self] in
+                try? await Task.sleep(
+                    for: .milliseconds(Int((clampedSec * 1_000).rounded())),
+                    tolerance: .milliseconds(50)
+                )
+                guard !Task.isCancelled, let self,
+                      let (pending, _) = self.pendingRequests.removeValue(forKey: reqID)
+                else { return }
+                pending.resume(
+                    throwing: MacHooError.ipcTransportFailed(
+                        reason: "Timed out after \(clampedSec)s waiting for reply to '\(reqID)'."
+                    )
+                )
+            }
+
+            pendingRequests[reqID] = (continuation, timer)
+
+            do {
+
+                try send(message)
+
+            } catch {
+
+                if let (pending, task) = pendingRequests.removeValue(forKey: reqID) {
+
+                    task.cancel()
+                    pending.resume(throwing: error)
+
+                }
+
+            }
+
+        }
+
+    }
+
     /// Cancels active dispatch sources, closes the socket descriptor, and releases buffered bytes.
     public func disconnect() {
+
+        let pending = pendingRequests
+        pendingRequests.removeAll()
+        for (_, (continuation, timer)) in pending {
+
+            timer.cancel()
+            continuation.resume(
+                throwing: MacHooError.ipcTransportFailed(reason: "IPC client disconnected while awaiting reply.")
+            )
+
+        }
 
         writeSource?.cancel()
         writeSource = nil
@@ -1445,6 +1556,18 @@ public final class MacHooIPCClient {
                     // so a newer host message variant does not disconnect older plugins.
                     if let message = try? codec.decode(line, validateVersion: true) {
 
+                        let replyID: String? = switch message.payload {
+                        case .ack(let ack): ack.inReplyTo
+                        case .error(let err): err.inReplyTo
+                        case .capabilityResponse(let resp): resp.inReplyTo
+                        default: nil
+                        }
+                        if let replyID, let (continuation, timer) = pendingRequests.removeValue(forKey: replyID) {
+
+                            timer.cancel()
+                            continuation.resume(returning: message)
+
+                        }
                         onMessage?(message)
 
                     }

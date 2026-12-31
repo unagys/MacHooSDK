@@ -319,11 +319,31 @@ public enum WireErrorCode: String, CaseIterable, Sendable, Hashable, Codable {
     /// The client is not authorized for the requested plugin identifier.
     case unauthorizedPlugin
 
+    /// The client lacks the explicit host capability grant required for the requested action or surface.
+    case unauthorizedCapability
+
+    /// The client exceeded host render-upsert or request rate limits.
+    case rateLimited
+
+    /// The requested host capability or peer extension timed out before responding.
+    case timeout
+
     /// The target plugin or activity was not found.
     case notFound
 
     /// An unexpected host-side failure occurred while handling the message.
     case internalError
+
+    /// Forward-compatible fallback for unrecognized error codes sent by a newer host.
+    case unknown
+
+    /// Decodes known wire error codes and maps unknown strings to `.unknown` so newer hosts never break decoding.
+    public init(from decoder: any Decoder) throws {
+
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = WireErrorCode(rawValue: raw) ?? .unknown
+
+    }
 
 }
 
@@ -451,6 +471,12 @@ public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
     /// Carries an incoming `ExtensionIntentInvocation` from a peer extension or host App Intent.
     case extensionIntentInvoked
 
+    /// Carries a correlated `ExtensionIntentResult` delivered back to the calling extension.
+    case extensionIntentResult
+
+    /// Carries an asynchronous `CapabilityResponsePayload` pushed back to a requesting plugin.
+    case capabilityResponse
+
 }
 
 /// Represents a wire payload carrying a JSON-encoded host capability event.
@@ -554,6 +580,93 @@ public struct CapabilityRequestPayload: Sendable, Hashable, Codable {
         self.pluginID         = pluginID
         self.capabilityAction = capabilityAction
         self.arguments        = arguments
+
+    }
+
+}
+
+/// Carries a correlated structured JSON response to a `CapabilityRequestPayload` (`"capability.response"`).
+public struct CapabilityResponsePayload: Sendable, Hashable, Codable {
+
+    // MARK: - Properties
+
+    /// Correlation identifier echoing `MacHooWireMessage.requestID` of the original `capability.request`.
+    public let inReplyTo: String
+
+    /// Reverse-DNS identifier of the requesting plugin.
+    public let pluginID: String
+
+    /// Indicates whether the host authorized and fulfilled the capability request.
+    public let accepted: Bool
+
+    /// Optional UTF-8 JSON object/value string carrying the typed capability response body.
+    public let payloadJSON: String?
+
+    /// Optional machine-readable error classification when `accepted` is `false`.
+    public let errorCode: WireErrorCode?
+
+    /// Optional human-readable diagnostic explaining why the request failed or was denied.
+    public let errorMessage: String?
+
+    // MARK: - Lifecycle
+
+    /// Creates a correlated capability response payload.
+    ///
+    /// - Parameters:
+    ///   - inReplyTo: Original request correlation identifier.
+    ///   - pluginID: Requesting plugin reverse-DNS identifier.
+    ///   - accepted: `true` if authorized and completed successfully.
+    ///   - payloadJSON: Optional JSON-encoded typed result string.
+    ///   - errorCode: Optional wire error code when `accepted` is `false`.
+    ///   - errorMessage: Optional diagnostic error message.
+    public init(
+        inReplyTo: String,
+        pluginID: String,
+        accepted: Bool = true,
+        payloadJSON: String? = nil,
+        errorCode: WireErrorCode? = nil,
+        errorMessage: String? = nil
+    ) {
+
+        self.inReplyTo    = inReplyTo
+        self.pluginID     = pluginID
+        self.accepted     = accepted
+        self.payloadJSON  = payloadJSON
+        self.errorCode    = errorCode
+        self.errorMessage = errorMessage
+
+    }
+
+    /// Encodes a strongly typed response value into a `CapabilityResponsePayload`.
+    public static func encode<T: Encodable>(
+        inReplyTo: String,
+        pluginID: String,
+        value: T
+    ) throws -> CapabilityResponsePayload {
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(value)
+        return CapabilityResponsePayload(
+            inReplyTo: inReplyTo,
+            pluginID: pluginID,
+            accepted: true,
+            payloadJSON: String(decoding: data, as: UTF8.self)
+        )
+
+    }
+
+    /// Decodes `payloadJSON` into the expected response type using ISO-8601 date decoding.
+    public func decode<T: Decodable>(_ type: T.Type) throws -> T {
+
+        guard let payloadJSON, let data = payloadJSON.data(using: .utf8) else {
+
+            throw MacHooError.invalidWirePayload(reason: "Capability response is missing payloadJSON.")
+
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(type, from: data)
 
     }
 
@@ -736,6 +849,9 @@ public struct MacHooWireMessage: Sendable, Hashable {
         /// Requests a host-mediated capability action from an out-of-process plugin.
         case capabilityRequest(CapabilityRequestPayload)
 
+        /// Returns a correlated structured JSON response to a `capabilityRequest`.
+        case capabilityResponse(CapabilityResponsePayload)
+
         /// Coordinates a flicker-free live hot-reload swap.
         case reloadNotice(ReloadNoticePayload)
 
@@ -883,6 +999,14 @@ public struct MacHooWireMessage: Sendable, Hashable {
 
             }
 
+        case .capabilityResponse(let response):
+            try PluginManifest.validatePluginID(response.pluginID)
+            if response.inReplyTo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+
+                throw .invalidWirePayload(reason: "CapabilityResponse inReplyTo must not be empty.")
+
+            }
+
         case .reloadNotice(let notice):
             try PluginManifest.validatePluginID(notice.pluginID)
 
@@ -957,6 +1081,7 @@ extension MacHooWireMessage: Codable {
         case pluginAction      = "plugin.action"
         case hostEvent         = "host.event"
         case capabilityRequest = "capability.request"
+        case capabilityResponse = "capability.response"
         case reloadNotice      = "reload.notice"
         case surfaceUpsert     = "surface.upsert"
         case surfacePatch      = "surface.patch"
@@ -1010,6 +1135,10 @@ extension MacHooWireMessage: Codable {
         case .capabilityRequest:
             self.payload = .capabilityRequest(
                 try container.decode(CapabilityRequestPayload.self, forKey: .payload)
+            )
+        case .capabilityResponse:
+            self.payload = .capabilityResponse(
+                try container.decode(CapabilityResponsePayload.self, forKey: .payload)
             )
         case .reloadNotice:
             self.payload = .reloadNotice(try container.decode(ReloadNoticePayload.self, forKey: .payload))
@@ -1071,6 +1200,9 @@ extension MacHooWireMessage: Codable {
             try container.encode(value, forKey: .payload)
         case .capabilityRequest(let value):
             try container.encode(MessageType.capabilityRequest, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .capabilityResponse(let value):
+            try container.encode(MessageType.capabilityResponse, forKey: .type)
             try container.encode(value, forKey: .payload)
         case .reloadNotice(let value):
             try container.encode(MessageType.reloadNotice, forKey: .type)

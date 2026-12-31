@@ -4,7 +4,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-export const PROTOCOL_VERSION = "1.5.0";
+export const PROTOCOL_VERSION = "1.6.0";
 export const MAX_FRAME_BYTES = 1_048_576;
 
 export const MacHooUI = {
@@ -45,6 +45,34 @@ export const MacHooUI = {
     const body = { text, masked };
     if (label !== undefined) body.label = label;
     return { copyableCode: body };
+  },
+  styled(child, { minWidth, maxWidth, minHeight, maxHeight, opacity = 1, cornerRadius, clipped = false } = {}) {
+    const body = { opacity, borderWidth: 0, clipped, child };
+    if (minWidth !== undefined) body.minWidth = minWidth;
+    if (maxWidth !== undefined) body.maxWidth = maxWidth;
+    if (minHeight !== undefined) body.minHeight = minHeight;
+    if (maxHeight !== undefined) body.maxHeight = maxHeight;
+    if (cornerRadius !== undefined) body.cornerRadius = cornerRadius;
+    return { styled: body };
+  },
+  hoverOverlay(content, overlay, { scrimOpacity = 0.4, transition = "smooth" } = {}) {
+    return { hoverOverlay: { scrimOpacity, transition, content, overlay } };
+  },
+  mediaArtwork({ base64Data, motionReference, size = 216, cornerRadius = 12 } = {}) {
+    const body = { size, cornerRadius };
+    if (base64Data !== undefined) body.base64Data = base64Data;
+    if (motionReference !== undefined) body.motionReference = motionReference;
+    return { mediaArtwork: body };
+  },
+  mediaProgress(clockAnchorEpoch, elapsedAtAnchor, duration, { playbackRate = 1, isPlaying = true, seekActionID } = {}) {
+    const body = { clockAnchorEpoch, elapsedAtAnchor, duration, playbackRate, isPlaying };
+    if (seekActionID !== undefined) body.seekActionID = seekActionID;
+    return { mediaProgress: body };
+  },
+  link(title, url, { symbolName } = {}) {
+    const body = { title, url };
+    if (symbolName !== undefined) body.symbolName = symbolName;
+    return { link: body };
   },
 };
 
@@ -171,6 +199,14 @@ export class MacHooClient {
       surfaceID,
       kind,
       patches: patches.map(([targetNodeID, replacement]) => ({ targetNodeID, replacement })),
+    });
+  }
+
+  async capabilityRequest(capabilityAction, args = {}) {
+    return this.send("capability.request", {
+      pluginID: this.pluginID,
+      capabilityAction,
+      arguments: args,
     });
   }
 }

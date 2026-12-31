@@ -200,12 +200,46 @@ extension MacHooViewNode {
         case .animated(let hint, let child):
             return .animated(hint: hint, child: child.applyRecursive(patchMap: patchMap, matched: &matched))
 
+        case .styled(
+            let minWidth, let maxWidth, let minHeight, let maxHeight,
+            let opacity, let cornerRadius, let background, let border,
+            let borderWidth, let clipped, let child
+        ):
+            return .styled(
+                minWidth: minWidth,
+                maxWidth: maxWidth,
+                minHeight: minHeight,
+                maxHeight: maxHeight,
+                opacity: opacity,
+                cornerRadius: cornerRadius,
+                background: background,
+                border: border,
+                borderWidth: borderWidth,
+                clipped: clipped,
+                child: child.applyRecursive(patchMap: patchMap, matched: &matched)
+            )
+
+        case .hoverOverlay(let scrimOpacity, let transition, let content, let overlay):
+            return .hoverOverlay(
+                scrimOpacity: scrimOpacity,
+                transition: transition,
+                content: content.applyRecursive(patchMap: patchMap, matched: &matched),
+                overlay: overlay.applyRecursive(patchMap: patchMap, matched: &matched)
+            )
+
+        case .contextMenu(let items, let child):
+            return .contextMenu(
+                items: items,
+                child: child.applyRecursive(patchMap: patchMap, matched: &matched)
+            )
+
         // Exhaustive leaf enumeration instead of `default:`—forces a compile error the instant someone
         // adds a new container node to MacHooViewNode so patches never silently skip traversing it.
         case .text, .symbol, .badge, .progress, .gauge, .sparkline, .image, .button, .toggle,
              .slider, .picker, .textField, .dropZone, .divider, .spacer, .liveTimer, .waveform,
              .activityRings, .appIcon, .filePreview, .segmented, .secureField, .textArea,
-             .stepper, .markdown, .copyableCode, .timedLyrics, .localizedText:
+             .stepper, .markdown, .copyableCode, .timedLyrics, .localizedText,
+             .mediaArtwork, .mediaProgress, .link, .colorPicker, .datePicker:
             return self
 
         }

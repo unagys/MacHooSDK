@@ -39,6 +39,120 @@ public final class MacHooSimulatorModel {
     /// Live Launcher query text broadcast to plugins supporting dynamic search.
     public var launcherQueryText = ""
 
+    /// Active preview mode selecting legacy `NotchActivity` cards or declarative `MacHooUI` surfaces.
+    public var previewMode: SimulatorPreviewMode = .automatic
+
+    /// Optional selected surface key (`"<pluginID>:<kind>:<surfaceID>"`) when multiple surfaces are live.
+    public var selectedSurfaceKey: String?
+
+    /// Preview mode for `MacHooSimulatorView`.
+    public enum SimulatorPreviewMode: String, CaseIterable, Sendable {
+
+        /// Displays live declarative `MacHooUI` surfaces when present, falling back to `NotchActivity`.
+        case automatic
+
+        /// Displays `NotchActivity` banner/compact previews.
+        case activities
+
+        /// Displays live declarative `MacHooUI` surfaces across all 10 surface kinds.
+        case surfaces
+
+    }
+
+    /// Broadcasts a synthetic playing media track + word-timed lyrics snapshot for Media v2 widget testing.
+    public func broadcastSimulatedMedia() {
+
+        let now = Date().timeIntervalSince1970
+        let snap = MediaPlaybackSnapshot(
+            isPlaying: true,
+            title: "Midnight Groove",
+            artist: "Simulator Trio",
+            album: "Liquid Glass Sessions",
+            duration: 214,
+            elapsed: 42,
+            trackID: "sim-track-1",
+            clockAnchorEpoch: now,
+            playbackRate: 1.0,
+            isLossless: true,
+            repeatMode: .off,
+            isShuffled: false,
+            isFavorite: true,
+            volume: 0.72
+        )
+        if let event = try? HostEventPayload.encode(kind: .mediaPlayback, value: snap) {
+
+            server.broadcastEvent(event)
+
+        }
+        let lyrics = MediaLyricsSnapshot(
+            trackID: "sim-track-1",
+            lines: [
+                MacHooTimedLyricLine(
+                    id: "l1",
+                    startSeconds: 0,
+                    endSeconds: 60,
+                    text: "Simulator word-timed line",
+                    romanization: "sim-yu-lei-ter",
+                    words: [
+                        MacHooTimedLyricWord(text: "Simulator", startSeconds: 0, endSeconds: 20),
+                        MacHooTimedLyricWord(text: "word-timed", startSeconds: 20, endSeconds: 45),
+                        MacHooTimedLyricWord(text: "line", startSeconds: 45, endSeconds: 60)
+                    ]
+                )
+            ],
+            hasRomanization: true
+        )
+        if let lyricsEvent = try? HostEventPayload.encode(kind: .mediaLyrics, value: lyrics) {
+
+            server.broadcastEvent(lyricsEvent)
+
+        }
+
+    }
+
+    /// Broadcasts a synthetic connected-accessories snapshot for Device capability testing.
+    public func broadcastSimulatedDevices() {
+
+        let devices = [
+            ConnectedDeviceSnapshot(id: "sim-buds", name: "Studio Pods", kind: "headphones", batteryPercentage: 88),
+            ConnectedDeviceSnapshot(id: "sim-kbd", name: "Wireless Keyboard", kind: "keyboard", batteryPercentage: 64)
+        ]
+        if let event = try? HostEventPayload.encode(kind: .devicesChanged, value: devices) {
+
+            server.broadcastEvent(event)
+
+        }
+
+    }
+
+    /// Broadcasts a synthetic global hotkey trigger for Hotkey capability testing.
+    public func broadcastSimulatedHotkey(id hotkeyID: String = "quick-toggle") {
+
+        if let event = try? HostEventPayload.encode(
+            kind: .hotkeyTriggered,
+            value: HotkeyTriggeredEvent(hotkeyID: hotkeyID)
+        ) {
+
+            server.broadcastEvent(event)
+
+        }
+
+    }
+
+    /// Routes an interactive control action from a rendered declarative `MacHooUI` surface back to its plugin.
+    public func triggerSurfaceAction(_ actionID: String, parameters: [String: String], for surface: SurfaceUpsertPayload) {
+
+        _ = server.sendAction(
+            PluginAction(
+                pluginID: surface.pluginID,
+                actionID: actionID,
+                activityID: surface.surfaceID,
+                parameters: parameters
+            )
+        )
+
+    }
+
     /// Flags `true` when an active Dynamic Island activity requests an unsafe layout across the camera pill.
     public var hasCameraCutoutCollisionWarning: Bool {
 
@@ -191,33 +305,96 @@ public struct MacHooSimulatorView: View {
 
         VStack(spacing: 0) {
 
-            MacHooNotchPreview(
-                surfaceKind: model.surfaceKind,
-                tier: model.tier,
-                showCameraGuide: model.showCameraGuide,
-                prefersReducedMotion: model.prefersReducedMotion
-            ) {
+            let activeSurface: SurfaceUpsertPayload? = {
+                if let key = model.selectedSurfaceKey,
+                   let match = model.server.activeSurfaces.first(where: {
+                       "\($0.pluginID):\($0.kind.rawValue):\($0.surfaceID)" == key
+                   })
+                {
+                    return match
+                }
+                return model.server.activeSurfaces.first
+            }()
 
-                if let active = model.server.activeActivities.first {
+            let showSurfacePreview: Bool = switch model.previewMode {
+            case .surfaces: activeSurface != nil
+            case .activities: false
+            case .automatic: activeSurface != nil && model.server.activeActivities.isEmpty
+            }
 
-                    liveActivityView(active)
+            if showSurfacePreview, let surface = activeSurface {
 
-                } else {
+                VStack(spacing: 8) {
 
-                    VStack(spacing: 4) {
+                    HStack {
+                        Label("\(surface.title) (\(surface.kind.rawValue))", systemImage: surface.symbolName ?? "square.stack.3d.up")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                        Spacer()
+                        if model.server.activeSurfaces.count > 1 {
+                            Picker("Surface", selection: Binding(
+                                get: { model.selectedSurfaceKey ?? "\(surface.pluginID):\(surface.kind.rawValue):\(surface.surfaceID)" },
+                                set: { model.selectedSurfaceKey = $0 }
+                            )) {
+                                ForEach(model.server.activeSurfaces, id: \.surfaceID) { item in
+                                    let k = "\(item.pluginID):\(item.kind.rawValue):\(item.surfaceID)"
+                                    Text("\(item.kind.rawValue): \(item.surfaceID)").tag(k)
+                                }
+                            }
+                            .frame(maxWidth: 220)
+                        }
+                    }
 
-                        Text("Waiting for MacHooSDK plugin…")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.82))
-                        Text(model.server.socketURL.path)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.45))
-                            .lineLimit(1)
+                    MacHooNodeRendererView(node: surface.node, pluginID: surface.pluginID) { actionID, params in
+                        model.triggerSurfaceAction(actionID, parameters: params, for: surface)
+                    }
+                    .padding(12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Color.black.opacity(0.85))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75)
+                            )
+                    )
+
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity)
+                .background(Color(white: 0.14))
+                .environment(\.colorScheme, .dark)
+
+            } else {
+
+                MacHooNotchPreview(
+                    surfaceKind: model.surfaceKind,
+                    tier: model.tier,
+                    showCameraGuide: model.showCameraGuide,
+                    prefersReducedMotion: model.prefersReducedMotion
+                ) {
+
+                    if let active = model.server.activeActivities.first {
+
+                        liveActivityView(active)
+
+                    } else {
+
+                        VStack(spacing: 4) {
+
+                            Text("Waiting for MacHooSDK plugin…")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.82))
+                            Text(model.server.socketURL.path)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.45))
+                                .lineLimit(1)
+
+                        }
+                        // Keep idle copy below the 31 pt pill cutout so even the empty state never
+                        // overlaps the orange camera guide.
+                        .padding(.top, model.surfaceKind == .dynamicIsland ? 34 : 18)
 
                     }
-                    // Keep idle copy below the 31 pt pill cutout so even the empty state never
-                    // overlaps the orange camera guide.
-                    .padding(.top, model.surfaceKind == .dynamicIsland ? 34 : 18)
 
                 }
 
@@ -250,6 +427,16 @@ public struct MacHooSimulatorView: View {
                 }
 
                 HStack(spacing: 16) {
+
+                    Picker("View", selection: $model.previewMode) {
+
+                        Text("Auto").tag(MacHooSimulatorModel.SimulatorPreviewMode.automatic)
+                        Text("Activities").tag(MacHooSimulatorModel.SimulatorPreviewMode.activities)
+                        Text("Surfaces (\(model.server.activeSurfaces.count))").tag(MacHooSimulatorModel.SimulatorPreviewMode.surfaces)
+
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 260)
 
                     Toggle("Camera Cutout Guide", isOn: $model.showCameraGuide)
                     Toggle("Reduce Motion", isOn: $model.prefersReducedMotion)
@@ -323,6 +510,18 @@ public struct MacHooSimulatorView: View {
                         .controlSize(.small)
 
                     Button("Drop Sample File") { model.broadcastSyntheticFileDrop() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                    Button("Simulate Media") { model.broadcastSimulatedMedia() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                    Button("Simulate Devices") { model.broadcastSimulatedDevices() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                    Button("Trigger Hotkey") { model.broadcastSimulatedHotkey() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
 

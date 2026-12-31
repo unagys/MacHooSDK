@@ -172,6 +172,9 @@ public struct MediaCommandResult: Sendable, Hashable, Codable {
     /// Confirmed execution outcome.
     public let status: MediaCommandStatus
 
+    /// Optional active track identifier observed by the host during readback.
+    public let activeTrackID: String?
+
     /// Latest readback playback snapshot when available.
     public let confirmedSnapshot: MediaPlaybackSnapshot?
 
@@ -185,17 +188,20 @@ public struct MediaCommandResult: Sendable, Hashable, Codable {
     /// - Parameters:
     ///   - requestID: Correlated request identifier.
     ///   - status: Confirmed execution outcome.
+    ///   - activeTrackID: Optional active track identifier observed during readback.
     ///   - confirmedSnapshot: Confirmed snapshot observed after command execution, or `nil`.
     ///   - reason: Optional diagnostic explanation.
     public init(
         requestID: String,
         status: MediaCommandStatus,
+        activeTrackID: String? = nil,
         confirmedSnapshot: MediaPlaybackSnapshot? = nil,
         reason: String? = nil
     ) {
 
         self.requestID         = requestID
         self.status            = status
+        self.activeTrackID     = activeTrackID ?? confirmedSnapshot?.trackID
         self.confirmedSnapshot = confirmedSnapshot
         self.reason            = reason
 
@@ -887,6 +893,9 @@ public struct ExtensionIntentInvocation: Sendable, Hashable, Codable {
     /// Target plugin reverse-DNS identifier.
     public let targetPluginID: String
 
+    /// Optional reverse-DNS identifier of the calling plugin populated by the host broker.
+    public let callerPluginID: String?
+
     /// Target intent identifier declared in `ExtensionIntentContribution.id`.
     public let intentID: String
 
@@ -903,12 +912,14 @@ public struct ExtensionIntentInvocation: Sendable, Hashable, Codable {
     /// - Parameters:
     ///   - invocationID: Correlation identifier; defaults to a fresh UUID string.
     ///   - targetPluginID: Destination plugin identifier.
+    ///   - callerPluginID: Optional caller plugin identifier populated by the host.
     ///   - intentID: Destination intent identifier.
     ///   - payloadJSON: JSON object string; defaults to `"{}"`.
     ///   - leaseToken: Optional scoped host file lease token.
     public init(
         invocationID: String = UUID().uuidString,
         targetPluginID: String,
+        callerPluginID: String? = nil,
         intentID: String,
         payloadJSON: String = "{}",
         leaseToken: String? = nil
@@ -916,6 +927,7 @@ public struct ExtensionIntentInvocation: Sendable, Hashable, Codable {
 
         self.invocationID   = invocationID
         self.targetPluginID = targetPluginID
+        self.callerPluginID = callerPluginID
         self.intentID       = intentID
         self.payloadJSON    = payloadJSON
         self.leaseToken     = leaseToken
@@ -935,6 +947,9 @@ public struct ExtensionIntentResult: Sendable, Hashable, Codable {
     /// Owning plugin identifier that handled the intent.
     public let pluginID: String
 
+    /// Optional intent identifier echoed back to the host broker.
+    public let intentID: String?
+
     /// Indicates whether execution failed.
     public let isError: Bool
 
@@ -951,12 +966,14 @@ public struct ExtensionIntentResult: Sendable, Hashable, Codable {
     /// - Parameters:
     ///   - invocationID: Correlated invocation identifier.
     ///   - pluginID: Responding plugin identifier.
+    ///   - intentID: Optional intent identifier echoed to the broker.
     ///   - isError: `true` if execution failed.
     ///   - outputJSON: Output JSON string; defaults to `"{}"`.
     ///   - errorMessage: Optional diagnostic message on failure.
     public init(
         invocationID: String,
         pluginID: String,
+        intentID: String? = nil,
         isError: Bool = false,
         outputJSON: String = "{}",
         errorMessage: String? = nil
@@ -964,6 +981,7 @@ public struct ExtensionIntentResult: Sendable, Hashable, Codable {
 
         self.invocationID = invocationID
         self.pluginID     = pluginID
+        self.intentID     = intentID
         self.isError      = isError
         self.outputJSON   = outputJSON
         self.errorMessage = errorMessage
@@ -990,5 +1008,95 @@ public protocol ExtensionIntentsCapability: AnyObject {
     ///
     /// - Parameter result: Correlated `ExtensionIntentResult`.
     func submitIntentResult(_ result: ExtensionIntentResult) async throws
+
+}
+
+// MARK: - Local Notifications & Semantic Audio Cues (v2.1)
+
+/// Enumerates host-mediated semantic sound cues so sandboxed extensions never spin up an `AVAudioEngine`.
+public enum AudioCueStyle: String, CaseIterable, Sendable, Hashable, Codable {
+
+    /// Soft confirmation tick.
+    case subtle
+
+    /// Positive completion chime.
+    case success
+
+    /// Gentle cautionary tone.
+    case warning
+
+    /// Crisp rejection or error tone.
+    case error
+
+    /// Distinct timer or alarm completion chime.
+    case timerComplete
+
+    /// Soft transfer or drop completion cue.
+    case dropComplete
+
+}
+
+/// Describes a host-posted local notification emitted on behalf of an authorized plugin.
+public struct LocalNotificationRequest: Sendable, Hashable, Codable {
+
+    // MARK: - Properties
+
+    /// Stable notification identifier allowing updates or deduplication.
+    public let id: String
+
+    /// Primary notification headline (`1...128` chars).
+    public let title: String
+
+    /// Optional secondary subtitle (`<= 128` chars).
+    public let subtitle: String?
+
+    /// Notification body text (`<= 512` chars).
+    public let body: String
+
+    /// Optional semantic sound cue played alongside the banner.
+    public let soundCue: AudioCueStyle?
+
+    /// Optional action identifiers routed back via `PluginAction` when tapped (up to `4`).
+    public let actionIDs: [String]
+
+    // MARK: - Lifecycle
+
+    /// Creates a host-mediated local notification request.
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        subtitle: String? = nil,
+        body: String = "",
+        soundCue: AudioCueStyle? = nil,
+        actionIDs: [String] = []
+    ) {
+
+        self.id        = id
+        self.title     = title
+        self.subtitle  = subtitle
+        self.body      = body
+        self.soundCue  = soundCue
+        self.actionIDs = Array(actionIDs.prefix(4))
+
+    }
+
+    /// Validates non-empty title and bounded field lengths.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload(reason:)` if any field is empty or oversized.
+    public func validate() throws(MacHooError) {
+
+        guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              id.count <= 128,
+              !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              title.count <= 128,
+              (subtitle?.count ?? 0) <= 128,
+              body.count <= 512
+        else {
+
+            throw .invalidWirePayload(reason: "LocalNotificationRequest has invalid id, title, subtitle, or body bounds.")
+
+        }
+
+    }
 
 }

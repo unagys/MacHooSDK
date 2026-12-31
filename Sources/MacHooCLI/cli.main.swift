@@ -46,6 +46,8 @@ struct MacHooCLI {
                 try runSign(Array(args.dropFirst()))
             case "verify-signature":
                 try runVerifySignature(Array(args.dropFirst()))
+            case "crl":
+                try runCRL(Array(args.dropFirst()))
             case "test":
                 try runTest(Array(args.dropFirst()))
             case "--help", "-h", "help":
@@ -166,6 +168,7 @@ struct MacHooCLI {
         var destination = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appending(path: name.lowercased(), directoryHint: .isDirectory)
         var template = "notch"
+        var useFiveFileLayout = false
 
         if let idx = args.firstIndex(of: "--dir"), idx + 1 < args.count {
 
@@ -175,6 +178,11 @@ struct MacHooCLI {
         if let idx = args.firstIndex(of: "--template"), idx + 1 < args.count {
 
             template = args[idx + 1].lowercased()
+
+        }
+        if let idx = args.firstIndex(of: "--layout"), idx + 1 < args.count {
+
+            useFiveFileLayout = args[idx + 1].lowercased() == "5file"
 
         }
 
@@ -245,6 +253,67 @@ struct MacHooCLI {
                     )
                 )
             """
+        case "widget":
+            permissionList = "[.ipc, .pinnedMiniWidget]"
+            activationSnippet = """
+                try await context.capabilities.surfaces.publishSurface(
+                    SurfaceUpsertPayload(
+                        pluginID: manifest.id,
+                        surfaceID: "widget",
+                        kind: .pinnedMiniWidget,
+                        title: "\(name)",
+                        node: MacHooGlassCard {
+                            MacHooText("\(name)", style: .headline, weight: .semibold)
+                        },
+                        floatingPolicy: MacHooFloatingSurfacePolicy(
+                            isDraggable: true,
+                            allowsEdgeStash: true,
+                            windowLevel: .floating,
+                            allowsHoverElevation: true
+                        )
+                    )
+                )
+            """
+        case "panel":
+            permissionList = "[.ipc, .expandedPanel]"
+            activationSnippet = """
+                try await context.capabilities.surfaces.publishSurface(
+                    SurfaceUpsertPayload(
+                        pluginID: manifest.id,
+                        surfaceID: "panel",
+                        kind: .expandedPanel,
+                        title: "\(name)",
+                        cameraCutoutLayout: .belowCamera,
+                        node: MacHooVStack {
+                            MacHooText("\(name)", style: .headline, weight: .semibold)
+                            MacHooButton(id: "refresh", title: "Refresh", symbolName: "arrow.clockwise")
+                        }
+                    )
+                )
+            """
+        case "settings":
+            permissionList = "[.ipc, .settingsForm]"
+            activationSnippet = """
+                try await context.capabilities.surfaces.publishSurface(
+                    SurfaceUpsertPayload(
+                        pluginID: manifest.id,
+                        surfaceID: "settings",
+                        kind: .settingsForm,
+                        title: "\(name) Settings",
+                        node: MacHooVStack {
+                            MacHooToggle(key: "enabled", title: "Enable \(name)", isOn: true, actionID: "toggle")
+                            MacHooColorPicker(key: "accent", title: "Accent", hexValue: "#0A84FF", actionID: "accent")
+                        }
+                    )
+                )
+            """
+        case "ondemand":
+            permissionList = "[.ipc, .urlRoutes]"
+            activationSnippet = """
+                _ = context.capabilities.urlRoutes.onURLRoute.connect { route in
+                    _ = route
+                }
+            """
         default:
             permissionList = "[.ipc]"
             activationSnippet = """
@@ -294,6 +363,40 @@ struct MacHooCLI {
             atomically: true,
             encoding: .utf8
         )
+        if useFiveFileLayout {
+
+            try "import Foundation\n\npublic enum \(name)ActionID {\n    public static let refresh = \"refresh\"\n}\n".write(
+                to: sourcesDir.appending(path: "\(slug).interfaces.swift"),
+                atomically: true,
+                encoding: .utf8
+            )
+            try "import Foundation\n\npublic struct \(name)State: Sendable, Codable, Equatable {\n    public var isActive: Bool = true\n    public init() {}\n}\n".write(
+                to: sourcesDir.appending(path: "\(slug).state.swift"),
+                atomically: true,
+                encoding: .utf8
+            )
+            try "import Foundation\n\npublic struct \(name)Settings: Sendable, Codable, Equatable {\n    public var isEnabled: Bool = true\n    public init() {}\n}\n".write(
+                to: sourcesDir.appending(path: "\(slug).settings.swift"),
+                atomically: true,
+                encoding: .utf8
+            )
+            try "import MacHooUI\n\npublic enum \(name)Views {\n    public static func root(title: String) -> MacHooViewNode {\n        MacHooGlassCard { MacHooText(title, style: .headline, weight: .semibold) }\n    }\n}\n".write(
+                to: sourcesDir.appending(path: "\(slug).views.swift"),
+                atomically: true,
+                encoding: .utf8
+            )
+            try "import Testing\nimport MacHooSDK\nimport MacHooSDKTesting\n\n@Suite(\"\(name) Feature\")\nstruct \(name)Tests {\n    @Test(\"Validates manifest\")\n    @MainActor func testManifest() throws {\n        #expect(!\"\(slug)\".isEmpty)\n    }\n}\n".write(
+                to: testsDir.appending(path: "\(slug).module.tests.swift"),
+                atomically: true,
+                encoding: .utf8
+            )
+            try "Proprietary — All Rights Reserved.\n".write(
+                to: destination.appending(path: "LICENSE.txt"),
+                atomically: true,
+                encoding: .utf8
+            )
+
+        }
         try "# \(name)\n\nBuilt on `MacHooSDK` (`--template \(template)`).\n".write(
             to: destination.appending(path: "README.md"),
             atomically: true,
@@ -477,6 +580,9 @@ struct MacHooCLI {
         var readmePath: String?
         var permissions: Set<PluginPermission> = [.ipc]
         var launchArguments: [String] = []
+        var activationMode = "alwaysOn"
+        var triggers: [ActivationTrigger] = []
+        var idleTimeoutSeconds: Int = 60
 
         var index = 0
         while index < args.count {
@@ -504,6 +610,17 @@ struct MacHooCLI {
                 index += 1; if index < args.count, let p = PluginPermission(rawValue: args[index]) { permissions.insert(p) }
             case "--arg":
                 index += 1; if index < args.count { launchArguments.append(args[index]) }
+            case "--activation":
+                index += 1; if index < args.count { activationMode = args[index] }
+            case "--trigger":
+                index += 1
+                if index < args.count, let parsed = parseActivationTrigger(args[index]) {
+
+                    triggers.append(parsed)
+
+                }
+            case "--idle-timeout":
+                index += 1; if index < args.count, let sec = Int(args[index]), sec >= 5 { idleTimeoutSeconds = sec }
             default:
                 break
             }
@@ -514,10 +631,21 @@ struct MacHooCLI {
         guard !id.isEmpty, !name.isEmpty, !binaryPath.isEmpty, !outputPath.isEmpty else {
 
             throw MacHooError.invalidWirePayload(
-                reason: "Usage: machoo-dev pack --id <rev-dns> --name <Title> --binary <path> --output <dir.machooext> [--version 1.0.0] [--summary ...] [--license <path>] [--readme <path>]"
+                reason: "Usage: machoo-dev pack --id <rev-dns> --name <Title> --binary <path> --output <dir.machooext> [--version 1.0.0] [--summary ...] [--activation alwaysOn|onDemand] [--trigger urlRoute|hotkey|launcherQuery|extensionIntent|systemEvent:<kind>] [--idle-timeout 60] [--license <path>] [--readme <path>]"
             )
 
         }
+
+        let policy: PluginActivationPolicy =
+            if activationMode.lowercased() == "ondemand" {
+
+                .onDemand(triggers: triggers.isEmpty ? [.urlRoute] : triggers, idleTimeoutSeconds: Double(idleTimeoutSeconds))
+
+            } else {
+
+                .alwaysOn
+
+            }
 
         let manifest = PluginManifest(
             id: id,
@@ -525,7 +653,8 @@ struct MacHooCLI {
             version: version,
             summary: summary,
             category: category,
-            requiredPermissions: permissions
+            requiredPermissions: permissions,
+            activationPolicy: policy
         )
 
         let bundled = try ExtensionBundleTool.pack(
@@ -584,12 +713,10 @@ struct MacHooCLI {
         if let outputPath {
 
             let url = URL(fileURLWithPath: outputPath)
-            // FIXME: `Data.write(options: .atomic)` creates the temp file with the process umask
-            // (typically 0644) before `setAttributes` tightens it to 0600, leaving a brief TOCTOU
-            // window with a world-readable Ed25519 private key on disk. Use `open(O_CREAT, 0600)`
-            // directly when hardening CLI key generation.
-            try data.write(to: url, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            // SAFETY: Create private key directly at mode 0600 with O_CREAT|O_EXCL|O_NOFOLLOW
+            // on a sibling temp file, fsync, then atomically rename so the Ed25519 private key
+            // is NEVER readable by other local users even for a microsecond.
+            try writeOwnerOnlyAtomic(data, to: url)
             print("Generated Ed25519 keypair '\(pair.keyID)' -> \(outputPath) (mode 0600)")
             print("Public Key: \(pair.publicKeyBase64)")
 
@@ -695,6 +822,210 @@ struct MacHooCLI {
 
     }
 
+    private static func runCRL(_ args: [String]) throws {
+
+        guard let sub = args.first else {
+
+            throw MacHooError.invalidWirePayload(
+                reason: "Usage: machoo-dev crl <sign|verify> ..."
+            )
+
+        }
+        let rest = Array(args.dropFirst())
+        switch sub {
+        case "sign":
+            var sequence: UInt64 = 1
+            var keyFilePath      = ""
+            var outputPath       = ""
+            var revokedKeys: [RevokedKeyEntry]       = []
+            var revokedPlugins: [RevokedPluginEntry] = []
+
+            var i = 0
+            while i < rest.count {
+
+                switch rest[i] {
+                case "--sequence":
+                    i += 1; if i < rest.count, let v = UInt64(rest[i]) { sequence = v }
+                case "--key-file":
+                    i += 1; if i < rest.count { keyFilePath = rest[i] }
+                case "--output":
+                    i += 1; if i < rest.count { outputPath = rest[i] }
+                case "--revoke-key":
+                    i += 1
+                    if i < rest.count {
+
+                        let parts = rest[i].split(separator: "=", maxSplits: 1).map(String.init)
+                        let reason = parts.count > 1 ? parts[1] : "revoked"
+                        revokedKeys.append(RevokedKeyEntry(keyID: parts[0], reason: reason))
+
+                    }
+                case "--revoke-plugin":
+                    i += 1
+                    if i < rest.count {
+
+                        let parts  = rest[i].split(separator: "=", maxSplits: 1).map(String.init)
+                        let reason = parts.count > 1 ? parts[1] : "revoked"
+                        let idVer  = parts[0].split(separator: ":", maxSplits: 1).map(String.init)
+                        revokedPlugins.append(
+                            RevokedPluginEntry(
+                                pluginID: idVer[0],
+                                version: idVer.count > 1 ? idVer[1] : nil,
+                                reason: reason
+                            )
+                        )
+
+                    }
+                default:
+                    break
+                }
+                i += 1
+
+            }
+
+            guard !keyFilePath.isEmpty else {
+
+                throw MacHooError.invalidWirePayload(
+                    reason: "Usage: machoo-dev crl sign --sequence <n> --key-file <authority.json> [--revoke-key <id>=<reason>] [--revoke-plugin <id>[:<ver>]=<reason>] [--output <crl.json>]"
+                )
+
+            }
+            let keyData = try Data(contentsOf: URL(fileURLWithPath: keyFilePath))
+            let pair    = try JSONDecoder().decode(ExtensionPublisherKeyPair.self, from: keyData)
+            let crl     = try ExtensionRevocationList.sign(
+                sequence: sequence,
+                revokedKeys: revokedKeys,
+                revokedPlugins: revokedPlugins,
+                using: pair
+            )
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            encoder.outputFormatting     = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(crl)
+            if !outputPath.isEmpty {
+
+                try data.write(to: URL(fileURLWithPath: outputPath), options: .atomic)
+                print("SIGNED CRL seq=\(crl.sequence) authority=\(crl.authorityKeyID) -> \(outputPath)")
+
+            } else {
+
+                print(String(decoding: data, as: UTF8.self))
+
+            }
+
+        case "verify":
+            var crlPath   = ""
+            var keyID     = ""
+            var publicKey = ""
+            var minSeq: UInt64 = 0
+
+            var i = 0
+            while i < rest.count {
+
+                switch rest[i] {
+                case "--crl":
+                    i += 1; if i < rest.count { crlPath = rest[i] }
+                case "--key-id":
+                    i += 1; if i < rest.count { keyID = rest[i] }
+                case "--public-key":
+                    i += 1; if i < rest.count { publicKey = rest[i] }
+                case "--min-sequence":
+                    i += 1; if i < rest.count, let v = UInt64(rest[i]) { minSeq = v }
+                default:
+                    break
+                }
+                i += 1
+
+            }
+
+            guard !crlPath.isEmpty, !keyID.isEmpty, !publicKey.isEmpty else {
+
+                throw MacHooError.invalidWirePayload(
+                    reason: "Usage: machoo-dev crl verify --crl <crl.json> --key-id <id> --public-key <base64> [--min-sequence <n>]"
+                )
+
+            }
+            let data    = try Data(contentsOf: URL(fileURLWithPath: crlPath))
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let crl = try decoder.decode(ExtensionRevocationList.self, from: data)
+            try crl.verify(trustedAuthorityPublicKeys: [keyID: publicKey], minimumSequence: minSeq)
+            print("VERIFIED CRL seq=\(crl.sequence) authority=\(crl.authorityKeyID) keys=\(crl.revokedKeys.count) plugins=\(crl.revokedPlugins.count)")
+
+        default:
+            throw MacHooError.invalidWirePayload(reason: "Unknown crl subcommand '\(sub)'. Expected 'sign' or 'verify'.")
+        }
+
+    }
+
+    private static func parseActivationTrigger(_ raw: String) -> ActivationTrigger? {
+
+        if raw.hasPrefix("systemEvent:") {
+
+            let kind = String(raw.dropFirst("systemEvent:".count))
+            return kind.isEmpty ? nil : .systemEvent(kind)
+
+        }
+        if raw.hasPrefix("extensionIntent:") {
+
+            let intentID = String(raw.dropFirst("extensionIntent:".count))
+            return intentID.isEmpty ? nil : .extensionIntent(intentID)
+
+        }
+        if raw.hasPrefix("fileDrop:") {
+
+            let utis = raw.dropFirst("fileDrop:".count).split(separator: ",").map(String.init).filter { !$0.isEmpty }
+            return utis.isEmpty ? nil : .fileDrop(utis: utis)
+
+        }
+        switch raw {
+        case "urlRoute": return .urlRoute
+        case "launcherQuery": return .launcherQuery
+        case "hotkey": return .hotkey
+        default: return nil
+        }
+
+    }
+
+    private static func writeOwnerOnlyAtomic(_ data: Data, to destination: URL) throws {
+
+        let parent = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let temp = parent.appending(path: ".\(destination.lastPathComponent).tmp-\(UUID().uuidString)")
+        let fd = Darwin.open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+
+            throw MacHooError.ipcTransportFailed(reason: "open(\(temp.path)) failed: \(String(cString: strerror(errno)))")
+
+        }
+        var closed = false
+        defer {
+            if !closed { Darwin.close(fd) }
+        }
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < raw.count {
+                let n = Darwin.write(fd, base.advanced(by: written), raw.count - written)
+                if n > 0 { written += n }
+                else if errno == EINTR { continue }
+                else {
+                    _ = Darwin.unlink(temp.path)
+                    throw MacHooError.ipcTransportFailed(reason: "write() failed: \(String(cString: strerror(errno)))")
+                }
+            }
+        }
+        _ = Darwin.fsync(fd)
+        Darwin.close(fd)
+        closed = true
+        guard Darwin.rename(temp.path, destination.path) == 0 else {
+
+            _ = Darwin.unlink(temp.path)
+            throw MacHooError.ipcTransportFailed(reason: "rename() failed: \(String(cString: strerror(errno)))")
+
+        }
+
+    }
+
     private static func runTest(_ args: [String]) throws {
 
         var packagePath = FileManager.default.currentDirectoryPath
@@ -736,14 +1067,15 @@ struct MacHooCLI {
               install           --bundle <dir.machooext> [--dir <extensionsDir>]
               uninstall         --id <pluginID> [--dir <extensionsDir>]
               logs              [--file <path>] [--lines <count>]
-              pack              --id <id> --name <name> --binary <path> --output <out.machooext> [--license <file>] [--readme <file>]
+              pack              --id <id> --name <name> --binary <path> --output <out.machooext> [--activation alwaysOn|onDemand] [--trigger <t>] [--idle-timeout <sec>] [--license <file>] [--readme <file>]
               validate          <bundle.machooext>
               keygen            [--key-id <id>] [--output <keypair.json>]
               sign              --bundle <dir.machooext> (--key-file <keypair.json> | --key-id <id> --private-key <b64>)
               verify-signature  --bundle <dir.machooext> --key-id <id> --public-key <base64>
+              crl               sign|verify --sequence <n> --key-file <authority.json> [--revoke-plugin <id>[:<ver>]=<reason>] [--revoke-key <id>=<reason>]
               test              [--package <dir>]
               status            [--socket <path>]
-              init              <FeatureName> [--template <notch|shelf|launcher|menubar|mcp>] [--dir <path>]
+              init              <FeatureName> [--template <notch|shelf|launcher|menubar|mcp|widget|panel|settings|ondemand>] [--layout 5file] [--dir <path>]
             """
         )
 

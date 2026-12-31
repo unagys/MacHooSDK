@@ -10,9 +10,19 @@ test("MacHooUI builders match Swift Codable AST shape", () => {
   const tree = MacHooUI.vstack([
     MacHooUI.keyed("count", MacHooUI.text("4 pods")),
     MacHooUI.copyableCode("OTP-9911", { label: "Token", masked: true }),
+    MacHooUI.styled(
+      MacHooUI.hoverOverlay(
+        MacHooUI.mediaArtwork({ motionReference: "ref-1", size: 216 }),
+        MacHooUI.link("Docs", "https://example.com")
+      ),
+      { cornerRadius: 12, clipped: true }
+    ),
+    MacHooUI.mediaProgress(1700000000, 10, 200, { seekActionID: "seek" }),
   ]);
   assert.equal(tree.vstack.children[0].keyed.id, "count");
   assert.equal(tree.vstack.children[1].copyableCode.masked, true);
+  assert.equal(tree.vstack.children[2].styled.cornerRadius, 12);
+  assert.equal(tree.vstack.children[3].mediaProgress.seekActionID, "seek");
 });
 
 test("MacHooClient completes handshake, surface.upsert, and surface.patch over AF_UNIX", async () => {
@@ -33,7 +43,7 @@ test("MacHooClient completes handshake, surface.upsert, and surface.patch over A
         const frame = JSON.parse(line);
         received.push(frame);
         const ack = {
-          protocolVersion: "1.5.0",
+          protocolVersion: "1.6.0",
           requestID: "ack-ts",
           sentAt: "2026-01-01T00:00:00Z",
           type: "ack",
@@ -69,6 +79,8 @@ test("MacHooClient completes handshake, surface.upsert, and surface.patch over A
       patches: [["s", MacHooUI.text("Updated")]],
     });
     assert.equal(pa.type, "ack");
+    const cap = await client.capabilityRequest("window.active");
+    assert.equal(cap.type, "ack");
   } finally {
     client.close();
     await new Promise((resolve) => server.close(resolve));
@@ -77,6 +89,6 @@ test("MacHooClient completes handshake, surface.upsert, and surface.patch over A
 
   assert.deepEqual(
     received.map((f) => f.type),
-    ["handshake", "surface.upsert", "surface.patch"]
+    ["handshake", "surface.upsert", "surface.patch", "capability.request"]
   );
 });

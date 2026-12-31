@@ -86,6 +86,42 @@ public final class MockHostCapabilities: HostCapabilities {
     /// Stores inter-extension intent results recorded from `extensionIntents.submitIntentResult(_:)`.
     public private(set) var submittedExtensionIntentResults: [ExtensionIntentResult] = []
 
+    /// Stores OAuth2 PKCE authorization requests recorded from `oauth.authorize(_:)`.
+    public private(set) var oauthAuthorizeRequests: [OAuthTokenRequest] = []
+
+    /// Stores revoked OAuth provider identifiers recorded from `oauth.revoke(providerID:)`.
+    public private(set) var revokedOAuthProviders: [String] = []
+
+    /// Configurable OAuth status map returned by `oauth.tokenStatus(for:)` and updated on `authorize(_:)`.
+    public var oauthStatusByProvider: [String: OAuthTokenStatus] = [:]
+
+    /// Configurable active window frame returned by `windowControl.activeWindowFrame()`.
+    public var stubActiveWindowFrame: WindowFrameSnapshot?
+
+    /// Stores file dialog requests recorded from `fileDialog.presentFileDialog(_:)`.
+    public private(set) var presentedFileDialogs: [FileDialogRequest] = []
+
+    /// Configurable result returned by `fileDialog.presentFileDialog(_:)`.
+    public var stubFileDialogResult = FileDialogResult(cancelled: true)
+
+    /// Stores AI assist requests recorded from `aiAssist.run(_:)`.
+    public private(set) var aiAssistRequests: [AIAssistRequest] = []
+
+    /// Configurable response returned by `aiAssist.run(_:)`.
+    public var stubAIAssistResponse = AIAssistResponse(outputText: "", isOnDevice: true)
+
+    /// Stores local notifications posted via `notifications.postNotification(_:)`.
+    public private(set) var postedNotifications: [LocalNotificationRequest] = []
+
+    /// Stores external URLs opened via `system.openURL(_:)`.
+    public private(set) var openedURLs: [URL] = []
+
+    /// Stores app bundle identifiers launched via `system.openApplication(bundleID:)`.
+    public private(set) var openedAppBundleIDs: [String] = []
+
+    /// Stores semantic sound cues played via `haptics.playSoundCue(_:)`.
+    public private(set) var playedSoundCues: [AudioCueStyle] = []
+
     // MARK: - HostCapabilities Conformance
 
     /// Exposes the mock system-events capability backed by `backing`.
@@ -326,6 +362,43 @@ public final class MockHostCapabilities: HostCapabilities {
         backing.onSubmitExtensionIntentResult = { [weak self] result in
             self?.submittedExtensionIntentResults.append(result)
         }
+        backing.onAuthorizeOAuth = { [weak self] request in
+            self?.oauthAuthorizeRequests.append(request)
+            let status = self?.oauthStatusByProvider[request.providerID]
+                ?? OAuthTokenStatus(providerID: request.providerID, isAuthorized: true, grantedScopes: request.scopes)
+            self?.oauthStatusByProvider[request.providerID] = status
+            return status
+        }
+        backing.onOAuthStatus = { [weak self] providerID in
+            self?.oauthStatusByProvider[providerID] ?? OAuthTokenStatus(providerID: providerID, isAuthorized: false)
+        }
+        backing.onRevokeOAuth = { [weak self] providerID in
+            self?.revokedOAuthProviders.append(providerID)
+            self?.oauthStatusByProvider[providerID] = OAuthTokenStatus(providerID: providerID, isAuthorized: false)
+        }
+        backing.onQueryActiveWindow = { [weak self] in
+            self?.stubActiveWindowFrame
+        }
+        backing.onPresentFileDialog = { [weak self] request in
+            self?.presentedFileDialogs.append(request)
+            return self?.stubFileDialogResult ?? FileDialogResult(cancelled: true)
+        }
+        backing.onRunAIAssist = { [weak self] request in
+            self?.aiAssistRequests.append(request)
+            return self?.stubAIAssistResponse ?? AIAssistResponse(outputText: "", isOnDevice: true)
+        }
+        backing.onPostNotification = { [weak self] request in
+            self?.postedNotifications.append(request)
+        }
+        backing.onOpenURL = { [weak self] url in
+            self?.openedURLs.append(url)
+        }
+        backing.onOpenApplication = { [weak self] bundleID in
+            self?.openedAppBundleIDs.append(bundleID)
+        }
+        backing.onPlaySoundCue = { [weak self] cue in
+            self?.playedSoundCues.append(cue)
+        }
 
     }
 
@@ -542,6 +615,48 @@ public final class MockHostCapabilities: HostCapabilities {
 
     }
 
+    /// Pushes a synthetic word-timed lyrics snapshot to `media.onLyricsChanged` listeners.
+    public func simulateMediaLyrics(_ lyrics: MediaLyricsSnapshot?) {
+
+        backing.pushMediaLyrics(lyrics)
+
+    }
+
+    /// Pushes a synthetic confirmed media command readback to `media.onCommandResult` listeners.
+    public func simulateMediaCommandResult(_ result: MediaCommandResult) {
+
+        backing.pushMediaCommandResult(result)
+
+    }
+
+    /// Pushes a synthetic live Launcher search query to `surfaces.onLauncherQuery` listeners.
+    public func simulateLauncherQuery(_ event: LauncherQueryEvent) {
+
+        backing.pushLauncherQuery(event)
+
+    }
+
+    /// Pushes a synthetic global hotkey event to `hotkeys.onHotkeyTriggered` listeners.
+    public func simulateHotkeyTriggered(_ event: HotkeyTriggeredEvent) {
+
+        backing.pushHotkeyTriggered(event)
+
+    }
+
+    /// Pushes a synthetic connected-accessories list to `devices.onDevicesChanged` listeners.
+    public func simulateConnectedDevices(_ devices: [ConnectedDeviceSnapshot]) {
+
+        backing.pushConnectedDevices(devices)
+
+    }
+
+    /// Pushes a synthetic incoming inter-extension intent to `extensionIntents.onIntentInvoked` listeners.
+    public func simulateExtensionIntent(_ invocation: ExtensionIntentInvocation) {
+
+        backing.pushExtensionIntent(invocation)
+
+    }
+
     // MARK: - Reset
 
     /// Clears recorded outbound capability call logs and counters without disconnecting listeners.
@@ -572,6 +687,14 @@ public final class MockHostCapabilities: HostCapabilities {
         performedWindowSnaps.removeAll()
         invokedExtensionIntents.removeAll()
         submittedExtensionIntentResults.removeAll()
+        oauthAuthorizeRequests.removeAll()
+        revokedOAuthProviders.removeAll()
+        presentedFileDialogs.removeAll()
+        aiAssistRequests.removeAll()
+        postedNotifications.removeAll()
+        openedURLs.removeAll()
+        openedAppBundleIDs.removeAll()
+        playedSoundCues.removeAll()
 
     }
 
