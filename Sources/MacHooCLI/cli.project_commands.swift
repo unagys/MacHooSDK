@@ -468,9 +468,6 @@ enum MacHooProjectCommands {
         if let outputOverride {
 
             let candidate = URL(fileURLWithPath: outputOverride, isDirectory: true).standardizedFileURL
-            // SAFETY: ExtensionBundleTool.pack replaces destinationBundleURL cleanly; requiring a
-            // `.machooext` bundle name distinct from project root prevents `--output .` from
-            // wiping the developer's source tree.
             guard candidate.lastPathComponent.hasSuffix(".machooext"),
                   candidate.lastPathComponent.count > ".machooext".count,
                   candidate.path != project.rootURL.standardizedFileURL.path
@@ -485,17 +482,39 @@ enum MacHooProjectCommands {
 
         } else {
 
-            try FileManager.default.createDirectory(at: project.outputDirectoryURL, withIntermediateDirectories: true)
             destinationBundleURL = project.bundleURL
 
         }
 
+        let files = FileManager.default
+        let parent = destinationBundleURL.deletingLastPathComponent()
+        let root = project.rootURL.resolvingSymlinksInPath().standardizedFileURL
+        let inputs = [project.licenseURL, project.readmeURL, outputOverride == nil ? parent : nil]
+        for input in inputs.compactMap({ $0 }) {
+
+            let resolved = input.resolvingSymlinksInPath().standardizedFileURL
+            guard resolved.path == root.path || resolved.path.hasPrefix(root.path + "/") else {
+
+                throw MacHooError.invalidManifest(reason: "Descriptor path leaves the project directory.")
+
+            }
+
+        }
+        try files.createDirectory(at: parent, withIntermediateDirectories: true)
+        let staging = parent.appending(path: ".machoo-pack-\(UUID().uuidString)", directoryHint: .isDirectory)
+        guard mkdir(staging.path, 0o700) == 0 else {
+
+            throw MacHooError.invalidManifest(reason: "Cannot create a private staging directory at \(parent.path).")
+
+        }
+        defer { try? files.removeItem(at: staging) }
+        let candidate = staging.appending(path: destinationBundleURL.lastPathComponent, directoryHint: .isDirectory)
         let manifest = d.manifest.makePluginManifest()
         let bundled  = try ExtensionBundleTool.pack(
             plugin: manifest,
             executableURL: binaryURL,
             arguments: d.package.launchArguments,
-            destinationBundleURL: destinationBundleURL,
+            destinationBundleURL: candidate,
             backupSchema: d.bundle.backupSchema,
             licenseURL: project.licenseURL,
             readmeURL: project.readmeURL,
@@ -503,10 +522,47 @@ enum MacHooProjectCommands {
             maxMemoryMB: d.bundle.maxMemoryMB
         )
 
-        // Verify the freshly packed bundle immediately so pack never exits 0 on a corrupt archive.
-        _ = try ExtensionBundleTool.validateBundle(at: destinationBundleURL)
+        _ = try ExtensionBundleTool.validateBundle(at: candidate)
+        try publishBundle(candidate, at: destinationBundleURL, pluginID: manifest.id)
         print("Packed \(bundled.plugin.id) v\(bundled.plugin.version) -> \(destinationBundleURL.path)")
         print("SHA-256: \(bundled.executableSHA256)")
+
+    }
+
+    /// Atomically replace only a prior build of this project with no extra files.
+    private static func publishBundle(_ candidate: URL, at destination: URL, pluginID: String) throws {
+
+        let files = FileManager.default
+        var info = stat()
+        let exists = lstat(destination.path, &info) == 0
+        if exists {
+
+            let prior = try ExtensionBundleTool.validateBundle(at: destination)
+            let expected = [ExtensionBundleTool.manifestFileName, "bin", prior.licenseFile, prior.readmeFile]
+            let filesAtRoot = try files.contentsOfDirectory(atPath: destination.path)
+            let binaries = try files.contentsOfDirectory(atPath: destination.appending(path: "bin").path)
+            let docs = [prior.licenseFile, prior.readmeFile].compactMap { $0 }
+            guard prior.plugin.id == pluginID, Set(filesAtRoot) == Set(expected.compactMap { $0 }),
+                binaries == [prior.executable], docs.allSatisfy({ name in
+
+                    var file = stat()
+                    return lstat(destination.appending(path: name).path, &file) == 0 && file.st_mode & S_IFMT == S_IFREG
+
+                })
+            else {
+
+                throw MacHooError.invalidManifest(reason: "Output contains unrelated files. Choose another --output.")
+
+            }
+
+        }
+        // Staging shares the destination filesystem. A failed swap leaves the previous bundle untouched.
+        let flags = UInt32(exists ? RENAME_SWAP : RENAME_EXCL)
+        guard renamex_np(candidate.path, destination.path, flags) == 0 else {
+
+            throw MacHooError.invalidManifest(reason: "Cannot publish bundle: \(String(cString: strerror(errno))).")
+
+        }
 
     }
 
