@@ -433,6 +433,15 @@ public struct SimulatorSurfaceInspection: Sendable, Hashable, Identifiable {
     /// Optional handoff domain identifier (for example `"floatingMediaPlayer"`).
     public let handoffDomain: String?
 
+    /// Sorted binding service domains declared across all branches of `nodeTree`.
+    public let bindingDomains: [MacHooBindingDomain]
+
+    /// Indicates whether any branch declares a native media control binding (`.action` or `.toggle`).
+    public let requiresMediaControl: Bool
+
+    /// Indicates whether `MacHooViewNode.validatedBindingRequirements()` failed for this surface.
+    public let hasInvalidBindings: Bool
+
     /// Redacted structural AST tree summary.
     public let nodeTree: SimulatorRedactedNodeTree
 
@@ -1119,6 +1128,102 @@ public enum SimulatorTelemetryRedactor {
                 kind = "datePicker"
                 hasRedacted = true
                 badges = ["key=\(key)", "action=\(actionID)", "parts=\(components.rawValue)"]
+
+            case .binding(let spec, let content, let alternate):
+                kind = "binding"
+                switch spec {
+                case .text(let source, let style, let weight, _, let lineLimit):
+                    hasRedacted = true
+                    badges = [
+                        "text",
+                        "source=\(source.rawValue)",
+                        "domain=\(spec.domain.rawValue)",
+                        "style=\(style.rawValue)",
+                        "weight=\(weight.rawValue)",
+                        "lines=\(lineLimit)",
+                        "[value redacted]"
+                    ]
+
+                case .image(let source, let size, let radius):
+                    hasRedacted = true
+                    badges = [
+                        "image",
+                        "source=\(source.rawValue)",
+                        "domain=\(spec.domain.rawValue)",
+                        "\(Int(size.rounded()))pt",
+                        "r=\(Int(radius.rounded()))",
+                        "[media redacted]"
+                    ]
+
+                case .symbol(let source, let size, _):
+                    badges = [
+                        "symbol",
+                        "source=\(source.rawValue)",
+                        "domain=\(spec.domain.rawValue)",
+                        "\(Int(size.rounded()))pt"
+                    ]
+
+                case .progress(let source, _):
+                    badges = [
+                        "progress",
+                        "source=\(source.rawValue)",
+                        "domain=\(spec.domain.rawValue)"
+                    ]
+
+                case .list(let source, let limit):
+                    hasRedacted = true
+                    badges = [
+                        "list",
+                        "source=\(source.rawValue)",
+                        "domain=\(spec.domain.rawValue)",
+                        "limit=\(limit)",
+                        "[items redacted]"
+                    ]
+
+                case .action(let command, _):
+                    hasRedacted = true
+                    badges = [
+                        "action",
+                        "command=\(command.rawValue)",
+                        "domain=\(spec.domain.rawValue)",
+                        "requiresMediaControl",
+                        "[label redacted]"
+                    ]
+
+                case .toggle(let control, _):
+                    hasRedacted = true
+                    badges = [
+                        "toggle",
+                        "control=\(control.rawValue)",
+                        "domain=\(spec.domain.rawValue)",
+                        "requiresMediaControl",
+                        "[label redacted]"
+                    ]
+
+                case .when(let condition):
+                    badges = [
+                        "when",
+                        "cond=\(Self.redactedConditionTag(condition))",
+                        "domain=\(spec.domain.rawValue)"
+                    ]
+                    if alternate != nil { badges.append("hasAlternate") }
+
+                case .enabled(let condition):
+                    badges = [
+                        "enabled",
+                        "cond=\(Self.redactedConditionTag(condition))",
+                        "domain=\(spec.domain.rawValue)"
+                    ]
+
+                case .tint(let condition, _, _):
+                    badges = [
+                        "tint",
+                        "cond=\(Self.redactedConditionTag(condition))",
+                        "domain=\(spec.domain.rawValue)"
+                    ]
+                }
+                if let content { children.append(("content", content)) }
+                if let alternate { children.append(("alternate", alternate)) }
             }
 
             if nodes.count < MacHooUIValidationLimits.maxNodes {
@@ -1151,6 +1256,22 @@ public enum SimulatorTelemetryRedactor {
             keyedIDs: keyedIDs,
             hasRedactedContent: hasRedacted
         )
+
+    }
+
+    private static func redactedConditionTag(_ condition: MacHooCondition) -> String {
+
+        switch condition {
+        case .playing:      return "playing"
+        case .favorite:     return "favorite"
+        case .shuffled:     return "shuffled"
+        case .charging:     return "charging"
+        case .lowPowerMode: return "lowPowerMode"
+        case .capsLock:     return "capsLock"
+        case .fullScreen:   return "fullScreen"
+        case .status(let domain, let state):
+            return "status(\(domain.rawValue)==\(state.rawValue))"
+        }
 
     }
 
@@ -1830,6 +1951,37 @@ public final class SimulatorInspectorStore {
 
     }
 
+    /// Records a redacted simulator-only native binding control invocation when inspection is enabled.
+    public func recordNativeBindingControl(
+        pluginID: String,
+        control: String,
+        accepted: Bool
+    ) {
+
+        guard isEnabled else { return }
+        outboundActionRates.record(at: ProcessInfo.processInfo.systemUptime)
+        appendEvent(
+            direction: .outbound,
+            category: .pluginAction,
+            name: "binding.\(control)",
+            pluginID: pluginID,
+            payloadBytes: nil,
+            redactedSummary: "plugin=\(pluginID) nativeBinding=\(control) accepted=\(accepted ? "yes" : "no") [values redacted]"
+        )
+        if !accepted {
+
+            recordError(
+                source: .capability,
+                code: "nativeBindingControlRejected",
+                pluginID: pluginID,
+                rawMessage: "Native binding control \(control) rejected."
+            )
+
+        }
+        refreshThroughputSnapshot()
+
+    }
+
     /// Records a redacted error in the bounded inspector error log.
     public func recordError(
         source: SimulatorInspectorError.Source,
@@ -2030,7 +2182,24 @@ public final class SimulatorInspectorStore {
 
         // Reconcile declarative surfaces & redacted node trees.
         let nextSurfaces = server.activeSurfaces.map { surface in
-            SimulatorSurfaceInspection(
+            let bindingDomains: [MacHooBindingDomain]
+            let requiresMediaControl: Bool
+            let hasInvalidBindings: Bool
+            do {
+
+                let req = try surface.node.validatedBindingRequirements()
+                bindingDomains       = req.domains.sorted { $0.rawValue < $1.rawValue }
+                requiresMediaControl = req.requiresMediaControl
+                hasInvalidBindings   = false
+
+            } catch {
+
+                bindingDomains       = []
+                requiresMediaControl = false
+                hasInvalidBindings   = true
+
+            }
+            return SimulatorSurfaceInspection(
                 id: "\(surface.pluginID):\(surface.kind.rawValue):\(surface.surfaceID)",
                 pluginID: surface.pluginID,
                 surfaceID: surface.surfaceID,
@@ -2046,6 +2215,9 @@ public final class SimulatorInspectorStore {
                 floatingSizePreset: surface.floatingPolicy?.activeSizePreset,
                 hasHandoffPolicy: surface.handoffPolicy != nil,
                 handoffDomain: surface.handoffPolicy?.domain,
+                bindingDomains: bindingDomains,
+                requiresMediaControl: requiresMediaControl,
+                hasInvalidBindings: hasInvalidBindings,
                 nodeTree: SimulatorTelemetryRedactor.summarizeNodeTree(surface.node)
             )
         }

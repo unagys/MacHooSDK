@@ -112,6 +112,13 @@ extension MacHooViewNode {
 
         switch self {
 
+        case .binding(let spec, let content, let alternate):
+            return .binding(
+                spec: spec,
+                content: content?.applyRecursive(patchMap: patchMap, matched: &matched),
+                alternate: alternate?.applyRecursive(patchMap: patchMap, matched: &matched)
+            )
+
         case .keyed(let id, let child):
             if let replacement = patchMap[id] {
 

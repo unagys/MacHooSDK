@@ -354,6 +354,7 @@ public final class MacHooIPCServer {
             targetPluginID: pluginID
         ) else { return false }
         client.grantedPermissions = granted
+        removeIneligibleBindings(for: pluginID, keeping: client)
         refreshConnectedPlugins()
         broadcastEvent(event)
         return true
@@ -365,8 +366,7 @@ public final class MacHooIPCServer {
     /// - Parameter event: The JSON-encoded host capability event payload to transmit.
     public func broadcastEvent(_ event: HostEventPayload) {
 
-        let message = MacHooWireMessage(payload: .hostEvent(event))
-        guard let frame = try? codec.encodeLine(message) else { return }
+        var frames: [MacHooProtocolVersion: Data] = [:]
 
         for client in clients.values {
 
@@ -374,6 +374,13 @@ public final class MacHooIPCServer {
             if let target = event.targetPluginID, target != pluginID { continue }
             if event.kind == .permissionsChanged, !client.reportsPermissions { continue }
             if let grants = client.grantedPermissions, !event.kind.isAllowed(by: grants) { continue }
+            let version = client.protocolVersion
+            if frames[version] == nil {
+
+                frames[version] = try? codec.encodeLine(.init(protocolVersion: version, payload: .hostEvent(event)))
+
+            }
+            guard let frame = frames[version] else { continue }
             writeFrame(frame, to: client.fd)
 
         }
@@ -389,12 +396,13 @@ public final class MacHooIPCServer {
     @discardableResult
     public func sendAction(_ action: PluginAction) -> Bool {
 
-        let message = MacHooWireMessage(payload: .pluginAction(PluginActionPayload(action: action)))
-        guard let frame = try? codec.encodeLine(message) else { return false }
-
         var delivered = false
         for client in clients.values where client.pluginID == action.pluginID {
 
+            let message = MacHooWireMessage(
+                protocolVersion: client.protocolVersion, payload: .pluginAction(PluginActionPayload(action: action))
+            )
+            guard let frame = try? codec.encodeLine(message) else { continue }
             if writeFrame(frame, to: client.fd) {
 
                 delivered = true
@@ -541,9 +549,22 @@ public final class MacHooIPCServer {
     private func handleFrame(_ line: Data, from conn: ClientConnection) {
 
         let message: MacHooWireMessage
+        var replyID: String?
         do {
 
             message = try codec.decode(line, validateVersion: true)
+            replyID = message.requestID
+            if conn.pluginID == nil {
+
+                conn.protocolVersion = message.protocolVersion
+
+            } else if conn.protocolVersion != message.protocolVersion {
+
+                throw MacHooError.unsupportedProtocolVersion(
+                    received: message.protocolVersion, supported: conn.protocolVersion
+                )
+
+            }
             try message.validate()
 
         } catch let error as MacHooError {
@@ -555,7 +576,7 @@ public final class MacHooIPCServer {
             default:
                 code = .invalidPayload
             }
-            sendError(to: conn.fd, inReplyTo: nil, code: code, message: error.localizedDescription)
+            sendError(to: conn.fd, inReplyTo: replyID, code: code, message: error.localizedDescription)
             return
 
         } catch {
@@ -618,7 +639,9 @@ public final class MacHooIPCServer {
             if let saved = pendingReloadStateByPlugin.removeValue(forKey: handshake.pluginID),
                 saved.peer == conn.peerPID, saved.expires >= .now,
                 handshake.reloadGeneration == nil || handshake.predecessorGeneration == saved.payload.generation,
-                let frame = try? codec.encodeLine(MacHooWireMessage(payload: .reloadRestoreState(saved.payload)))
+                let frame = try? codec.encodeLine(.init(
+                    protocolVersion: conn.protocolVersion, payload: .reloadRestoreState(saved.payload)
+                ))
             {
 
                 writeFrame(frame, to: conn.fd)
@@ -727,12 +750,15 @@ public final class MacHooIPCServer {
 
                 let replyFD   = conn.fd
                 let requestID = message.requestID
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
+                Task { @MainActor [weak self, weak conn] in
+                    guard let self, let conn, self.clients[replyFD] === conn else { return }
                     do {
 
                         let response = try await responseHandler(requestID, request)
-                        let envelope = MacHooWireMessage(payload: .capabilityResponse(response))
+                        guard self.clients[replyFD] === conn else { return }
+                        let envelope = MacHooWireMessage(
+                            protocolVersion: conn.protocolVersion, payload: .capabilityResponse(response)
+                        )
                         if let frame = try? self.codec.encodeLine(envelope) {
 
                             self.writeFrame(frame, to: replyFD)
@@ -741,6 +767,7 @@ public final class MacHooIPCServer {
 
                     } catch {
 
+                        guard self.clients[replyFD] === conn else { return }
                         self.sendError(
                             to: replyFD,
                             inReplyTo: requestID,
@@ -834,6 +861,13 @@ public final class MacHooIPCServer {
                 return
 
             }
+            guard permitsBindings(surface, on: conn) else {
+
+                sendError(to: conn.fd, inReplyTo: message.requestID, code: .unauthorizedCapability,
+                          message: "Unavailable permission for host-resolved surface.")
+                return
+
+            }
             let key = "\(surface.pluginID):\(surface.kind.rawValue):\(surface.surfaceID)"
             surfacesByKey[key] = surface
             reloadGeneration &+= 1
@@ -888,6 +922,13 @@ public final class MacHooIPCServer {
                     handoffPolicy: existing.handoffPolicy
                 )
                 try updated.validate()
+                guard permitsBindings(updated, on: conn) else {
+
+                    sendError(to: conn.fd, inReplyTo: message.requestID, code: .unauthorizedCapability,
+                              message: "Unavailable permission for patched surface.")
+                    return
+
+                }
                 surfacesByKey[key] = updated
                 reloadGeneration &+= 1
                 activeSurfaces = surfacesByKey.values.sorted {
@@ -1056,7 +1097,12 @@ public final class MacHooIPCServer {
         conn.writeBuffer.removeAll(keepingCapacity: false)
         conn.source.cancel()
 
-        if let pluginID = conn.pluginID, !preserveDuringReload {
+        if let pluginID = conn.pluginID, preserveDuringReload {
+
+            // Static reload visuals may bridge a launch. Service reads and controls belong to the departing socket.
+            removeIneligibleBindings(for: pluginID, keeping: nil)
+
+        } else if let pluginID = conn.pluginID {
 
             if conn.launchGeneration != nil { pendingReloadStateByPlugin.removeValue(forKey: pluginID) }
 
@@ -1074,6 +1120,37 @@ public final class MacHooIPCServer {
     }
 
     // MARK: - Private State & Framing Helpers
+
+    private func permitsBindings(_ surface: SurfaceUpsertPayload, on client: ClientConnection?) -> Bool {
+
+        guard let permissions = try? surface.node.bindingPermissions() else { return false }
+        if permissions.isEmpty { return true }
+        guard let client, client.pluginID == surface.pluginID, client.protocolVersion.supportsBindings,
+            let granted = client.grantedPermissions, surface.kind != .lockScreenWidget,
+            let surfacePermission = PluginPermission(rawValue: surface.kind.rawValue),
+            granted.contains(surfacePermission)
+        else { return false }
+        return permissions.isSubset(of: granted)
+
+    }
+
+    private func removeIneligibleBindings(for pluginID: String, keeping client: ClientConnection?) {
+
+        let keys = surfacesByKey.compactMap { key, surface in
+
+            surface.pluginID == pluginID && !permitsBindings(surface, on: client) ? key : nil
+
+        }
+        guard !keys.isEmpty else { return }
+        for key in keys { surfacesByKey.removeValue(forKey: key) }
+        reloadGeneration &+= 1
+        activeSurfaces = activeSurfaces.filter {
+
+            surfacesByKey["\($0.pluginID):\($0.kind.rawValue):\($0.surfaceID)"] != nil
+
+        }
+
+    }
 
     private func dismissAllActivities(for pluginID: String) {
 
@@ -1127,7 +1204,11 @@ public final class MacHooIPCServer {
 
     private func sendAck(to fd: Int32, inReplyTo: String, message: String? = nil) {
 
-        let ack = MacHooWireMessage(payload: .ack(WireAckPayload(inReplyTo: inReplyTo, accepted: true, message: message)))
+        guard let client = clients[fd] else { return }
+        let ack = MacHooWireMessage(
+            protocolVersion: client.protocolVersion,
+            payload: .ack(WireAckPayload(inReplyTo: inReplyTo, accepted: true, message: message))
+        )
         if let frame = try? codec.encodeLine(ack) {
 
             writeFrame(frame, to: fd)
@@ -1138,7 +1219,11 @@ public final class MacHooIPCServer {
 
     private func sendError(to fd: Int32, inReplyTo: String?, code: WireErrorCode, message: String) {
 
-        let err = MacHooWireMessage(payload: .error(WireErrorPayload(inReplyTo: inReplyTo, code: code, message: message)))
+        guard let client = clients[fd] else { return }
+        let err = MacHooWireMessage(
+            protocolVersion: client.protocolVersion,
+            payload: .error(WireErrorPayload(inReplyTo: inReplyTo, code: code, message: message))
+        )
         if let frame = try? codec.encodeLine(err) {
 
             writeFrame(frame, to: fd)

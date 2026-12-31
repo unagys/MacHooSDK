@@ -5,6 +5,36 @@ import MacHooUI
 
 extension MacHooViewNode {
 
+    /// Returns every service permission required by this tree, including inactive branches.
+    /// A separate presentation grant is required for the containing surface.
+    public func bindingPermissions() throws(MacHooError) -> Set<PluginPermission> {
+
+        let required: MacHooBindingRequirements
+        do {
+
+            required = try validatedBindingRequirements()
+
+        } catch {
+
+            throw .invalidWirePayload(reason: error.errorDescription ?? "Invalid host-resolved UI.")
+
+        }
+        var result: Set<PluginPermission> = []
+        for domain in required.domains {
+
+            guard let permission = PluginPermission(rawValue: domain.rawValue) else {
+
+                throw .invalidWirePayload(reason: "No permission is defined for \(domain.rawValue).")
+
+            }
+            result.insert(permission)
+
+        }
+        if required.requiresMediaControl { result.insert(.mediaControl) }
+        return result
+
+    }
+
     /// Validates this declarative node tree and maps validation errors into `MacHooError`.
     ///
     /// - Throws: `MacHooError.invalidWirePayload(reason:)` if the tree violates `MacHooUIValidationLimits`.

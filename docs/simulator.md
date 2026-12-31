@@ -32,7 +32,33 @@ The Development Inspector is **closed by default** (`isInspectorVisible == false
 
 - **Hard retention bounds:** `SimulatorInspectorLimits` caps the event timeline at `200` entries and the error log at `100` entries using O(1) fixed-capacity circular ring buffers (`SimulatorRingBuffer`), rate-window timestamps at `512` samples per bucket, retained historical plugin sessions at `32`, and distinct observed capability action names at `64` per plugin.
 - **Redaction by construction:** Inspector records never store raw `HostEventPayload` bodies, Keychain secrets (`secrets.*`), private clipboard text, media titles/lyrics/artwork bytes, calendar details, file paths, URLs, form text inputs, `secureField` / `copyableCode` values, action parameter values, capability arguments, or MCP/intent result payloads.
-- **Redacted AST Node Tree:** Surface inspection reports structural node kinds, nesting depth vs `MacHooUIValidationLimits.maxDepth` (`12`), node count vs `MacHooUIValidationLimits.maxNodes` (`128`), `.keyed` patch targets, and safe structural flags while explicitly replacing text, secret, path, URL, and media fields with `[redacted]` markers.
+- **Redacted AST Node Tree:** Surface inspection reports structural node kinds, nesting depth vs `MacHooUIValidationLimits.maxDepth` (`12`), node count vs `MacHooUIValidationLimits.maxNodes` (`128`), `.keyed` patch targets, closed `.binding` domain/selector/condition metadata across all branches, and safe structural flags while explicitly replacing text, secret, path, URL, media, and bound control label/value fields with `[redacted]` markers.
+
+## Typed Service Bindings & Local Fixture Permissions
+
+`MacHooSimulator` projects `MacHooViewNode.binding(spec:content:alternate:)` declaratively across all closed selectors (`text`, `image`, `symbol`, `progress`, `list`, `action`, `toggle`, `when`, `enabled`, `tint`) and all 7 binding domains (`mediaRead`, `systemEvents`, `activeApp`, `weather`, `devices`, `calendar`, `systemStats`) using `MacHooViewNode.validatedBindingRequirements()`.
+
+Use `MacHooPlayPauseButton(playTitle: "Play", pauseTitle: "Pause")` for a stateful transport control.
+It uses the same `.playing` condition as the playback symbol and accepts localized action titles.
+An explicit `.action(command:title:)` keeps the title supplied by the extension in every state.
+
+The expanded binding test images combine unrelated providers and synthetic artwork to exercise event delivery.
+The orange guide marks the simulated camera clearance. These images only check the SDK and its test data.
+Use a feature's own view tree with its native host to compare product layouts.
+
+### Effective Grant Requirement & Opt-In Default
+
+- **Programmatic default (`MacHooSimulatorModel`):** Leaves `server.resolvePermissions == nil` by default so unknown-permission legacy behavior stays intact. Non-bound surfaces continue rendering normally; bound surfaces require non-nil effective grants (`MacHooIPCServer.connectedPlugins`, `resolvePermissions`, `setGrantedPermissions`) covering every domain and control across all branches (including inactive `.when` branches and disabled controls).
+- **Standalone executable (`machoo-sim`):** Explicitly opts in via `model.useLocalFixturePermissionProvider()`, granting each connecting plugin only the intersection of its declared permissions (with `.mediaControl` implying `.mediaRead`) and `MacHooSimulatorModel.localFixturePermissions`.
+- **Eligible local fixture grants:** `.ipc`, all 10 declarative surface permissions (`.expandedPanel`, `.shelfWidget`, `.menuBarExtra`, `.lockScreenWidget`, `.settingsForm`, `.floatingPopover`, `.hudToast`, `.compactWing`, `.commandCenterTile`, `.pinnedMiniWidget`) plus `.overlay`, all binding domains and media control (`.mediaRead`, `.mediaControl`, `.systemEvents`, `.activeApp`, `.weather`, `.devices`, `.calendar`, `.systemStats`), and simulator scenario/toolbar fixtures (`.mediaLyrics`, `.audioDevice`, `.clipboard`, `.focus`, `.network`, `.vpn`, `.drives`, `.sleepAssertion`, `.launcher`, `.actionRing`, `.mcpTools`, `.notchDropActions`, `.extensionIntents`, `.shortcuts`, `.runShortcuts`, `.urlRoutes`, `.notifications`, `.transfer`, `.haptics`, `.audioCue`).
+- **Excluded host-only privileges:** `.surfaceOverride`, `.secrets`, `.oauth`, `.files`, `.fileDialog`, `.windowControl`, `.aiAssist`, and `.openURL` are never auto-granted by the standalone fixture provider. Simulator grants apply exclusively to local synthetic fixtures and never convey access to a production host.
+
+### Isolation, Invalidation & Simulator-Only Native Controls
+
+- **Leaf-level reactivity:** Each bound selector reads its own fine-grained `@Observable` domain field so live updates invalidate only affected leaves.
+- **Per-plugin isolation & zero leakage:** `SimulatorBindingStore` consumes typed events strictly through `MacHooSimulatorModel.broadcastHostEvent(_:scenarioID:)`, scoping targeted ready-scenario replays and native media actions to `targetPluginID`, resetting all domain state on disconnect, hot-reload session swap, or permission revocation.
+- **Lifecycle & provider invalidation:** Entering screen lock (`screenLockChanged(true)`) or display sleep (`displaySleepChanged(true)`) invalidates all cached bound domains back to `.loading` until fresh post-wake/post-unlock samples arrive. Provider-loss empty/nil payloads transition affected domains cleanly to `.empty`, and malformed domain payloads transition to `.failed`.
+- **Simulator-only native controls:** `.action` (`.playPause`, `.nextTrack`, `.previousTrack`) and `.toggle` (`.favorite`, `.shuffle` with explicit desired `Bool`) mutate only the owning plugin's synthetic simulator playback state and emit targeted `.mediaPlayback` + `.mediaCommandResult` frames without contacting any real host or personal media player.
 
 ### Measured vs. Explicitly Unavailable Fields
 
@@ -51,7 +77,7 @@ The inspector never fabricates placeholder values. Fields that `MacHooIPCServer`
 
 ## Deterministic Named Scenarios
 
-All 20 built-in scenarios in `SimulatorScenarioCatalog` use a fixed reference timestamp (`2026-01-01T00:00:00Z`) and synthetic non-personal fixtures (`example.invalid`, RFC 5737 `203.0.113.10`) encoded with sorted JSON keys so repeated runs produce byte-identical `HostEventPayload` frames over real `AF_UNIX` IPC.
+All 21 built-in scenarios in `SimulatorScenarioCatalog` use a fixed reference timestamp (`2026-01-01T00:00:00Z`) and synthetic non-personal fixtures (`example.invalid`, RFC 5737 `203.0.113.10`) encoded with sorted JSON keys so repeated runs produce byte-identical `HostEventPayload` frames over real `AF_UNIX` IPC.
 
 | Scenario ID | Aliases | Category | Typed Public Events Dispatched |
 | --- | --- | --- | --- |
@@ -70,6 +96,7 @@ All 20 built-in scenarios in `SimulatorScenarioCatalog` use a fixed reference ti
 | `calendar` | — | Productivity | `.calendarChanged` (`[CalendarEventSummary]`) |
 | `app` | — | Desktop | `.activeAppChanged` (windowed -> full-screen `ActiveAppSnapshot`) |
 | `focus` | — | Desktop | `.focusChanged` (`FocusStateSnapshot`) |
+| `weather` | — | Desktop | `.weather` (`WeatherSnapshot` for location, condition, symbol, and temperature) |
 | `connectivity` | — | System | `.networkChanged`, `.vpnChanged` (Wi-Fi + VPN connected -> dropped -> offline) |
 | `power` | `desktop-widget` | Power | `.batteryChanged` (Low Power Mode), `.environmentChanged`, `.systemStatsChanged` (`serious` thermal) |
 | `sleep-lock` | `sleep_lock`, `sleep/lock`, `sleep`, `lock` | Lifecycle | `.screenLockChanged`, `.displaySleepChanged` (lock/sleep/wake/unlock cycle) |

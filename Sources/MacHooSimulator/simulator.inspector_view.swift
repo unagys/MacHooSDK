@@ -481,6 +481,17 @@ public struct SimulatorInspectorView: View {
 
             }
 
+            if !surface.bindingDomains.isEmpty || surface.requiresMediaControl || surface.hasInvalidBindings {
+
+                let domainsText = surface.bindingDomains.map(\.rawValue).joined(separator: ",")
+                let controlNote = surface.requiresMediaControl ? " +mediaControl" : ""
+                let statusText  = surface.hasInvalidBindings ? "invalid" : "\(domainsText)\(controlNote)"
+                Text("bindings=\(statusText)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(surface.hasInvalidBindings ? Color.orange : Color.secondary)
+
+            }
+
             VStack(alignment: .leading, spacing: 2) {
 
                 ForEach(surface.nodeTree.nodes) { node in
