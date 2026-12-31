@@ -44,6 +44,12 @@ public final class MockHostCapabilities: HostCapabilities {
     /// Recorded overlay surface IDs dismissed via `overlay.dismissOverlay(id:)`.
     public private(set) var dismissedOverlayIDs: [String] = []
 
+    /// Recorded continuous system control updates `(kind, value)`.
+    public private(set) var setSystemControlLevels: [(kind: SystemControlKind, value: Double)] = []
+
+    /// Recorded discrete system control steps `(kind, delta)`.
+    public private(set) var steppedSystemControls: [(kind: SystemControlKind, delta: Int)] = []
+
     public var system: any SystemEventsCapability { backing }
     public var notifications: any NotificationBridgeCapability { backing }
     public var transfer: any TransferCapability { backing }
@@ -55,6 +61,7 @@ public final class MockHostCapabilities: HostCapabilities {
     public var drives: any DriveCapability { backing }
     public var sleepAssertion: any SleepAssertionCapability { backing }
     public var overlay: any OverlayCapability { backing }
+    public var systemControls: any SystemControlCapability { backing }
 
     public init() {
 
@@ -89,6 +96,12 @@ public final class MockHostCapabilities: HostCapabilities {
         }
         backing.onDismissOverlay = { [weak self] id in
             self?.dismissedOverlayIDs.append(id)
+        }
+        backing.onSetSystemControlLevel = { [weak self] kind, value in
+            self?.setSystemControlLevels.append((kind: kind, value: value))
+        }
+        backing.onStepSystemControl = { [weak self] kind, delta in
+            self?.steppedSystemControls.append((kind: kind, delta: delta))
         }
 
     }
@@ -165,6 +178,12 @@ public final class MockHostCapabilities: HostCapabilities {
 
     }
 
+    public func simulateSystemControlLevels(_ levels: SystemControlLevels) {
+
+        backing.pushSystemControlLevels(levels)
+
+    }
+
     public func resetRecordedCalls() {
 
         notificationResponses.removeAll()
@@ -179,6 +198,8 @@ public final class MockHostCapabilities: HostCapabilities {
         releasedSleepAssertionIDs.removeAll()
         presentedOverlays.removeAll()
         dismissedOverlayIDs.removeAll()
+        setSystemControlLevels.removeAll()
+        steppedSystemControls.removeAll()
 
     }
 

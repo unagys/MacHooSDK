@@ -99,23 +99,31 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
     /// Present standalone overlay or floating window surfaces.
     case overlay
 
+    /// Adjust host-owned system controls (volume, display brightness, keyboard backlight) and trigger native HUDs.
+    case systemControls
+
+    /// Play host-mediated trackpad haptic feedback.
+    case haptics
+
     public var id: String { rawValue }
 
     /// Short display label for permission disclosure UI.
     public var displayName: String {
 
         switch self {
-        case .notifications: "Notifications"
-        case .network:       "Network Access"
-        case .files:         "File Access"
-        case .clipboard:     "Clipboard"
-        case .calendar:      "Calendar"
-        case .mediaControl:  "Media Control"
-        case .shortcuts:     "Keyboard Shortcuts"
-        case .ipc:           "Local Process IPC"
-        case .systemEvents:  "System Events"
-        case .transfer:      "File Transfers"
-        case .overlay:       "Overlay Surfaces"
+        case .notifications:  "Notifications"
+        case .network:        "Network Access"
+        case .files:          "File Access"
+        case .clipboard:      "Clipboard"
+        case .calendar:       "Calendar"
+        case .mediaControl:   "Media Control"
+        case .shortcuts:      "Keyboard Shortcuts"
+        case .ipc:            "Local Process IPC"
+        case .systemEvents:   "System Events"
+        case .transfer:       "File Transfers"
+        case .overlay:        "Overlay Surfaces"
+        case .systemControls: "System Controls"
+        case .haptics:        "Haptics"
         }
 
     }

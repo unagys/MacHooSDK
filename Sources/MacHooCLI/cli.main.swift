@@ -238,7 +238,21 @@ struct MacHooCLI {
             case "--readme":
                 index += 1; if index < args.count { readmePath = args[index] }
             case "--permission":
-                index += 1; if index < args.count, let p = PluginPermission(rawValue: args[index]) { permissions.insert(p) }
+                index += 1
+                guard index < args.count else {
+
+                    throw MacHooError.invalidWirePayload(reason: "Missing value for --permission.")
+
+                }
+                guard let p = PluginPermission(rawValue: args[index]) else {
+
+                    let allowed = PluginPermission.allCases.map(\.rawValue).joined(separator: ", ")
+                    throw MacHooError.invalidWirePayload(
+                        reason: "Unknown --permission '\(args[index])'. Supported: \(allowed)"
+                    )
+
+                }
+                permissions.insert(p)
             case "--arg":
                 index += 1; if index < args.count { launchArguments.append(args[index]) }
             default:

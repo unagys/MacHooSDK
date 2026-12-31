@@ -264,3 +264,58 @@ public extension OverlayCapability {
     }
 
 }
+
+// MARK: - System Control Capability (Native Volume / Brightness / Backlight HUDs)
+
+/// Host-owned hardware control channel whose updates automatically present the host's native HUD.
+public enum SystemControlKind: String, CaseIterable, Sendable, Hashable, Codable {
+
+    case volume
+    case brightness
+    case keyboardBrightness
+
+}
+
+/// Normalized (`0.0...1.0`) snapshot of host-owned volume, display brightness, and keyboard backlight levels.
+public struct SystemControlLevels: Sendable, Hashable, Codable {
+
+    public let volume: Double?
+    public let brightness: Double?
+    public let keyboardBrightness: Double?
+
+    public init(
+        volume: Double? = nil,
+        brightness: Double? = nil,
+        keyboardBrightness: Double? = nil
+    ) {
+
+        self.volume             = volume.map { $0.isFinite ? min(max($0, 0.0), 1.0) : 0.0 }
+        self.brightness         = brightness.map { $0.isFinite ? min(max($0, 0.0), 1.0) : 0.0 }
+        self.keyboardBrightness = keyboardBrightness.map { $0.isFinite ? min(max($0, 0.0), 1.0) : 0.0 }
+
+    }
+
+    public func level(for kind: SystemControlKind) -> Double? {
+
+        switch kind {
+        case .volume:             volume
+        case .brightness:         brightness
+        case .keyboardBrightness: keyboardBrightness
+        }
+
+    }
+
+}
+
+/// Host capability mediating volume, display brightness, and keyboard backlight changes through
+/// the host's native system HUD owner so plugins never duplicate system HUD banners.
+@MainActor
+public protocol SystemControlCapability: AnyObject {
+
+    var currentLevels: SystemControlLevels { get }
+    var onLevelsChanged: MacHooSignal<SystemControlLevels> { get }
+
+    func setLevel(_ kind: SystemControlKind, value: Double) async throws
+    func step(_ kind: SystemControlKind, delta: Int) async throws
+
+}

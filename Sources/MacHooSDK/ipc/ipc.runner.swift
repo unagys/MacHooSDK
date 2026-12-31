@@ -130,6 +130,27 @@ public final class MacHooOutOfProcessRunner {
                 arguments: ["surfaceID": surfaceID]
             )
         }
+        capabilities.onSetSystemControlLevel = { [weak self] kind, value in
+            let clamped = value.isFinite ? min(max(value, 0.0), 1.0) : 0.0
+            try self?.sendCapabilityRequest(
+                pluginID: pluginID,
+                action: "system_control.set_level",
+                arguments: [
+                    "kind": kind.rawValue,
+                    "value": String(format: "%.4f", clamped)
+                ]
+            )
+        }
+        capabilities.onStepSystemControl = { [weak self] kind, delta in
+            try self?.sendCapabilityRequest(
+                pluginID: pluginID,
+                action: "system_control.step",
+                arguments: [
+                    "kind": kind.rawValue,
+                    "delta": "\(delta)"
+                ]
+            )
+        }
 
         let bridgeContext = IPCPluginContext(
             pluginID: manifest.id,
@@ -358,6 +379,12 @@ public final class MacHooOutOfProcessRunner {
             if let value = try? event.decode(HostEnvironmentInfo.self) {
 
                 context?.environment = value
+
+            }
+        case .systemControlLevels:
+            if let value = try? event.decode(SystemControlLevels.self) {
+
+                capabilities.pushSystemControlLevels(value)
 
             }
         }

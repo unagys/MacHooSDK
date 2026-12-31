@@ -204,6 +204,72 @@ struct CapabilitiesAndHotReloadTests {
 
     }
 
+    @Test("SystemControlCapability bridges continuous levels, discrete steps, and host level updates over IPC")
+    @MainActor
+    func systemControlsCapabilityBridgesOverIPC() async throws {
+
+        let shortID   = String(UUID().uuidString.prefix(8))
+        let socketDir = URL(fileURLWithPath: "/tmp", isDirectory: true)
+            .appending(path: "mh-sc-\(shortID)", directoryHint: .isDirectory)
+        let socketURL = socketDir.appending(path: "h.sock")
+        defer { try? FileManager.default.removeItem(at: socketDir) }
+
+        let server = MacHooIPCServer(socketURL: socketURL)
+        var received: [CapabilityRequestPayload] = []
+        server.onCapabilityRequest = { received.append($0) }
+        try server.start()
+        defer { server.stop() }
+
+        let plugin = SystemControlProbePlugin()
+        let runner = MacHooOutOfProcessRunner(
+            plugin: plugin,
+            socketURL: socketURL,
+            storage: InMemoryPluginStorage(pluginID: plugin.manifest.id)
+        )
+        try await runner.start()
+        defer {
+            Task { @MainActor in await runner.stop(preparingForReload: false) }
+        }
+
+        try await runner.capabilities.systemControls.setLevel(.volume, value: 0.72)
+        try await runner.capabilities.systemControls.step(.brightness, delta: 2)
+
+        try await waitUntil {
+            received.contains { $0.capabilityAction == "system_control.set_level" && $0.arguments["kind"] == "volume" }
+            && received.contains { $0.capabilityAction == "system_control.step" && $0.arguments["kind"] == "brightness" }
+        }
+
+        let setReq  = try #require(received.first { $0.capabilityAction == "system_control.set_level" })
+        let stepReq = try #require(received.first { $0.capabilityAction == "system_control.step" })
+        #expect(setReq.arguments["value"] == "0.7200")
+        #expect(stepReq.arguments["delta"] == "2")
+
+        let event = try HostEventPayload.encode(
+            kind: .systemControlLevels,
+            value: SystemControlLevels(volume: 0.72, brightness: 0.64, keyboardBrightness: 0.50)
+        )
+        server.broadcastEvent(event)
+
+        try await waitUntil { plugin.latestLevels?.volume == 0.72 }
+        #expect(plugin.latestLevels?.brightness == 0.64)
+        #expect(plugin.latestLevels?.keyboardBrightness == 0.50)
+
+        // Verify MockHostCapabilities records continuous/stepped system controls as well.
+        let mock = MockHostCapabilities()
+        try await mock.systemControls.setLevel(.keyboardBrightness, value: 1.4)
+        try await mock.systemControls.step(.volume, delta: -1)
+        mock.simulateSystemControlLevels(SystemControlLevels(volume: 0.4, brightness: 0.5, keyboardBrightness: 1.0))
+
+        #expect(mock.setSystemControlLevels.count == 1)
+        #expect(mock.setSystemControlLevels.first?.kind == .keyboardBrightness)
+        #expect(mock.setSystemControlLevels.first?.value == 1.0)
+        #expect(mock.steppedSystemControls.count == 1)
+        #expect(mock.steppedSystemControls.first?.kind == .volume)
+        #expect(mock.steppedSystemControls.first?.delta == -1)
+        #expect(mock.systemControls.currentLevels.volume == 0.4)
+
+    }
+
     @MainActor
     private func waitUntil(
         timeout: Duration = .seconds(3),
@@ -315,6 +381,39 @@ private final class StatefulDemoPlugin: MacHooPlugin {
                 )
             )
         )
+
+    }
+
+}
+
+@MainActor
+private final class SystemControlProbePlugin: MacHooPlugin {
+
+    let manifest = PluginManifest(
+        id: "dev.machoo.test.system-controls",
+        name: "System Controls Probe",
+        version: "1.0.0",
+        summary: "Verifies SystemControlCapability IPC bridging.",
+        category: .utilities,
+        symbolName: "slider.horizontal.3",
+        requiredPermissions: [.ipc, .systemControls]
+    )
+
+    var latestLevels: SystemControlLevels?
+    private var subscription: MacHooSubscription?
+
+    func activate(in context: any MacHooHostContext) async throws {
+
+        subscription = context.capabilities.systemControls.onLevelsChanged.connect { [weak self] levels in
+            self?.latestLevels = levels
+        }
+
+    }
+
+    func deactivate() async {
+
+        subscription?.disconnect()
+        subscription = nil
 
     }
 
