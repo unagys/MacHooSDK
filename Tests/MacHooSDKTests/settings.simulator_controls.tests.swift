@@ -35,22 +35,6 @@ private func findDisclosureBinding(in value: Any, depth: Int = 0) -> Binding<Boo
 
 }
 
-@MainActor
-private func waitUntil(
-    timeoutNanoseconds: UInt64 = 1_000_000_000,
-    pollNanoseconds: UInt64 = 10_000_000,
-    condition: () -> Bool
-) async {
-
-    let deadline = ContinuousClock.now + .nanoseconds(timeoutNanoseconds)
-    while !condition() && ContinuousClock.now < deadline {
-
-        try? await Task.sleep(nanoseconds: pollNanoseconds)
-
-    }
-
-}
-
 // MARK: - Settings Simulator Controls Tests
 
 @Suite("Settings Simulator Controls (Disclosure, Slider & Color)")
@@ -242,11 +226,15 @@ struct SettingsSimulatorControlsTests {
             actionID: "mhsf.tag.r1.f6",
             hexValue: "#0A84FF",
             debounceNanoseconds: 35_000_000,
-            onAction: { id, params in emitted.append((id, params)) }
+            onAction: { id, params in
+                #expect(!Task.isCancelled, "A receiving action may check for cancellation before persisting.")
+                emitted.append((id, params))
+            }
         )
         #expect(controller.supportsOpacity == false)
 
         // Rapid continuous color-wheel ticks update local draft immediately without per-tick commits.
+        let start = ContinuousClock.now
         for hex in ["#112233", "#223344", "#334455", "#445566", "#FF2D55"] {
 
             controller.selectHex(hex)
@@ -255,8 +243,12 @@ struct SettingsSimulatorControlsTests {
         #expect(controller.draftHex == "#FF2D55")
         #expect(emitted.isEmpty)
 
-        // Wait past debounce window -> single final color emitted.
-        await waitUntil { emitted.count == 1 }
+        // Parallel AppKit tests can occupy the main actor longer than a wall-clock polling deadline.
+        let delivery = try #require(controller.pendingCommit)
+        await delivery.value
+        #expect(start.duration(to: .now) >= .milliseconds(35))
+        #expect(!delivery.isCancelled)
+        #expect(controller.pendingCommit == nil)
         #expect(emitted.count == 1)
         let firstEvent = try #require(emitted.first)
         #expect(firstEvent.0 == "mhsf.tag.r1.f6")
@@ -264,21 +256,26 @@ struct SettingsSimulatorControlsTests {
 
         // Dragging away and returning to committed hex cancels pending write -> zero emissions.
         controller.selectHex("#00AA00")
+        let returned = try #require(controller.pendingCommit)
         controller.selectHex("#FF2D55")
-        try await Task.sleep(nanoseconds: 80_000_000)
+        await returned.value
+        #expect(returned.isCancelled)
         #expect(emitted.count == 1)
 
         // Disappearing while debounce is pending flushes final color ONCE and cancels background task.
         controller.selectHex("#AA11CC")
+        let disappearing = try #require(controller.pendingCommit)
         controller.handleDisappear()
         #expect(emitted.count == 2)
         let secondEvent = try #require(emitted.last)
         #expect(secondEvent.1 == ["key": "accentColor", "value": "#AA11CC"])
-        try await Task.sleep(nanoseconds: 80_000_000)
+        await disappearing.value
+        #expect(disappearing.isCancelled)
         #expect(emitted.count == 2)
 
         // Switching key cancels pending debounce task without writing old color to new key.
         controller.selectHex("#123456")
+        let replaced = try #require(controller.pendingCommit)
         controller.syncExternal(
             key: "overlayTint",
             actionID: "mhsf.tag.r2.f7",
@@ -287,7 +284,8 @@ struct SettingsSimulatorControlsTests {
         )
         #expect(controller.supportsOpacity == true)
         #expect(controller.draftHex == "#10203080")
-        try await Task.sleep(nanoseconds: 80_000_000)
+        await replaced.value
+        #expect(replaced.isCancelled)
         #expect(emitted.count == 2)
 
     }
@@ -396,7 +394,10 @@ struct SettingsSimulatorControlsTests {
 
         }
         #expect(try store.verifyIntegrity().revision == 1)
-        await waitUntil { (try? store.verifyIntegrity().revision) == 2 }
+        let delivery = try #require(colorPicker.pendingCommit)
+        await delivery.value
+        #expect(!delivery.isCancelled)
+        #expect(colorPicker.pendingCommit == nil)
         #expect(try store.verifyIntegrity().revision == 2)
         #expect(form.values.accent.hexString == "#34C759")
 

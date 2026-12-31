@@ -1157,38 +1157,6 @@ private struct SimulatorSliderView: View {
 
 }
 
-/// Thread-safe task cancellation box avoiding Swift 6.1-only `isolated deinit` on `@MainActor` controllers.
-private final class SimulatorTaskSlot: @unchecked Sendable {
-
-    // SAFETY: `task` is read and mutated exclusively while holding `lock`.
-    private let lock = NSLock()
-    private var task: Task<Void, Never>?
-
-    func replace(with next: Task<Void, Never>?) {
-
-        let previous: Task<Void, Never>? = lock.withLock {
-            let old = task
-            task    = next
-            return old
-        }
-        previous?.cancel()
-
-    }
-
-    func cancel() {
-
-        replace(with: nil)
-
-    }
-
-    deinit {
-
-        cancel()
-
-    }
-
-}
-
 /// Coalesces rapid continuous `ColorPicker` drag ticks via a cancellable trailing debounce while
 /// flushing any pending final selection on view disappear to guarantee lifecycle safety.
 @MainActor
@@ -1204,7 +1172,7 @@ internal final class SimulatorColorPickerController: ObservableObject {
     private var boundActionID: String
     private var latestOnAction: ((String, [String: String]) -> Void)?
     private let debounceNanoseconds: UInt64
-    private let taskSlot = SimulatorTaskSlot()
+    private(set) var pendingCommit: Task<Void, Never>?
 
     init(
         key: String,
@@ -1223,6 +1191,19 @@ internal final class SimulatorColorPickerController: ObservableObject {
         self.draftColor          = SimulatorColorCodec.color(fromHex: normalized) ?? .accentColor
         self.debounceNanoseconds = debounceNanoseconds
         self.latestOnAction      = onAction
+
+    }
+
+    deinit {
+
+        pendingCommit?.cancel()
+
+    }
+
+    private func cancelPendingCommit() {
+
+        pendingCommit?.cancel()
+        pendingCommit = nil
 
     }
 
@@ -1248,31 +1229,32 @@ internal final class SimulatorColorPickerController: ObservableObject {
         if normalized == committedHex {
 
             pendingHex = nil
-            taskSlot.cancel()
+            cancelPendingCommit()
             return
 
         }
         guard normalized != pendingHex else { return }
 
-        pendingHex   = normalized
-        let deadline = ContinuousClock.now + .nanoseconds(debounceNanoseconds)
-        let delay    = debounceNanoseconds
-        let task     = Task { @MainActor [weak self] in
-            if delay > 0 {
+        cancelPendingCommit()
+        pendingHex    = normalized
+        let deadline  = ContinuousClock.now + .nanoseconds(debounceNanoseconds)
+        pendingCommit = Task { @MainActor [weak self] in
+            do {
 
-                try? await Task.sleep(until: deadline, clock: .continuous)
+                try await Task.sleep(until: deadline, clock: .continuous)
 
-            }
-            guard !Task.isCancelled else { return }
-            self?.flushPending()
+            } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            // The callback may perform cancellable storage work. Do not cancel its own delivery task.
+            pendingCommit = nil
+            flushPending()
         }
-        taskSlot.replace(with: task)
 
     }
 
     func flushPending() {
 
-        taskSlot.cancel()
+        cancelPendingCommit()
         guard let hex = pendingHex, hex != committedHex else {
 
             pendingHex = nil
@@ -1305,7 +1287,7 @@ internal final class SimulatorColorPickerController: ObservableObject {
 
         if replaced {
 
-            taskSlot.cancel()
+            cancelPendingCommit()
             boundKey        = key
             pendingHex      = nil
             supportsOpacity = SimulatorColorCodec.hasAlphaChannel(normalized)
@@ -1321,7 +1303,7 @@ internal final class SimulatorColorPickerController: ObservableObject {
 
             if normalized == pending {
 
-                taskSlot.cancel()
+                cancelPendingCommit()
                 pendingHex   = nil
                 committedHex = normalized
 
