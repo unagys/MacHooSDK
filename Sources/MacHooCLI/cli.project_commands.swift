@@ -411,6 +411,7 @@ enum MacHooProjectCommands {
     static func packProject(_ project: ResolvedMacHooProject, args: [String]) throws {
 
         var outputOverride: String?
+        var persistentData: Bool?
         var skipBuild       = false
         var extraBuildArgs: [String] = []
 
@@ -426,6 +427,8 @@ enum MacHooProjectCommands {
                 index += 1
                 guard index < args.count else { throw MacHooError.invalidWirePayload(reason: "Missing value for --output.") }
                 outputOverride = args[index]
+            case "--persistent-data":
+                persistentData = true
             case "--no-build":
                 skipBuild = true
             case "--":
@@ -509,7 +512,8 @@ enum MacHooProjectCommands {
             licenseURL: project.licenseURL,
             readmeURL: project.readmeURL,
             idleTimeoutSeconds: d.bundle.idleTimeoutSeconds,
-            maxMemoryMB: d.bundle.maxMemoryMB
+            maxMemoryMB: d.bundle.maxMemoryMB,
+            persistentData: persistentData
         )
 
         print("Packed \(bundled.plugin.id) v\(bundled.plugin.version) -> \(destinationBundleURL.path)")

@@ -10,6 +10,48 @@ struct ExtensionBundleAndExtendedCapabilitiesTests {
 
     // MARK: - Tests
 
+    @Test("Retention requests survive validation while legacy bundle bytes omit the option")
+    func installationStorage() throws {
+
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appending(path: "runner")
+        let bundle     = root.appending(path: "Demo.machooext", directoryHint: .isDirectory)
+        let url        = bundle.appending(path: "extension.json")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let plugin = PluginManifest(
+            id: "dev.machoo.test.storage", name: "Demo", version: "1.0.0", summary: "Storage example."
+        )
+        _ = try ExtensionBundleTool.pack(plugin: plugin, executableURL: executable, destinationBundleURL: bundle)
+        var payload = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(payload["persistentData"] == nil)
+
+        let installed = root.appending(path: "Installed.machooext", directoryHint: .isDirectory)
+        let packed = try ExtensionBundleTool.pack(
+            plugin: plugin, executableURL: executable, destinationBundleURL: installed, persistentData: true
+        )
+        #expect(packed.persistentData == true)
+        #expect(try ExtensionBundleTool.validateBundle(at: installed) == packed)
+
+        for requested in [true, false] {
+
+            payload["persistentData"] = requested
+            try JSONSerialization.data(withJSONObject: payload).write(to: url)
+            let manifest = try ExtensionBundleTool.validateBundle(at: bundle)
+            let output   = try JSONEncoder().encode(manifest)
+            let fields   = try #require(JSONSerialization.jsonObject(with: output) as? [String: Any])
+            #expect(fields["persistentData"] as? Bool == requested)
+
+        }
+
+        payload["persistentData"] = "true"
+        try JSONSerialization.data(withJSONObject: payload).write(to: url)
+        #expect(throws: (any Error).self) { try ExtensionBundleTool.validateBundle(at: bundle) }
+
+    }
+
     @Test("Packs, validates, and rejects tampered or symlinked .machooext bundles")
     func packValidateAndRejectTampering() throws {
 

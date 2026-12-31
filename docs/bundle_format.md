@@ -12,6 +12,19 @@ MyFeature.machooext/
     └── MyFeatureRunner # Executable binary verified by SHA-256
 ```
 
+## Storage lifetime
+
+Set `persistentData: true` when calling `ExtensionBundleTool.pack` or pass `--persistent-data` to
+`machoo-dev pack` in project or binary mode. This adds a boolean to the manifest before signing.
+With no option the packer omits the field, preserving the wire format of older bundles.
+
+A supporting supervisor sets `MACHOO_DATA_LIFETIME=installation` and provides a private
+`MACHOO_DATA_DIR` for the approved installation. Check the lifetime before relying on retention.
+Older hosts may ignore the request and provide temporary storage. A plugin that cannot run without
+durable state should decline activation in that case. Use [file storage](persistence.md) to open the
+directory, verify its namespace, and import only explicitly authorized legacy keys. An installation
+directory does not grant general file access or automatically move any existing preferences.
+
 ## CLI Commands
 
 ```bash
