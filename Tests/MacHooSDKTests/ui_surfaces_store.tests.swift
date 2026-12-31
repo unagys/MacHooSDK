@@ -3,8 +3,11 @@ import MacHooSDK
 import MacHooSDKTesting
 import Testing
 
+/// Verifies `MacHooUI` DSL validation, live IPC surfaces and contributions, and Ed25519 bundle signing.
 @Suite("MacHooUI, 9-Surface Platform, Extended Capabilities & Signed Store")
 struct UISurfacesStoreTests {
+
+    // MARK: - Tests
 
     @Test("MacHooUI DSL builds, validates, round-trips JSON, and rejects malformed trees")
     func uiDSLValidationAndRoundTrip() throws {
@@ -40,25 +43,26 @@ struct UISurfacesStoreTests {
         let decoded = try JSONDecoder().decode(MacHooViewNode.self, from: encoded)
         #expect(decoded == tree)
 
-        // Depth limit (> 12) must fail.
+        // Depth > 12 must fail closed before a pathological AST blows the host's SwiftUI layout
+        // stack or stalls the main actor walking maliciously nested containers.
         var deep: MacHooViewNode = .text(value: "leaf")
         for _ in 0..<14 { deep = .padded(top: 1, leading: 1, bottom: 1, trailing: 1, child: deep) }
         #expect(throws: MacHooError.self) { try deep.validate() }
 
-        // Non-finite sparkline sample must fail.
+        // Non-finite floats (`NaN`/`inf`) poison CoreGraphics path geometry and break JSON.
         let badSpark = MacHooSparkline([0.1, .nan, 0.3])
         #expect(throws: MacHooError.self) { try badSpark.validate() }
 
-        // Invalid hex must fail.
         let badHex = MacHooText("Bad", colorHex: "not-a-color")
         #expect(throws: MacHooError.self) { try badHex.validate() }
 
-        // Oversized image (> 256 KiB) must fail.
+        // Cap inline base64 images at 256 KiB decoded so a rogue plugin cannot balloon NDJSON
+        // frames or blow the host's memory budget with raw bitmaps.
         let hugeB64 = Data(repeating: 0xAA, count: 300_000).base64EncodedString()
         let badImg  = MacHooViewNode.image(base64Data: hugeB64, width: 64, height: 64, cornerRadius: 8)
         #expect(throws: MacHooError.self) { try badImg.validate() }
 
-        // Duplicate picker option IDs must fail.
+        // Duplicate option IDs make `selectedID` ambiguous and corrupt host picker tag identity.
         let badPicker = MacHooPicker(
             key: "dup",
             title: "Dup",
@@ -73,6 +77,8 @@ struct UISurfacesStoreTests {
     @MainActor
     func liveIPCSurfacesContributionsAndMCP() async throws {
 
+        // WARNING: Keep the socket under `/tmp` with an 8-char suffix; Darwin caps `sun_path` at
+        // 104 bytes (NUL included) and `NSTemporaryDirectory()` burns half of that up front.
         let tempDir   = URL(fileURLWithPath: "/tmp/mh-\(UUID().uuidString.prefix(8))", isDirectory: true)
         let socketURL = tempDir.appending(path: "h.sock")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -101,7 +107,6 @@ struct UISurfacesStoreTests {
         #expect(synced.actionRingItems.count == 1)
         #expect(synced.mcpTools.count == 1)
 
-        // Deliver Shelf file drop, URL route, and MCP tool invocation over live socket.
         server.broadcastEvent(
             try HostEventPayload.encode(
                 kind: .shelfFileDropped,
@@ -141,26 +146,14 @@ struct UISurfacesStoreTests {
         #expect(receivedMCPResults.first?.invocationID == "inv-7")
         #expect(receivedMCPResults.first?.contentText == "pong:{\"x\":1}")
 
-        // Disconnecting clears surfaces and contributions automatically.
+        // Disconnecting without `.reloadNotice(.prepare)` must scrub live surfaces and synced
+        // contributions alike so dead plugins never leave phantom Launcher or Action Ring entries.
         await runner.stop()
         try await waitUntil {
             server.activeSurfaces.isEmpty && server.contributionsByPlugin.isEmpty
         }
         #expect(server.activeSurfaces.isEmpty)
         #expect(server.contributionsByPlugin.isEmpty)
-
-    }
-
-    @MainActor
-    private func waitUntil(timeoutMilliseconds: Int = 2_000, condition: @MainActor () -> Bool) async throws {
-
-        let attempts = max(1, timeoutMilliseconds / 15)
-        for _ in 0..<attempts {
-
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(15))
-
-        }
 
     }
 
@@ -193,7 +186,6 @@ struct UISurfacesStoreTests {
             keyID: keys.keyID
         )
 
-        // Authentic verification succeeds.
         let verified = try ExtensionBundleVerifier.verifySignedBundle(
             at: bundleURL,
             trustedPublicKeys: [keys.keyID: keys.publicKeyBase64]
@@ -201,12 +193,12 @@ struct UISurfacesStoreTests {
         #expect(verified.manifest.plugin.id == "dev.machoo.signed.demo")
         #expect(verified.signature.keyID == "machoo-official-2026")
 
-        // Untrusted key is rejected.
+        // SAFETY: Verification must fail closed against an empty keyring; a valid signature from
+        // an unknown publisher key is indistinguishable from a self-signed forgery.
         #expect(throws: Error.self) {
             _ = try ExtensionBundleVerifier.verifySignedBundle(at: bundleURL, trustedPublicKeys: [:])
         }
 
-        // Store catalog validates HTTPS + signature + SHA-256 and rejects HTTP.
         let listing = ExtensionStoreListing(
             id: manifest.id,
             name: manifest.name,
@@ -225,6 +217,8 @@ struct UISurfacesStoreTests {
         )
         try catalog.validate()
 
+        // SAFETY: Cleartext HTTP downloads must be rejected even when the SHA-256 and Ed25519
+        // signature fields are syntactically valid.
         let insecureListing = ExtensionStoreListing(
             id: manifest.id,
             name: manifest.name,
@@ -238,7 +232,8 @@ struct UISurfacesStoreTests {
         )
         #expect(throws: MacHooError.self) { try insecureListing.validate() }
 
-        // Tampering the binary after signing MUST fail verification.
+        // SAFETY: Mutating `bin/DemoRunner` after signing breaks both the bundle hash and the
+        // canonical Ed25519 payload, catching post-sign supply-chain tampering.
         try Data("#!/bin/sh\necho tampered\n".utf8).write(to: bundleURL.appending(path: "bin/DemoRunner"))
         #expect(throws: Error.self) {
             _ = try ExtensionBundleVerifier.verifySignedBundle(
@@ -249,8 +244,29 @@ struct UISurfacesStoreTests {
 
     }
 
+    // MARK: - Private Helpers
+
+    /// Polls a main-actor predicate in 15 ms intervals until it returns `true` or `timeoutMilliseconds` expires.
+    @MainActor
+    private func waitUntil(timeoutMilliseconds: Int = 2_000, condition: @MainActor () -> Bool) async throws {
+
+        let attempts = max(1, timeoutMilliseconds / 15)
+        for _ in 0..<attempts {
+
+            if condition() { return }
+            // HACK: Bounded 15 ms polling lets `DispatchSourceRead` socket callbacks drain on
+            // the main actor without hard-coding a brittle fixed sleep.
+            try await Task.sleep(for: .milliseconds(15))
+
+        }
+
+    }
+
 }
 
+// MARK: - Fixtures
+
+/// Publishes declarative surfaces, syncs host contributions, and handles live IPC events for surface tests.
 @MainActor
 private final class ShowcaseSurfacePlugin: MacHooPlugin {
 
@@ -280,6 +296,8 @@ private final class ShowcaseSurfacePlugin: MacHooPlugin {
         }
         mcpSub = context.capabilities.surfaces.onMCPToolInvoked.connect { [weak context] event in
             guard let context else { return }
+            // Signal callbacks are synchronous, so hop into a `@MainActor` `Task` to send the
+            // async MCP result back over the socket without stalling the read loop.
             Task { @MainActor in
                 try? await context.capabilities.surfaces.submitMCPResult(
                     MCPToolResultPayload(

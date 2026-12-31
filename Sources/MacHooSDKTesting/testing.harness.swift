@@ -1,20 +1,25 @@
 import Foundation
 import MacHooSDK
 
-/// Test harness pairing `MacHooRegistry` with a shared `InMemoryStorageVault` and outbound action recording.
+/// Coordinates `MacHooRegistry`, an isolated `InMemoryStorageVault`, and outbound action recording for plugin tests.
+///
+/// Use this harness to exercise full plugin registration, activation, action routing, and
+/// in-place hot-swap flows without launching a host application.
 @MainActor
 public final class PluginTestHarness {
 
-    /// Underlying registry under test.
+    // MARK: - Properties
+
+    /// Underlying `MacHooRegistry` instance driven by the harness.
     public let registry: MacHooRegistry
 
-    /// Shared in-memory vault partitioned by plugin identifier.
+    /// Shared in-memory storage vault partitioned by plugin identifier across hot-swaps.
     public let storageVault: InMemoryStorageVault
 
-    /// Controllable host capabilities injected into every loaded plugin.
+    /// Controllable `MockHostCapabilities` double injected into every loaded plugin.
     public let capabilities: MockHostCapabilities
 
-    /// Chronological list of outbound actions dispatched by plugins to the host.
+    /// Returns the chronological log of outbound `PluginAction` values dispatched to the host.
     public var receivedOutboundActions: [PluginAction] {
 
         actionBox.actions
@@ -23,13 +28,22 @@ public final class PluginTestHarness {
 
     private let actionBox: ActionBox
 
-    /// Creates a plugin test harness.
+    // MARK: - Lifecycle
+
+    /// Creates a plugin test harness with isolated in-memory storage and mock host capabilities.
+    ///
+    /// - Parameters:
+    ///   - environment: Simulated host display, cutout, and accessibility metadata.
+    ///   - capabilities: Controllable host capabilities double injected into loaded plugins.
     public init(
         environment: HostEnvironmentInfo = .default,
         capabilities: MockHostCapabilities = MockHostCapabilities()
     ) {
 
         let vault = InMemoryStorageVault()
+        // HACK: Capture a tiny reference box instead of `self` in `onOutboundAction` because Swift's
+        // two-phase initialization forbids capturing `self` while constructing `registry` — and
+        // keeping `box` blind to `self` avoids a retain cycle without an ugly IUO `registry!`.
         let box   = ActionBox()
 
         self.storageVault = vault
@@ -46,7 +60,17 @@ public final class PluginTestHarness {
 
     }
 
+    // MARK: - Plugin Operations
+
     /// Performs a live in-place hot-swap of an already loaded plugin and returns the swap summary.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Identifier of the currently loaded plugin to replace.
+    ///   - replacement: New plugin instance that receives any captured reload state.
+    ///
+    /// - Returns: A `PluginHotSwapResult` summarizing state transfer and activation outcome.
+    ///
+    /// - Throws: Any validation, lookup, or activation error thrown by `MacHooRegistry.hotSwap(pluginID:with:)`.
     @discardableResult
     public func hotSwap(
         pluginID: String,
@@ -57,7 +81,14 @@ public final class PluginTestHarness {
 
     }
 
-    /// Registers and immediately enables `plugin`, returning its validated manifest.
+    /// Registers and immediately enables a plugin, returning its validated manifest.
+    ///
+    /// - Parameters:
+    ///   - plugin: Plugin instance to register and activate inside `registry`.
+    ///
+    /// - Returns: The validated `PluginManifest` declared by `plugin`.
+    ///
+    /// - Throws: Any manifest validation, duplicate-registration, or activation error.
     @discardableResult
     public func load(_ plugin: any MacHooPlugin) async throws -> PluginManifest {
 
@@ -68,7 +99,15 @@ public final class PluginTestHarness {
 
     }
 
-    /// Sends an action directly to an active plugin in the harness.
+    /// Sends a `PluginAction` directly to an active plugin in the harness.
+    ///
+    /// - Parameters:
+    ///   - actionID: Plugin-scoped command or action identifier to invoke.
+    ///   - pluginID: Target plugin identifier registered in `registry`.
+    ///   - activityID: Optional activity identifier associated with the interaction, or `nil`.
+    ///   - parameters: Optional string key-value payload forwarded with the action.
+    ///
+    /// - Throws: Any routing or execution error thrown by the target plugin.
     public func send(
         actionID: String,
         to pluginID: String,
@@ -86,7 +125,7 @@ public final class PluginTestHarness {
 
     }
 
-    /// Tears down all loaded plugins and clears recorded outbound actions.
+    /// Deactivates all loaded plugins and clears all recorded outbound actions.
     public func tearDown() async {
 
         await registry.tearDownAll()
@@ -95,6 +134,8 @@ public final class PluginTestHarness {
     }
 
 }
+
+// MARK: - Support Types
 
 @MainActor
 private final class ActionBox {

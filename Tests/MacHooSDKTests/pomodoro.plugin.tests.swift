@@ -4,9 +4,12 @@ import MacHooSDKTesting
 import PomodoroPlugin
 import Testing
 
+/// Verifies the `PomodoroPlugin` example lifecycle, settings persistence, timer transitions, and teardown cleanup.
 @Suite("PomodoroPlugin Example")
 @MainActor
 struct PomodoroPluginTests {
+
+    // MARK: - Tests
 
     @Test("PomodoroPlugin restores settings, drives timer actions, and cleans up on teardown")
     func pomodoroEndToEnd() async throws {
@@ -41,6 +44,8 @@ struct PomodoroPluginTests {
         try await harness.send(actionID: "toggle", to: manifest.id)
         #expect(plugin.isRunning)
 
+        // Drive the 1-minute countdown deterministically via synthetic `tick` actions so CI does
+        // not sit around burning 60 wall-clock seconds waiting on a real timer.
         for _ in 0..<60 {
 
             try await harness.send(actionID: "tick", to: manifest.id)
@@ -54,6 +59,8 @@ struct PomodoroPluginTests {
         #expect(!plugin.isRunning)
         #expect(plugin.formattedRemaining == "01:00")
 
+        // Disabling clears live activities, while scoped `PluginStorage` survives so re-enabling
+        // must rehydrate the persisted 1-minute duration instead of snapping back to 25:00.
         try await harness.registry.disable(pluginID: manifest.id)
         #expect(harness.registry.activeActivities.isEmpty)
 

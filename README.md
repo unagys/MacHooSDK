@@ -14,7 +14,7 @@ A lightweight, zero-dependency Swift 6 SDK for building macOS 14+ notch, Dynamic
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/unagys/MacHooSDK.git", from: "1.0.0")
+    .package(url: "https://github.com/unagys/MacHooSDK.git", from: "1.1.0")
 ]
 ```
 
@@ -22,7 +22,8 @@ dependencies: [
 
 | Product | Type | Purpose |
 | --- | --- | --- |
-| `MacHooSDK` | Library | `MacHooPlugin`, `MacHooUI` declarative native view DSL (`MacHooViewNode`), 9 host surface contracts, 20+ host-multiplexed capabilities, `.machooext` Ed25519 signing/verification, Store catalog, and Unix socket IPC |
+| `MacHooUI` | Library | Modular declarative native UI AST (`MacHooViewNode`), semantic design tokens (`MacHooColorToken`), `@MacHooUIBuilder` DSL (30+ nodes including `liveTimer`, `waveform`, `activityRings`, `appIcon`, `filePreview`, `grid`, `segmented`, `disclosure`, `secureField`, `textArea`, `stepper`, `markdown`, `copyableCode`), atomic keyed `MacHooNodePatch`, and generic `MacHooTemplates` |
+| `MacHooSDK` | Library | Re-exports `MacHooUI` plus `MacHooPlugin`, 9 host surface contracts, atomic `surface.patch`, 20+ host-multiplexed capabilities, `.machooext` Ed25519 signing/verification, Store catalog, and Unix socket IPC |
 | `MacHooSDKTesting` | Library | `MockHostContext`, `MockHostCapabilities`, `MockClock`, `PluginTestHarness`, and 2× `MacHooSnapshotRenderer` with Dynamic Island camera-keepout checks |
 | `MacHooSimulator` | Library | `MacHooNotchPreview` and `MacHooSimulatorView` SwiftUI preview surfaces for Hardware Notch and Dynamic Island |
 | `machoo-dev` | CLI | Live hot-reload watcher, bundler, Ed25519 keygen/signer/verifier, and test runner (`dev`, `pack`, `validate`, `keygen`, `sign`, `verify-signature`, `test`, `status`, `init`) |

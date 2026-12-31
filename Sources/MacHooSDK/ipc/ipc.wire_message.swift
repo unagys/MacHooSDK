@@ -1,21 +1,33 @@
 import Foundation
 
-/// Handshake payload sent by an external process or CLI when connecting to a host.
+// MARK: - Handshake & Activity Payloads
+
+/// Represents the initial handshake payload sent by an external process or CLI when connecting to a host.
 public struct HandshakePayload: Sendable, Hashable, Codable {
 
-    /// Reverse-DNS identifier of the external plugin.
+    // MARK: - Properties
+
+    /// The reverse-DNS identifier of the external plugin.
     public let pluginID: String
 
-    /// Display name of the external client.
+    /// The display name of the external client.
     public let clientName: String
 
-    /// Semantic version of the external client.
+    /// The semantic version of the external client.
     public let clientVersion: String
 
-    /// Permissions requested by the external client.
+    /// The capability permissions requested by the external client.
     public let requestedPermissions: [PluginPermission]
 
-    /// Creates a handshake payload.
+    // MARK: - Lifecycle
+
+    /// Creates a wire handshake payload.
+    ///
+    /// - Parameters:
+    ///   - pluginID: The reverse-DNS identifier of the connecting plugin.
+    ///   - clientName: The human-readable name of the plugin client.
+    ///   - clientVersion: The semantic version of the plugin client.
+    ///   - requestedPermissions: The permissions requested from the host; defaults to `[.ipc]`.
     public init(
         pluginID: String,
         clientName: String,
@@ -32,37 +44,52 @@ public struct HandshakePayload: Sendable, Hashable, Codable {
 
 }
 
-/// Wire payload instructing the host to publish or update a declarative notch activity.
+/// Represents a wire payload instructing the host to publish or update a declarative notch activity.
 public struct ActivityUpsertPayload: Sendable, Hashable, Codable {
 
-    /// Plugin-local activity identifier.
+    // MARK: - Properties
+
+    /// The plugin-local activity identifier.
     public let activityID: String
 
-    /// Reverse-DNS identifier of the owning plugin.
+    /// The reverse-DNS identifier of the owning plugin.
     public let pluginID: String
 
-    /// Display priority relative to competing activities.
+    /// The display priority relative to competing activities.
     public let priority: NotchActivityPriority
 
-    /// Visual chrome hint.
+    /// The visual chrome style hint for the activity.
     public let style: NotchActivityStyle
 
-    /// Activity lifecycle state.
+    /// The activity lifecycle state.
     public let state: NotchActivityState
 
-    /// Camera cutout layout preference.
+    /// The camera cutout layout preference for Dynamic Island surfaces.
     public let cameraCutoutLayout: CameraCutoutLayout
 
-    /// Declarative content rendered natively by the host.
+    /// The declarative content rendered natively by the host.
     public let content: NotchContent
 
-    /// Presentation tiers requested for this activity.
+    /// The presentation tiers requested for this activity.
     public let supportedTiers: [NotchPresentationTier]
 
-    /// Lightweight string metadata attached to the activity.
+    /// The lightweight string metadata attached to the activity.
     public let metadata: [String: String]
 
-    /// Creates an activity upsert wire payload.
+    // MARK: - Lifecycle
+
+    /// Creates an activity upsert wire payload directly from individual fields.
+    ///
+    /// - Parameters:
+    ///   - activityID: The plugin-local activity identifier.
+    ///   - pluginID: The reverse-DNS identifier of the owning plugin.
+    ///   - priority: The relative display priority; defaults to `.normal`.
+    ///   - style: The visual presentation style; defaults to `.standard`.
+    ///   - state: The lifecycle state; defaults to `.active`.
+    ///   - cameraCutoutLayout: The camera cutout placement strategy; defaults to `.automatic`.
+    ///   - content: The declarative notch content tree.
+    ///   - supportedTiers: The supported presentation tiers; defaults to `[.compact, .banner, .expanded]`.
+    ///   - metadata: Optional key-value metadata.
     public init(
         activityID: String,
         pluginID: String,
@@ -88,6 +115,11 @@ public struct ActivityUpsertPayload: Sendable, Hashable, Codable {
     }
 
     /// Creates an upsert payload from a declarative `NotchActivity`.
+    ///
+    /// - Parameter activity: The validated activity descriptor to serialize over IPC.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload` if `activity.content` is `nil`, or any validation
+    ///   error thrown by `NotchActivity.validate()`.
     public init(activity: NotchActivity) throws(MacHooError) {
 
         try activity.validate()
@@ -107,12 +139,21 @@ public struct ActivityUpsertPayload: Sendable, Hashable, Codable {
         self.state              = activity.state
         self.cameraCutoutLayout = activity.cameraCutoutLayout
         self.content            = content
+        // Sort tiers canonically so serialized JSON is deterministic across Set hash seeds.
         self.supportedTiers     = activity.supportedTiers.sorted { $0.rawValue < $1.rawValue }
         self.metadata           = activity.metadata
 
     }
 
+    // MARK: - Conversion
+
     /// Converts this wire payload into a validated `NotchActivity` descriptor.
+    ///
+    /// - Parameter updatedAt: The timestamp assigned to the reconstructed activity; defaults to the current date.
+    ///
+    /// - Returns: A validated `NotchActivity`.
+    ///
+    /// - Throws: `MacHooError` if the reconstructed activity fails semantic validation.
     public func makeActivity(updatedAt: Date = Date()) throws(MacHooError) -> NotchActivity {
 
         let activity = NotchActivity(
@@ -135,16 +176,24 @@ public struct ActivityUpsertPayload: Sendable, Hashable, Codable {
 
 }
 
-/// Wire payload instructing the host to dismiss one or all activities for a plugin.
+/// Represents a wire payload instructing the host to dismiss one or all activities for a plugin.
 public struct ActivityDismissPayload: Sendable, Hashable, Codable {
 
-    /// Reverse-DNS identifier of the owning plugin.
+    // MARK: - Properties
+
+    /// The reverse-DNS identifier of the owning plugin.
     public let pluginID: String
 
-    /// Specific plugin-local activity ID to dismiss, or `nil` to dismiss all activities for `pluginID`.
+    /// The specific plugin-local activity identifier to dismiss, or `nil` to dismiss all activities for `pluginID`.
     public let activityID: String?
 
-    /// Creates a dismiss payload.
+    // MARK: - Lifecycle
+
+    /// Creates an activity dismissal wire payload.
+    ///
+    /// - Parameters:
+    ///   - pluginID: The reverse-DNS identifier of the owning plugin.
+    ///   - activityID: The specific activity to dismiss, or `nil` to dismiss every activity owned by `pluginID`.
     public init(pluginID: String, activityID: String? = nil) {
 
         self.pluginID   = pluginID
@@ -154,22 +203,34 @@ public struct ActivityDismissPayload: Sendable, Hashable, Codable {
 
 }
 
-/// Wire payload representing an action invoked from the host or an external client.
+// MARK: - Actions, Acknowledgements & Errors
+
+/// Represents a wire payload carrying an action invoked from the host or an external client.
 public struct PluginActionPayload: Sendable, Hashable, Codable {
 
-    /// Target or originating plugin identifier.
+    // MARK: - Properties
+
+    /// The target or originating plugin identifier.
     public let pluginID: String
 
-    /// Action identifier.
+    /// The command or action identifier.
     public let actionID: String
 
-    /// Optional activity identifier associated with the action.
+    /// The optional activity identifier associated with the action.
     public let activityID: String?
 
-    /// Optional string key-value parameters.
+    /// The string key-value arguments accompanying the action.
     public let parameters: [String: String]
 
-    /// Creates a plugin action wire payload.
+    // MARK: - Lifecycle
+
+    /// Creates a plugin action wire payload from raw fields.
+    ///
+    /// - Parameters:
+    ///   - pluginID: The target or originating reverse-DNS plugin identifier.
+    ///   - actionID: The action identifier to invoke.
+    ///   - activityID: An optional associated activity identifier.
+    ///   - parameters: Optional key-value arguments.
     public init(
         pluginID: String,
         actionID: String,
@@ -184,7 +245,9 @@ public struct PluginActionPayload: Sendable, Hashable, Codable {
 
     }
 
-    /// Creates a wire payload from a `PluginAction`.
+    /// Creates a wire payload from an in-process `PluginAction`.
+    ///
+    /// - Parameter action: The action descriptor to wrap for IPC transport.
     public init(action: PluginAction) {
 
         self.pluginID   = action.pluginID
@@ -194,7 +257,11 @@ public struct PluginActionPayload: Sendable, Hashable, Codable {
 
     }
 
+    // MARK: - Conversion
+
     /// Converts this wire payload into a `PluginAction`.
+    ///
+    /// - Returns: The equivalent `PluginAction` value.
     public func makeAction() -> PluginAction {
 
         PluginAction(
@@ -208,19 +275,28 @@ public struct PluginActionPayload: Sendable, Hashable, Codable {
 
 }
 
-/// Acknowledgement sent in response to a `MacHooWireMessage`.
+/// Represents an acknowledgement sent in response to a processed `MacHooWireMessage`.
 public struct WireAckPayload: Sendable, Hashable, Codable {
 
-    /// Request identifier of the acknowledged message.
+    // MARK: - Properties
+
+    /// The request identifier of the acknowledged message.
     public let inReplyTo: String
 
-    /// `true` when the request was accepted and applied.
+    /// Indicates whether the request was accepted and applied.
     public let accepted: Bool
 
-    /// Optional status detail.
+    /// The optional status detail returned with the acknowledgement.
     public let message: String?
 
-    /// Creates an acknowledgement payload.
+    // MARK: - Lifecycle
+
+    /// Creates a wire acknowledgement payload.
+    ///
+    /// - Parameters:
+    ///   - inReplyTo: The correlation identifier of the request being acknowledged.
+    ///   - accepted: `true` if the request succeeded; defaults to `true`.
+    ///   - message: An optional human-readable status note.
     public init(inReplyTo: String, accepted: Bool = true, message: String? = nil) {
 
         self.inReplyTo = inReplyTo
@@ -231,39 +307,48 @@ public struct WireAckPayload: Sendable, Hashable, Codable {
 
 }
 
-/// Machine-readable error codes emitted over the IPC wire protocol.
+/// Enumerates machine-readable error codes emitted over the IPC wire protocol.
 public enum WireErrorCode: String, CaseIterable, Sendable, Hashable, Codable {
 
-    /// Client protocol version is incompatible with the host.
+    /// The client protocol version is incompatible with the host.
     case unsupportedVersion
 
-    /// Wire payload failed schema or semantic validation.
+    /// The wire payload failed schema or semantic validation.
     case invalidPayload
 
-    /// Client is not authorized for the requested plugin identifier.
+    /// The client is not authorized for the requested plugin identifier.
     case unauthorizedPlugin
 
-    /// Target plugin or activity was not found.
+    /// The target plugin or activity was not found.
     case notFound
 
-    /// Unexpected host-side failure.
+    /// An unexpected host-side failure occurred while handling the message.
     case internalError
 
 }
 
-/// Error payload returned when a wire message cannot be processed.
+/// Represents an error payload returned when a wire message cannot be processed.
 public struct WireErrorPayload: Sendable, Hashable, Codable {
 
-    /// Optional request identifier of the message that failed.
+    // MARK: - Properties
+
+    /// The optional request identifier of the message that failed.
     public let inReplyTo: String?
 
-    /// Machine-readable error category.
+    /// The machine-readable error category.
     public let code: WireErrorCode
 
-    /// Error explanation.
+    /// The human-readable error explanation.
     public let message: String
 
+    // MARK: - Lifecycle
+
     /// Creates a wire error payload.
+    ///
+    /// - Parameters:
+    ///   - inReplyTo: The correlation identifier of the failed request, or `nil` if framing failed early.
+    ///   - code: The machine-readable error classification.
+    ///   - message: A non-empty diagnostic description of the failure.
     public init(inReplyTo: String? = nil, code: WireErrorCode, message: String) {
 
         self.inReplyTo = inReplyTo
@@ -274,47 +359,104 @@ public struct WireErrorPayload: Sendable, Hashable, Codable {
 
 }
 
-/// Host capability event pushed over IPC from the host to connected out-of-process plugins.
+// MARK: - Host Events & Capability Requests
+
+/// Discriminates host capability events pushed over IPC to connected out-of-process plugins.
 public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
 
+    /// Carries a `CapsLockEvent` payload.
     case capsLockChanged
+
+    /// Carries a `Bool` indicating whether the macOS session locked (`true`) or unlocked (`false`).
     case screenLockChanged
+
+    /// Carries a `Bool` indicating whether the display entered sleep (`true`) or woke (`false`).
     case displaySleepChanged
+
+    /// Carries a `SystemBatterySnapshot` payload.
     case batteryChanged
+
+    /// Carries a `NotificationRequestEvent` payload.
     case notificationRequest
+
+    /// Carries a `NotificationCodeEvent` payload.
     case notificationCode
+
+    /// Carries a `TransferEvent` payload.
     case outgoingTransfer
+
+    /// Carries an optional `MediaPlaybackSnapshot` payload.
     case mediaPlayback
+
+    /// Carries an optional `WeatherSnapshot` payload.
     case weather
+
+    /// Carries an optional `VPNSnapshot` payload.
     case vpnChanged
+
+    /// Carries a `NetworkStatusSnapshot` payload.
     case networkChanged
+
+    /// Carries a `MountedDriveEvent` payload.
     case driveEvent
+
+    /// Carries an `OverlaySurfaceUpdate` payload.
     case overlayChanged
+
+    /// Carries a `HostEnvironmentInfo` payload.
     case environmentChanged
+
+    /// Carries a `ClipboardEntrySnapshot` payload.
     case clipboardChanged
+
+    /// Carries an `ActiveAppSnapshot` payload.
     case activeAppChanged
+
+    /// Carries a `SystemStatsSnapshot` payload.
     case systemStatsChanged
+
+    /// Carries an array of `CalendarEventSummary` payloads.
     case calendarChanged
+
+    /// Carries a `FocusStateSnapshot` payload.
     case focusChanged
+
+    /// Carries an `AudioDeviceSnapshot` payload.
     case audioDeviceChanged
+
+    /// Carries a `ShelfFileDropEvent` payload.
     case shelfFileDropped
+
+    /// Carries a `URLRouteEvent` payload.
     case urlRoute
+
+    /// Carries an `MCPToolInvocationEvent` payload.
     case mcpToolInvoked
 
 }
 
-/// Wire payload carrying a JSON-encoded host capability event.
+/// Represents a wire payload carrying a JSON-encoded host capability event.
 public struct HostEventPayload: Sendable, Hashable, Codable {
 
-    /// Event category discriminator.
+    // MARK: - Properties
+
+    /// The event category discriminator identifying the schema inside `data`.
     public let kind: HostEventKind
 
-    /// Optional target plugin ID; `nil` broadcasts to all subscribed clients.
+    /// The optional target plugin identifier, or `nil` to broadcast to all connected clients.
     public let targetPluginID: String?
 
-    /// UTF-8 JSON bytes encoding the strongly typed capability event struct.
+    /// The UTF-8 JSON bytes encoding the strongly typed capability event value.
     public let data: Data
 
+    // MARK: - Lifecycle
+
+    /// Creates a host event payload from pre-encoded JSON bytes.
+    ///
+    /// - Parameters:
+    ///   - kind: The event category discriminator.
+    ///   - targetPluginID: A specific recipient plugin identifier, or `nil` for broadcast delivery.
+    ///   - data: The UTF-8 JSON payload bytes.
     public init(kind: HostEventKind, targetPluginID: String? = nil, data: Data) {
 
         self.kind           = kind
@@ -323,6 +465,18 @@ public struct HostEventPayload: Sendable, Hashable, Codable {
 
     }
 
+    // MARK: - Serialization
+
+    /// Encodes a strongly typed capability event value as ISO 8601 JSON inside a `HostEventPayload`.
+    ///
+    /// - Parameters:
+    ///   - kind: The discriminator matching the encoded value type.
+    ///   - value: The `Encodable` event payload to serialize.
+    ///   - targetPluginID: An optional target plugin identifier, or `nil` for broadcast delivery.
+    ///
+    /// - Returns: A `HostEventPayload` containing the encoded JSON bytes.
+    ///
+    /// - Throws: Any encoding error thrown by `JSONEncoder`.
     public static func encode<T: Encodable>(
         kind: HostEventKind,
         value: T,
@@ -337,6 +491,13 @@ public struct HostEventPayload: Sendable, Hashable, Codable {
 
     }
 
+    /// Decodes `data` into the expected capability event type using ISO 8601 date decoding.
+    ///
+    /// - Parameter type: The `Decodable` type corresponding to `kind`.
+    ///
+    /// - Returns: The decoded capability event value.
+    ///
+    /// - Throws: Any decoding error thrown by `JSONDecoder`.
     public func decode<T: Decodable>(_ type: T.Type) throws -> T {
 
         let decoder = JSONDecoder()
@@ -348,18 +509,28 @@ public struct HostEventPayload: Sendable, Hashable, Codable {
 
 }
 
-/// Out-of-process request asking the host to perform a mediated capability action.
+/// Represents an out-of-process request asking the host to perform a mediated capability action.
 public struct CapabilityRequestPayload: Sendable, Hashable, Codable {
 
-    /// Originating plugin identifier.
+    // MARK: - Properties
+
+    /// The originating plugin's reverse-DNS identifier.
     public let pluginID: String
 
-    /// Capability action identifier (for example, `"notification.respond"`, `"transfer.reveal"`, `"haptic.play"`).
+    /// The capability action identifier, such as `"notification.respond"`, `"transfer.reveal"`, or `"haptic.play"`.
     public let capabilityAction: String
 
-    /// Typed string arguments for the host capability owner.
+    /// The string arguments forwarded to the host capability owner.
     public let arguments: [String: String]
 
+    // MARK: - Lifecycle
+
+    /// Creates a capability request wire payload.
+    ///
+    /// - Parameters:
+    ///   - pluginID: The reverse-DNS identifier of the requesting plugin.
+    ///   - capabilityAction: The dot-delimited capability action name.
+    ///   - arguments: Optional key-value arguments for the capability handler.
     public init(pluginID: String, capabilityAction: String, arguments: [String: String] = [:]) {
 
         self.pluginID         = pluginID
@@ -370,7 +541,9 @@ public struct CapabilityRequestPayload: Sendable, Hashable, Codable {
 
 }
 
-/// Lifecycle phase announced around a live out-of-process hot-reload swap.
+// MARK: - Hot-Reload Coordination
+
+/// Describes the handshake phase announced around a live out-of-process hot-reload swap.
 public enum ReloadNoticePhase: String, CaseIterable, Sendable, Hashable, Codable {
 
     /// Sent right before the old plugin process exits so the host holds existing visuals without flicker.
@@ -381,21 +554,32 @@ public enum ReloadNoticePhase: String, CaseIterable, Sendable, Hashable, Codable
 
 }
 
-/// Wire payload coordinating flicker-free live hot-reload between the runner and the host.
+/// Coordinates flicker-free live hot-reload transitions between an out-of-process runner and the host.
 public struct ReloadNoticePayload: Sendable, Hashable, Codable {
 
-    /// Reverse-DNS identifier of the plugin being hot-swapped.
+    // MARK: - Properties
+
+    /// The reverse-DNS identifier of the plugin being hot-swapped.
     public let pluginID: String
 
-    /// Phase of the hot-reload handshake.
+    /// The phase of the hot-reload handshake.
     public let phase: ReloadNoticePhase
 
-    /// Monotonic generation counter of the swap.
+    /// The monotonic generation counter of the hot-reload swap.
     public let generation: UInt64
 
-    /// Suggested grace period in milliseconds for the host to hold previous activities during `.prepare`.
+    /// The clamped grace period in milliseconds (`0...10_000`) for holding previous visuals during `.prepare`.
     public let gracePeriodMilliseconds: Int
 
+    // MARK: - Lifecycle
+
+    /// Creates a reload notice payload, clamping `gracePeriodMilliseconds` to `0...10_000`.
+    ///
+    /// - Parameters:
+    ///   - pluginID: The reverse-DNS identifier of the reloading plugin.
+    ///   - phase: The hot-reload handshake phase.
+    ///   - generation: The monotonic swap generation number.
+    ///   - gracePeriodMilliseconds: The requested hold window in milliseconds; defaults to `2_000`.
     public init(
         pluginID: String,
         phase: ReloadNoticePhase,
@@ -406,51 +590,94 @@ public struct ReloadNoticePayload: Sendable, Hashable, Codable {
         self.pluginID                = pluginID
         self.phase                   = phase
         self.generation              = generation
+        // Hard-cap at 10 seconds so a wedged reload script cannot pin ghost pills on screen indefinitely.
         self.gracePeriodMilliseconds = max(0, min(10_000, gracePeriodMilliseconds))
 
     }
 
 }
 
-/// Versioned, language-agnostic JSON envelope for out-of-process plugin IPC.
+// MARK: - Wire Message Envelope
+
+/// Wraps every out-of-process plugin IPC frame in a versioned, language-agnostic JSON envelope.
 ///
 /// Designed for newline-delimited JSON (NDJSON) over local Unix domain sockets or stdio pipes,
 /// using an explicit `"type"` discriminator and `"payload"` object so Swift, Rust, TypeScript,
 /// and Python clients interoperate cleanly without `dlopen`.
 public struct MacHooWireMessage: Sendable, Hashable {
 
-    /// Tagged wire payload variants.
+    // MARK: - Payload Cases
+
+    /// Enumerates all typed payloads carried inside a `MacHooWireMessage`.
     public enum Payload: Sendable, Hashable {
 
+        /// Authenticates an external plugin process and declares its requested permissions.
         case handshake(HandshakePayload)
+
+        /// Publishes or updates a declarative notch activity.
         case activityUpsert(ActivityUpsertPayload)
+
+        /// Dismisses one or all activities owned by a plugin.
         case activityDismiss(ActivityDismissPayload)
+
+        /// Routes an action between the host UI and a plugin.
         case pluginAction(PluginActionPayload)
+
+        /// Pushes a host capability event to connected plugin clients.
         case hostEvent(HostEventPayload)
+
+        /// Requests a host-mediated capability action from an out-of-process plugin.
         case capabilityRequest(CapabilityRequestPayload)
+
+        /// Coordinates a flicker-free live hot-reload swap.
         case reloadNotice(ReloadNoticePayload)
+
+        /// Publishes or replaces a declarative `MacHooUI` surface.
         case surfaceUpsert(SurfaceUpsertPayload)
+
+        /// Applies an incremental patch list to an active declarative surface.
+        case surfacePatch(SurfacePatchPayload)
+
+        /// Dismisses one or more declarative surfaces owned by a plugin.
         case surfaceDismiss(SurfaceDismissPayload)
+
+        /// Synchronizes Launcher, Action Ring, and MCP tool contributions for a plugin.
         case contributionSync(ContributionSyncPayload)
+
+        /// Returns the execution result of a host-invoked MCP tool.
         case mcpResult(MCPToolResultPayload)
+
+        /// Acknowledges successful receipt and handling of a prior wire message.
         case ack(WireAckPayload)
+
+        /// Reports a framing, version, authorization, or validation failure.
         case error(WireErrorPayload)
 
     }
 
-    /// Wire protocol version spoken by the sender.
+    // MARK: - Properties
+
+    /// The wire protocol version spoken by the sender.
     public let protocolVersion: MacHooProtocolVersion
 
-    /// Correlation identifier for matching replies and acknowledgements.
+    /// The correlation identifier for matching replies and acknowledgements.
     public let requestID: String
 
-    /// Timestamp when the message was created.
+    /// The timestamp when the message was created.
     public let sentAt: Date
 
-    /// Typed message payload.
+    /// The typed message payload.
     public let payload: Payload
 
+    // MARK: - Lifecycle
+
     /// Creates a versioned wire message envelope.
+    ///
+    /// - Parameters:
+    ///   - protocolVersion: The wire protocol version spoken by the sender; defaults to `.current`.
+    ///   - requestID: A unique correlation identifier; defaults to a fresh UUID string.
+    ///   - sentAt: The creation timestamp; defaults to the current date.
+    ///   - payload: The typed payload carried by this envelope.
     public init(
         protocolVersion: MacHooProtocolVersion = .current,
         requestID: String = UUID().uuidString,
@@ -465,7 +692,11 @@ public struct MacHooWireMessage: Sendable, Hashable {
 
     }
 
-    /// Validates the envelope correlation identifier and semantic invariants of `payload`.
+    // MARK: - Validation
+
+    /// Validates the envelope correlation identifier and the semantic invariants of `payload`.
+    ///
+    /// - Throws: `MacHooError` if `requestID` is blank or any payload-specific invariant fails.
     public func validate() throws(MacHooError) {
 
         if requestID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -536,6 +767,9 @@ public struct MacHooWireMessage: Sendable, Hashable {
         case .surfaceUpsert(let surface):
             try surface.validate()
 
+        case .surfacePatch(let patch):
+            try patch.validate()
+
         case .surfaceDismiss(let dismiss):
             try PluginManifest.validatePluginID(dismiss.pluginID)
 
@@ -564,8 +798,12 @@ public struct MacHooWireMessage: Sendable, Hashable {
 
 }
 
+// MARK: - MacHooWireMessage Codable
+
 extension MacHooWireMessage: Codable {
 
+    // Manual flat discriminator avoids Swift's auto-synthesized `{"caseName":{"_0":...}}` enum
+    // encoding, which makes non-Swift IPC clients (Rust, TypeScript, Python, jq) miserable.
     private enum MessageType: String, Codable {
 
         case handshake
@@ -576,6 +814,7 @@ extension MacHooWireMessage: Codable {
         case capabilityRequest = "capability.request"
         case reloadNotice      = "reload.notice"
         case surfaceUpsert     = "surface.upsert"
+        case surfacePatch      = "surface.patch"
         case surfaceDismiss    = "surface.dismiss"
         case contributionSync  = "contribution.sync"
         case mcpResult         = "mcp.result"
@@ -594,6 +833,11 @@ extension MacHooWireMessage: Codable {
 
     }
 
+    /// Decodes a wire message envelope using its explicit `"type"` discriminator to resolve `payload`.
+    ///
+    /// - Parameter decoder: The decoder to read from.
+    ///
+    /// - Throws: `DecodingError` if any required envelope field is missing or malformed.
     public init(from decoder: any Decoder) throws {
 
         let container        = try decoder.container(keyedBy: CodingKeys.self)
@@ -621,6 +865,8 @@ extension MacHooWireMessage: Codable {
             self.payload = .reloadNotice(try container.decode(ReloadNoticePayload.self, forKey: .payload))
         case .surfaceUpsert:
             self.payload = .surfaceUpsert(try container.decode(SurfaceUpsertPayload.self, forKey: .payload))
+        case .surfacePatch:
+            self.payload = .surfacePatch(try container.decode(SurfacePatchPayload.self, forKey: .payload))
         case .surfaceDismiss:
             self.payload = .surfaceDismiss(try container.decode(SurfaceDismissPayload.self, forKey: .payload))
         case .contributionSync:
@@ -635,6 +881,11 @@ extension MacHooWireMessage: Codable {
 
     }
 
+    /// Encodes this wire message envelope with its flat `"type"` discriminator and `"payload"` object.
+    ///
+    /// - Parameter encoder: The encoder to write to.
+    ///
+    /// - Throws: Any encoding error thrown by the keyed container or nested payload.
     public func encode(to encoder: any Encoder) throws {
 
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -667,6 +918,9 @@ extension MacHooWireMessage: Codable {
         case .surfaceUpsert(let value):
             try container.encode(MessageType.surfaceUpsert, forKey: .type)
             try container.encode(value, forKey: .payload)
+        case .surfacePatch(let value):
+            try container.encode(MessageType.surfacePatch, forKey: .type)
+            try container.encode(value, forKey: .payload)
         case .surfaceDismiss(let value):
             try container.encode(MessageType.surfaceDismiss, forKey: .type)
             try container.encode(value, forKey: .payload)
@@ -688,20 +942,38 @@ extension MacHooWireMessage: Codable {
 
 }
 
-/// JSON and NDJSON codec for `MacHooWireMessage` with protocol version enforcement.
+// MARK: - Wire Codec
+
+/// Encodes and decodes `MacHooWireMessage` values as JSON or NDJSON with protocol version enforcement.
 public struct MacHooWireCodec: Sendable {
 
-    /// Host protocol version enforced when decoding messages.
+    // MARK: - Properties
+
+    /// The host protocol version enforced when decoding incoming messages.
     public let hostVersion: MacHooProtocolVersion
 
-    /// Creates a codec enforcing compatibility against `hostVersion`.
+    // MARK: - Lifecycle
+
+    /// Creates a wire codec enforcing compatibility against `hostVersion`.
+    ///
+    /// - Parameter hostVersion: The protocol version supported by this endpoint; defaults to `.current`.
     public init(hostVersion: MacHooProtocolVersion = .current) {
 
         self.hostVersion = hostVersion
 
     }
 
-    /// Encodes a wire message as UTF-8 JSON with ISO 8601 dates.
+    // MARK: - Public API
+
+    /// Encodes `message` as UTF-8 JSON with ISO 8601 dates and sorted keys.
+    ///
+    /// - Parameters:
+    ///   - message: The wire message envelope to serialize.
+    ///   - prettyPrinted: Pass `true` for indented human-readable output; defaults to `false`.
+    ///
+    /// - Returns: The serialized UTF-8 JSON bytes.
+    ///
+    /// - Throws: Any encoding error thrown by `JSONEncoder`.
     public func encode(
         _ message: MacHooWireMessage,
         prettyPrinted: Bool = false
@@ -709,15 +981,23 @@ public struct MacHooWireCodec: Sendable {
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        // Always sort keys so wire frames stay deterministic for golden tests and protocol diffs.
         encoder.outputFormatting = prettyPrinted ? [.prettyPrinted, .sortedKeys] : [.sortedKeys]
 
         return try encoder.encode(message)
 
     }
 
-    /// Encodes a wire message as a single newline-terminated JSON line (NDJSON) for stream transports.
+    /// Encodes `message` as a single newline-terminated JSON line (NDJSON) for stream transports.
+    ///
+    /// - Parameter message: The wire message envelope to frame.
+    ///
+    /// - Returns: Compact UTF-8 JSON terminated by a trailing LF (`0x0A`) byte.
+    ///
+    /// - Throws: Any encoding error thrown by `encode(_:prettyPrinted:)`.
     public func encodeLine(_ message: MacHooWireMessage) throws -> Data {
 
+        // Never pretty-print an NDJSON frame: embedded newlines slice one message into invalid chunks.
         var data = try encode(message, prettyPrinted: false)
         data.append(0x0A)
 
@@ -725,7 +1005,16 @@ public struct MacHooWireCodec: Sendable {
 
     }
 
-    /// Decodes a UTF-8 JSON or NDJSON message and verifies protocol compatibility when `validateVersion` is `true`.
+    /// Decodes a UTF-8 JSON or NDJSON wire message and optionally enforces protocol compatibility.
+    ///
+    /// - Parameters:
+    ///   - data: The raw UTF-8 JSON bytes to decode.
+    ///   - validateVersion: Pass `true` to reject messages incompatible with `hostVersion`; defaults to `true`.
+    ///
+    /// - Returns: The decoded `MacHooWireMessage`.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload` if JSON decoding fails, or
+    ///   `MacHooError.unsupportedProtocolVersion` when `validateVersion` is `true` and versions are incompatible.
     public func decode(
         _ data: Data,
         validateVersion: Bool = true
@@ -760,12 +1049,16 @@ public struct MacHooWireCodec: Sendable {
 
 }
 
-/// URL route builder and parser for lightweight plugin actions and activity dismissal.
+// MARK: - URL Routing
+
+/// Builds and parses deep-link URL routes for lightweight plugin actions and activity dismissal.
 ///
-/// Format:
+/// Supported route shapes:
 /// - Action: `<scheme>://plugin/<pluginID>/action/<actionID>?activity=<id>&param=value`
 /// - Dismiss: `<scheme>://plugin/<pluginID>/dismiss?activity=<id>`
 public enum MacHooURLRoute: Sendable, Hashable {
+
+    // MARK: - Cases
 
     /// Triggers a plugin action via URL routing.
     case action(PluginAction)
@@ -773,7 +1066,16 @@ public enum MacHooURLRoute: Sendable, Hashable {
     /// Dismisses one or all activities owned by a plugin.
     case dismiss(ActivityDismissPayload)
 
-    /// Encodes this route as a URL using `scheme` (defaults to `MacHooSDK.defaultURLScheme`).
+    // MARK: - Encoding & Parsing
+
+    /// Assembles a URL representing this route under `scheme`.
+    ///
+    /// - Parameter scheme: The URL scheme to emit; defaults to `MacHooSDK.defaultURLScheme`.
+    ///
+    /// - Returns: The constructed deep-link `URL`.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload` if the plugin identifier, action identifier,
+    ///   reserved `"activity"` query parameter, or URL assembly fails validation.
     public func makeURL(scheme: String = MacHooSDK.defaultURLScheme) throws(MacHooError) -> URL {
 
         var components    = URLComponents()
@@ -799,6 +1101,8 @@ public enum MacHooURLRoute: Sendable, Hashable {
 
             }
 
+            // Sort parameter keys for deterministic URL output and reject "activity" so caller
+            // arguments cannot silently collide with the reserved `activityID` query slot on parse.
             for key in action.parameters.keys.sorted() {
 
                 if key == "activity" {
@@ -836,7 +1140,17 @@ public enum MacHooURLRoute: Sendable, Hashable {
 
     }
 
-    /// Parses a plugin URL route, optionally enforcing `expectedScheme`.
+    /// Parses a plugin deep-link URL route, optionally enforcing `expectedScheme`.
+    ///
+    /// - Parameters:
+    ///   - url: The incoming URL to parse.
+    ///   - expectedScheme: The required URL scheme matched case-insensitively, or `nil` to accept any scheme;
+    ///     defaults to `MacHooSDK.defaultURLScheme`.
+    ///
+    /// - Returns: The parsed `MacHooURLRoute`.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload` if the scheme, host, path structure, plugin identifier,
+    ///   or verb is invalid.
     public static func parse(
         _ url: URL,
         expectedScheme: String? = MacHooSDK.defaultURLScheme

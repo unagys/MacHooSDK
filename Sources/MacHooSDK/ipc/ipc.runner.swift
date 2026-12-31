@@ -1,13 +1,24 @@
 import Foundation
 
-/// Runs any `MacHooPlugin` out-of-process over `MacHooIPCClient` with full host capability bridging
-/// and zero-relog state preservation across hot-reloads.
+// MARK: - Out-of-Process Runner
+
+/// Runs a `MacHooPlugin` out-of-process over `MacHooIPCClient` with full host capability bridging
+/// and state handoff across live hot-reloads.
 @MainActor
 public final class MacHooOutOfProcessRunner {
 
+    // MARK: - Properties
+
+    /// The plugin instance hosted by this out-of-process runner.
     public let plugin: any MacHooPlugin
+
+    /// The Unix domain socket client communicating with the host's `MacHooIPCServer`.
     public let client: MacHooIPCClient
+
+    /// The mutable capability bridge forwarding outbound requests over IPC and fanning out host events.
     public let capabilities: DefaultHostCapabilities
+
+    /// The scoped persistent storage assigned to `plugin`.
     public let storage: any PluginStorage
 
     private let reloadStateURL: URL?
@@ -15,6 +26,17 @@ public final class MacHooOutOfProcessRunner {
     private var context: IPCPluginContext?
     private var isStarted = false
 
+    // MARK: - Lifecycle
+
+    /// Creates an out-of-process plugin runner configured for local Unix domain socket IPC.
+    ///
+    /// - Parameters:
+    ///   - plugin: The plugin instance to host out-of-process.
+    ///   - socketURL: The host IPC socket URL; defaults to `MacHooSDK.defaultSocketURL`.
+    ///   - reloadStateURL: An optional atomic state-handoff file path used across hot-reloads;
+    ///     defaults to the path in `MacHooSDK.reloadStateEnvironmentKey` when present.
+    ///   - generation: The monotonic hot-reload generation number; defaults to `MACHOO_RELOAD_GENERATION` or `1`.
+    ///   - storage: An optional custom storage backend; defaults to `UserDefaultsPluginStorage` scoped to `plugin`.
     public init(
         plugin: any MacHooPlugin,
         socketURL: URL = MacHooSDK.defaultSocketURL,
@@ -33,7 +55,15 @@ public final class MacHooOutOfProcessRunner {
 
     }
 
-    /// Connects to the host socket, completes handshake, activates `plugin`, and restores reload state if present.
+    // MARK: - Public API
+
+    /// Connects to the host socket, completes the wire handshake, activates `plugin`, and restores
+    /// any pending hot-reload state.
+    ///
+    /// Calling `start()` when already started returns without reconnecting.
+    ///
+    /// - Throws: `MacHooError` if manifest validation, IPC connection, handshake, reload state decoding,
+    ///   or `MacHooPlugin.activate(in:)` fails.
     public func start() async throws {
 
         guard !isStarted else { return }
@@ -43,6 +73,8 @@ public final class MacHooOutOfProcessRunner {
 
         try client.connect()
 
+        // Wire every outbound capability hook BEFORE handshake and activate(in:) so capability calls
+        // issued synchronously inside activate(in:) actually hit the socket instead of vanishing into nil.
         let pluginID = manifest.id
         capabilities.onRespondToRequestWithToken = { [weak self] requestID, instanceToken, actionID in
             var arguments = ["requestID": requestID, "actionID": actionID]
@@ -72,6 +104,7 @@ public final class MacHooOutOfProcessRunner {
             )
         }
         capabilities.onHaptic = { [weak self] style in
+            // Haptics are strictly fire-and-forget; never blow up a user action because a tap failed to serialize.
             try? self?.sendCapabilityRequest(
                 pluginID: pluginID,
                 action: "haptic.play",
@@ -150,6 +183,10 @@ public final class MacHooOutOfProcessRunner {
             try surface.validate()
             try self?.client.send(MacHooWireMessage(payload: .surfaceUpsert(surface)))
         }
+        capabilities.onPatchSurface = { [weak self] patch in
+            try patch.validate()
+            try self?.client.send(MacHooWireMessage(payload: .surfacePatch(patch)))
+        }
         capabilities.onDismissSurface = { [weak self] surfaceID, kind in
             try self?.client.send(
                 MacHooWireMessage(
@@ -191,6 +228,8 @@ public final class MacHooOutOfProcessRunner {
         try await plugin.activate(in: bridgeContext)
         isStarted = true
 
+        // Consume the handoff envelope on read so a future crash-restart never replays fossils from
+        // an older hot-reload cycle.
         if let reloadStateURL,
            let envelope = try PluginReloadStateStore.read(
                from: reloadStateURL,
@@ -203,6 +242,8 @@ public final class MacHooOutOfProcessRunner {
 
         }
 
+        // Only tell the host we are .ready after both activation and state restoration finish so
+        // its flicker-free reload grace window holds the previous visuals until replacements land.
         try? client.send(
             MacHooWireMessage(
                 payload: .reloadNotice(
@@ -217,8 +258,11 @@ public final class MacHooOutOfProcessRunner {
 
     }
 
-    /// Captures state for an impending hot-reload (when `preparingForReload` is `true`), deactivates
-    /// `plugin`, and disconnects cleanly from the host.
+    /// Captures ephemeral reload state when `preparingForReload` is `true`, deactivates `plugin`,
+    /// and disconnects from the host socket.
+    ///
+    /// - Parameter preparingForReload: Pass `true` during a live hot-reload swap so the host retains
+    ///   existing visuals during the grace period instead of dismissing them immediately.
     public func stop(preparingForReload: Bool = false) async {
 
         guard isStarted else {
@@ -231,6 +275,8 @@ public final class MacHooOutOfProcessRunner {
         isStarted = false
         let pluginID = plugin.manifest.id
 
+        // Order matters: snapshot state and arm the host's reload grace window BEFORE deactivate()
+        // runs, and skip .activityDismiss on reload so the notch keeps painting across process exit.
         if preparingForReload {
 
             if let reloadStateURL, let stateData = plugin.captureReloadState() {
@@ -275,6 +321,8 @@ public final class MacHooOutOfProcessRunner {
 
     }
 
+    // MARK: - Private Helpers
+
     private func sendCapabilityRequest(pluginID: String, action: String, arguments: [String: String]) throws {
 
         try client.send(
@@ -297,6 +345,8 @@ public final class MacHooOutOfProcessRunner {
         case .pluginAction(let payload):
             guard payload.pluginID == plugin.manifest.id, let context else { return }
             let action = payload.makeAction()
+            // Detach async action execution from the synchronous socket read loop so a slow plugin
+            // handler cannot backpressure incoming NDJSON frames.
             Task { @MainActor in
                 try? await plugin.handleAction(action, in: context)
             }
@@ -305,7 +355,7 @@ public final class MacHooOutOfProcessRunner {
             applyHostEvent(event)
 
         case .ack, .error, .handshake, .activityUpsert, .activityDismiss, .capabilityRequest, .reloadNotice,
-             .surfaceUpsert, .surfaceDismiss, .contributionSync, .mcpResult:
+             .surfaceUpsert, .surfacePatch, .surfaceDismiss, .contributionSync, .mcpResult:
             break
         }
 
@@ -313,6 +363,8 @@ public final class MacHooOutOfProcessRunner {
 
     private func applyHostEvent(_ event: HostEventPayload) {
 
+        // Silent try? decoding keeps forward-compatible host event schema tweaks from wedging
+        // the whole IPC dispatch loop for unrelated capabilities.
         switch event.kind {
         case .capsLockChanged:
             if let value = try? event.decode(CapsLockEvent.self) {
@@ -458,8 +510,12 @@ public final class MacHooOutOfProcessRunner {
 
 }
 
+// MARK: - Private IPC Host Context
+
 @MainActor
 private final class IPCPluginContext: MacHooHostContext {
+
+    // MARK: - Properties
 
     let pluginID: String
     var environment: HostEnvironmentInfo = .default
@@ -467,7 +523,11 @@ private final class IPCPluginContext: MacHooHostContext {
     let capabilities: any HostCapabilities
 
     private let client: MacHooIPCClient
+    // Local shadow map lets update(_:) enforce .activityNotFound and activeActivities() answer
+    // synchronously without blocking the main actor on a Unix socket round-trip.
     private var activeByID: [String: NotchActivity] = [:]
+
+    // MARK: - Lifecycle
 
     init(
         pluginID: String,
@@ -482,6 +542,8 @@ private final class IPCPluginContext: MacHooHostContext {
         self.client       = client
 
     }
+
+    // MARK: - MacHooHostContext
 
     func publish(_ activity: NotchActivity) throws {
 

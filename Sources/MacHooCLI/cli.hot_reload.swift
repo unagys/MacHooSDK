@@ -2,29 +2,59 @@ import Darwin
 import Foundation
 import MacHooSDK
 
-/// Orchestrates fast pure-SwiftPM incremental builds and zero-relog out-of-process hot-swaps
-/// against a running host `MacHooIPCServer`.
+/// Orchestrates incremental SwiftPM rebuilds and out-of-process hot-swaps against a running `MacHooIPCServer`.
+///
+/// Rebuilds the target executable before terminating the active child process so compilation errors
+/// leave the currently running plugin surface uninterrupted.
 final class HotReloadOrchestrator: @unchecked Sendable {
 
+    // MARK: - Nested Types
+
+    /// Captures the package, executable, socket, and watch paths for a hot-reload session.
     struct Configuration: Sendable {
 
+        /// Root directory of the SwiftPM package to rebuild.
         let packagePath: URL
+
+        /// Executable product name built and launched on each generation.
         let product: String
+
+        /// Forwarded command-line arguments passed through to the child executable.
         let featureArgs: [String]
+
+        /// Unix domain socket URL hosted by the target `MacHooIPCServer`.
         let socketURL: URL
+
+        /// Directory tree monitored for source file modifications.
         let watchDirectory: URL
+
+        /// A Boolean value indicating whether the session exits after launching a single build.
         let runOnce: Bool
 
     }
 
+    // MARK: - Properties
+
     private let config: Configuration
     private let stateFileURL: URL
+
+    // SAFETY: `HotReloadOrchestrator` is `@unchecked Sendable` despite mutable `activeProcess`
+    // and `generation` because `run()` is a single-threaded blocking loop and `deinit` only runs
+    // once the final reference drops. Do not dispatch methods onto concurrent queues without a lock.
     private var activeProcess: Process?
     private var generation: UInt64 = 0
 
+    // MARK: - Lifecycle
+
+    /// Creates a hot-reload orchestrator bound to the specified session configuration.
+    ///
+    /// - Parameters:
+    ///   - config: Package, product, socket, and directory-watch settings for the session.
     init(config: Configuration) {
 
         self.config       = config
+        // PID-scoped temp path so two parallel `machoo-dev` terminals don't overwrite each other's
+        // serialized reload envelope mid-swap.
         self.stateFileURL = FileManager.default.temporaryDirectory
             .appending(path: "machoo-reload-\(ProcessInfo.processInfo.processIdentifier).json")
 
@@ -32,11 +62,19 @@ final class HotReloadOrchestrator: @unchecked Sendable {
 
     deinit {
 
+        // Hard-stop on teardown: burning 1.5 s waiting for a SIGUSR1 handoff when no replacement
+        // process will ever consume `stateFileURL` just stalls Ctrl-C exit.
         stopActiveProcess(graceful: false)
         try? FileManager.default.removeItem(at: stateFileURL)
 
     }
 
+    // MARK: - Execution
+
+    /// Builds, launches, and optionally watches the configured executable for live hot-reloads.
+    ///
+    /// - Throws: `MacHooError.ipcTransportFailed` if the initial SwiftPM build fails or the built
+    ///   executable path cannot be resolved, or any process launch error from `Foundation.Process`.
     func run() throws {
 
         print("[machoo-dev] Package: \(config.packagePath.path)")
@@ -62,6 +100,9 @@ final class HotReloadOrchestrator: @unchecked Sendable {
         var lastSnapshot = watcher.fingerprint()
         print("[machoo-dev] Watching \(config.watchDirectory.path) for changes (Ctrl-C to stop)...")
 
+        // HACK: Deliberate 450 ms stat-poll instead of kqueue/FSEvents. `kqueue` burns one FD per
+        // watched file (trivial to trip `ulimit -n` in a large Swift package), and `FSEvents`
+        // coalescing across editor atomic-rename saves still forces us to stat anyway.
         while true {
 
             Thread.sleep(forTimeInterval: 0.45)
@@ -72,7 +113,8 @@ final class HotReloadOrchestrator: @unchecked Sendable {
             print("[machoo-dev] Change detected — rebuilding \(config.product)...")
             let started = Date()
 
-            // Build before stopping the running feature so compile errors never interrupt the live surface.
+            // Always compile before touching `activeProcess`: killing a healthy plugin over a
+            // half-typed syntax error blanks the live surface for no reason.
             if buildProduct() {
 
                 let elapsed = String(format: "%.2fs", Date().timeIntervalSince(started))
@@ -88,6 +130,8 @@ final class HotReloadOrchestrator: @unchecked Sendable {
         }
 
     }
+
+    // MARK: - Private Helpers
 
     private func buildProduct() -> Bool {
 
@@ -128,6 +172,9 @@ final class HotReloadOrchestrator: @unchecked Sendable {
         ]
         process.standardOutput = pipe
 
+        // WARNING: `waitUntilExit()` runs before draining `pipe`. That only avoids a 64 KiB
+        // kernel pipe-buffer deadlock because `--show-bin-path` emits one short path line; never
+        // reuse this pattern for verbose SwiftPM output without reading concurrently first.
         try process.run()
         process.waitUntilExit()
 
@@ -147,6 +194,8 @@ final class HotReloadOrchestrator: @unchecked Sendable {
 
     private func launchReplacement() throws {
 
+        // Resolve the output binary before signaling the old child so a broken bin-path lookup
+        // leaves the previous generation alive.
         let binaryURL = try resolveBinaryURL()
 
         if activeProcess != nil {
@@ -177,6 +226,7 @@ final class HotReloadOrchestrator: @unchecked Sendable {
 
     private func stopActiveProcess(graceful: Bool) {
 
+        // Nil out `activeProcess` upfront so re-entrant teardown can never signal a recycled PID.
         guard let child = activeProcess else { return }
         activeProcess = nil
 
@@ -184,8 +234,13 @@ final class HotReloadOrchestrator: @unchecked Sendable {
 
         if graceful {
 
-            // SIGUSR1 asks the runner to capture reload state + send reload.notice(prepare) before exiting.
+            // SIGUSR1 asks `MacHooOutOfProcessRunner` to dump `captureReloadState()` to
+            // `stateFileURL` and send `reload.notice(prepare)` so the host opens its flicker-free
+            // grace window before the socket hits EOF.
             kill(child.processIdentifier, SIGUSR1)
+
+            // HACK: `Foundation.Process` has no `waitUntilExit(timeout:)` on macOS, so we poll
+            // `isRunning` in 20 ms slices up to 1.5 s before escalating to SIGTERM.
             let deadline = Date().addingTimeInterval(1.5)
             while child.isRunning && Date() < deadline {
 
@@ -197,6 +252,8 @@ final class HotReloadOrchestrator: @unchecked Sendable {
 
         if child.isRunning {
 
+            // WARNING: `terminate()` sends SIGTERM to the direct child only (not a process group)
+            // and `waitUntilExit()` blocks until reaped — a child trapping SIGTERM can wedge exit.
             child.terminate()
             child.waitUntilExit()
 

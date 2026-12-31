@@ -1,9 +1,13 @@
 import SwiftUI
 import MacHooSDK
 
-/// Lightweight, open-source SwiftUI preview container for Xcode `#Preview` canvases and standalone
-/// plugin simulators. Renders a hardware notch or pill camera cutout guide without host internals.
+/// Renders a standalone SwiftUI preview shell styled as a hardware notch or Dynamic Island surface.
+///
+/// Injects a matching `HostEnvironmentInfo` into `content` and optionally overlays an orange
+/// camera-cutout guide for Xcode `#Preview` canvases and standalone simulator sessions.
 public struct MacHooNotchPreview<Content: View>: View {
+
+    // MARK: - Properties
 
     private let surfaceKind: NotchSurfaceKind
     private let tier: NotchPresentationTier
@@ -11,6 +15,16 @@ public struct MacHooNotchPreview<Content: View>: View {
     private let prefersReducedMotion: Bool
     private let content: () -> Content
 
+    // MARK: - Lifecycle
+
+    /// Creates a preview shell framing `content` at the geometry of the requested surface and tier.
+    ///
+    /// - Parameters:
+    ///   - surfaceKind: Display cutout surface style simulated by the preview container.
+    ///   - tier: Presentation tier determining shell dimensions and corner curvature.
+    ///   - showCameraGuide: `true` to draw the non-interactive camera-cutout keepout guide overlay.
+    ///   - prefersReducedMotion: `true` to advertise Reduced Motion in the injected host environment.
+    ///   - content: View builder producing the plugin UI displayed inside the shell.
     public init(
         surfaceKind: NotchSurfaceKind = .dynamicIsland,
         tier: NotchPresentationTier = .banner,
@@ -27,8 +41,12 @@ public struct MacHooNotchPreview<Content: View>: View {
 
     }
 
+    // MARK: - Shell Geometry
+
     private var cutout: CameraCutoutMetrics {
 
+        // Only `.dynamicIsland` carries a top-center pill cutout inside the shell bounds;
+        // hardware-notch and floating layouts inspect `.none` while still getting a visual guide.
         surfaceKind == .dynamicIsland ? .standardPill : .none
 
     }
@@ -59,6 +77,9 @@ public struct MacHooNotchPreview<Content: View>: View {
 
     }
 
+    // MARK: - View Body
+
+    /// Renders the continuous-corner shell backdrop, clipped plugin content, and optional guide overlay.
     public var body: some View {
 
         let env = HostEnvironmentInfo(
@@ -68,6 +89,8 @@ public struct MacHooNotchPreview<Content: View>: View {
             appearance: .dark
         )
 
+        // Top alignment anchors both plugin content and `cameraGuideOverlay` to `y = 0` so
+        // `CameraCutoutMetrics.topInset` lines up identically with `MacHooSnapshotRenderer`.
         ZStack(alignment: .top) {
 
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -96,6 +119,8 @@ public struct MacHooNotchPreview<Content: View>: View {
 
     }
 
+    // MARK: - Private Views
+
     @ViewBuilder
     private var cameraGuideOverlay: some View {
 
@@ -114,6 +139,7 @@ public struct MacHooNotchPreview<Content: View>: View {
 
             }
             .padding(.top, cutout.topInset)
+            // Keep guide overlays pass-through so interactive preview buttons underneath still click.
             .allowsHitTesting(false)
 
         } else {

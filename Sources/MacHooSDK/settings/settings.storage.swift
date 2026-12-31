@@ -1,24 +1,42 @@
 import Foundation
 
-/// Scoped key-value persistence dedicated to a single plugin namespace.
+// MARK: - Plugin Storage Protocol
+
+/// Defines scoped key-value persistence dedicated to a single plugin namespace.
 ///
 /// Plugins read and write exclusively through their assigned `PluginStorage` instead of global
 /// `UserDefaults`, guaranteeing namespace isolation and clean teardown.
 public protocol PluginStorage: Sendable {
 
-    /// Reverse-DNS identifier of the plugin that owns this namespace.
+    // MARK: - Namespace
+
+    /// Identifies the owning plugin in reverse-DNS format for this storage namespace.
     var pluginID: String { get }
 
+    // MARK: - Raw Byte Storage
+
     /// Returns the raw encoded bytes stored under `key`, or `nil` if absent.
+    ///
+    /// - Parameter key: Namespace-local storage key to look up.
+    /// - Returns: Stored bytes for `key`, or `nil` when no value exists.
     func data(forKey key: String) -> Data?
 
-    /// Writes raw bytes under `key`, or deletes the entry when `data` is `nil`.
+    /// Writes raw bytes under `key`, or removes the entry when `data` is `nil`.
+    ///
+    /// - Parameters:
+    ///   - data: Raw bytes to store, or `nil` to delete the existing entry.
+    ///   - key: Non-empty namespace-local storage key.
+    /// - Throws: `MacHooError.invalidStorageKey` if `key` is blank, or a backend persistence error.
     func setData(_ data: Data?, forKey key: String) throws
 
     /// Removes the value stored under `key`.
+    ///
+    /// - Parameter key: Namespace-local storage key to delete.
     func removeValue(forKey key: String)
 
     /// Returns all keys currently stored inside this plugin's namespace.
+    ///
+    /// - Returns: A set of namespace-local keys without any host prefix.
     func allKeys() -> Set<String>
 
     /// Removes all stored values belonging exclusively to this plugin.
@@ -26,16 +44,26 @@ public protocol PluginStorage: Sendable {
 
 }
 
+// MARK: - Typed Convenience API
+
 public extension PluginStorage {
 
-    /// Returns `true` if a value is currently stored under `key`.
+    /// Checks whether a value is currently stored under `key`.
+    ///
+    /// - Parameter key: Namespace-local storage key to inspect.
+    /// - Returns: `true` when raw data exists for `key`; otherwise `false`.
     func contains(key: String) -> Bool {
 
         data(forKey: key) != nil
 
     }
 
-    /// Encodes and stores any `Encodable` value under `key`.
+    /// Encodes and stores an `Encodable` value under `key` as JSON.
+    ///
+    /// - Parameters:
+    ///   - value: Value to JSON-encode and persist.
+    ///   - key: Non-empty namespace-local storage key.
+    /// - Throws: `MacHooError.invalidStorageKey` if `key` is blank, or `MacHooError.storageCodingFailed` if encoding fails.
     func set<Value: Encodable>(_ value: Value, forKey key: String) throws {
 
         try validateStorageKey(key)
@@ -47,6 +75,7 @@ public extension PluginStorage {
 
         } catch let error as MacHooError {
 
+            // Preserve structured MacHooError cases from setData() instead of masking them as coding failures.
             throw error
 
         } catch {
@@ -61,6 +90,12 @@ public extension PluginStorage {
     }
 
     /// Decodes a stored `Decodable` value under `key`, or returns `nil` if absent.
+    ///
+    /// - Parameters:
+    ///   - key: Non-empty namespace-local storage key.
+    ///   - type: Expected decoded type; inferred automatically from context when omitted.
+    /// - Returns: The decoded value, or `nil` when `key` is unset.
+    /// - Throws: `MacHooError.invalidStorageKey` if `key` is blank, or `MacHooError.storageCodingFailed` if decoding fails.
     func value<Value: Decodable>(
         forKey key: String,
         as type: Value.Type = Value.self
@@ -85,6 +120,12 @@ public extension PluginStorage {
     }
 
     /// Decodes a stored value under `key`, returning `defaultValue` when the key is unset.
+    ///
+    /// - Parameters:
+    ///   - key: Non-empty namespace-local storage key.
+    ///   - defaultValue: Fallback value returned when `key` has no stored entry.
+    /// - Returns: The decoded value, or `defaultValue` when `key` is absent.
+    /// - Throws: `MacHooError.invalidStorageKey` if `key` is blank, or `MacHooError.storageCodingFailed` if decoding fails.
     func value<Value: Decodable>(
         forKey key: String,
         default defaultValue: Value
@@ -96,6 +137,12 @@ public extension PluginStorage {
 
 }
 
+// MARK: - Key Validation
+
+/// Validates that a plugin storage key is neither empty nor composed solely of whitespace.
+///
+/// - Parameter key: Candidate namespace-local storage key.
+/// - Throws: `MacHooError.invalidStorageKey` when `key` is blank after trimming whitespace and newlines.
 func validateStorageKey(_ key: String) throws(MacHooError) {
 
     if key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -106,21 +153,36 @@ func validateStorageKey(_ key: String) throws(MacHooError) {
 
 }
 
-/// Thread-safe in-memory storage backing partitioned by `pluginID`.
+// MARK: - In-Memory Storage Vault
+
+/// Provides thread-safe in-memory storage partitioned by `pluginID`.
 public final class InMemoryStorageVault: @unchecked Sendable {
 
+    // MARK: - Properties
+
+    // SAFETY: @unchecked Sendable relies on routing every access to `namespaces` through `lock`.
+    // Keep critical sections pure dictionary work — never invoke external callbacks while holding `lock`.
     private let lock = NSLock()
     private var namespaces: [String: [String: Data]] = [:]
 
-    /// Creates an empty in-memory vault.
+    // MARK: - Initialization
+
+    /// Creates an empty in-memory storage vault.
     public init() {}
 
-    /// Returns a `PluginStorage` handle isolated to `pluginID`.
+    // MARK: - Namespace Access
+
+    /// Returns an `InMemoryPluginStorage` handle isolated to `pluginID`.
+    ///
+    /// - Parameter pluginID: Reverse-DNS identifier of the plugin namespace.
+    /// - Returns: A scoped storage handle backed by this vault.
     public func storage(for pluginID: String) -> InMemoryPluginStorage {
 
         InMemoryPluginStorage(pluginID: pluginID, vault: self)
 
     }
+
+    // MARK: - Vault Operations
 
     fileprivate func data(pluginID: String, key: String) -> Data? {
 
@@ -174,14 +236,25 @@ public final class InMemoryStorageVault: @unchecked Sendable {
 
 }
 
-/// In-memory `PluginStorage` scoped to a single plugin namespace.
+// MARK: - In-Memory Plugin Storage
+
+/// Implements `PluginStorage` in memory, scoped to a single plugin namespace.
 public final class InMemoryPluginStorage: PluginStorage, Sendable {
 
+    // MARK: - Properties
+
+    /// Identifies the owning plugin in reverse-DNS format for this namespace.
     public let pluginID: String
 
     private let vault: InMemoryStorageVault
 
+    // MARK: - Initialization
+
     /// Creates an in-memory storage namespace for `pluginID`.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Reverse-DNS identifier of the owning plugin.
+    ///   - vault: Backing vault storing partitioned namespaces; creates an isolated vault by default.
     public init(pluginID: String, vault: InMemoryStorageVault = InMemoryStorageVault()) {
 
         self.pluginID = pluginID
@@ -189,12 +262,24 @@ public final class InMemoryPluginStorage: PluginStorage, Sendable {
 
     }
 
+    // MARK: - PluginStorage
+
+    /// Returns the raw bytes stored under `key`, or `nil` if absent.
+    ///
+    /// - Parameter key: Namespace-local storage key to look up.
+    /// - Returns: Stored bytes for `key`, or `nil` when unset.
     public func data(forKey key: String) -> Data? {
 
         vault.data(pluginID: pluginID, key: key)
 
     }
 
+    /// Writes raw bytes under `key`, or removes the entry when `data` is `nil`.
+    ///
+    /// - Parameters:
+    ///   - data: Raw bytes to persist, or `nil` to remove the entry.
+    ///   - key: Non-empty namespace-local storage key.
+    /// - Throws: `MacHooError.invalidStorageKey` if `key` is blank.
     public func setData(_ data: Data?, forKey key: String) throws {
 
         try validateStorageKey(key)
@@ -202,18 +287,25 @@ public final class InMemoryPluginStorage: PluginStorage, Sendable {
 
     }
 
+    /// Removes the value stored under `key`.
+    ///
+    /// - Parameter key: Namespace-local storage key to delete.
     public func removeValue(forKey key: String) {
 
         vault.removeValue(pluginID: pluginID, key: key)
 
     }
 
+    /// Returns all keys currently stored inside this plugin's namespace.
+    ///
+    /// - Returns: A set of namespace-local keys.
     public func allKeys() -> Set<String> {
 
         vault.allKeys(pluginID: pluginID)
 
     }
 
+    /// Removes all stored values belonging exclusively to this plugin.
     public func removeAll() {
 
         vault.removeAll(pluginID: pluginID)
@@ -222,16 +314,31 @@ public final class InMemoryPluginStorage: PluginStorage, Sendable {
 
 }
 
-/// `UserDefaults`-backed `PluginStorage` enforcing a per-plugin key prefix (`"dev.machoo.plugin.<pluginID>."`).
+// MARK: - UserDefaults Plugin Storage
+
+/// Implements `PluginStorage` on top of `UserDefaults` with a per-plugin key prefix (`"dev.machoo.plugin.<pluginID>."`).
 public final class UserDefaultsPluginStorage: PluginStorage, @unchecked Sendable {
 
+    // MARK: - Properties
+
+    /// Identifies the owning plugin in reverse-DNS format for this namespace.
     public let pluginID: String
 
     private let suiteName: String?
     private let keyPrefix: String
+    // SAFETY: UserDefaults is documented thread-safe by Foundation yet stays non-Sendable in Swift 6;
+    // `lock` also serializes multi-step enumerate-and-delete sweeps (`allKeys`, `removeAll`) against
+    // concurrent mutations from the same plugin.
     private let lock = NSLock()
 
+    // MARK: - Initialization
+
     /// Creates a `UserDefaults`-backed storage namespace isolated to `pluginID`.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Reverse-DNS identifier of the owning plugin.
+    ///   - suiteName: Optional `UserDefaults` suite name; uses `UserDefaults.standard` when `nil`.
+    ///   - namespacePrefix: Top-level key prefix prepended before `pluginID`.
     public init(
         pluginID: String,
         suiteName: String? = nil,
@@ -244,8 +351,13 @@ public final class UserDefaultsPluginStorage: PluginStorage, @unchecked Sendable
 
     }
 
+    // MARK: - Private Helpers
+
     private func resolveDefaults() -> UserDefaults {
 
+        // HACK: Resolving UserDefaults(suiteName:) lazily avoids storing a non-Sendable reference
+        // on a Sendable type, and note the classic CFPreferences trap: passing the app's own bundle
+        // identifier as `suiteName` returns `nil`, silently dropping us back to `.standard`.
         if let suiteName, let suite = UserDefaults(suiteName: suiteName) {
 
             return suite
@@ -262,6 +374,12 @@ public final class UserDefaultsPluginStorage: PluginStorage, @unchecked Sendable
 
     }
 
+    // MARK: - PluginStorage
+
+    /// Returns the raw bytes stored under `key`, or `nil` if absent.
+    ///
+    /// - Parameter key: Namespace-local storage key to look up.
+    /// - Returns: Stored bytes for `key`, or `nil` when unset.
     public func data(forKey key: String) -> Data? {
 
         lock.withLock {
@@ -270,6 +388,12 @@ public final class UserDefaultsPluginStorage: PluginStorage, @unchecked Sendable
 
     }
 
+    /// Writes raw bytes under `key`, or removes the entry when `data` is `nil`.
+    ///
+    /// - Parameters:
+    ///   - data: Raw bytes to persist, or `nil` to remove the entry.
+    ///   - key: Non-empty namespace-local storage key.
+    /// - Throws: `MacHooError.invalidStorageKey` if `key` is blank.
     public func setData(_ data: Data?, forKey key: String) throws {
 
         try validateStorageKey(key)
@@ -293,6 +417,9 @@ public final class UserDefaultsPluginStorage: PluginStorage, @unchecked Sendable
 
     }
 
+    /// Removes the value stored under `key`.
+    ///
+    /// - Parameter key: Namespace-local storage key to delete.
     public func removeValue(forKey key: String) {
 
         lock.withLock {
@@ -301,8 +428,14 @@ public final class UserDefaultsPluginStorage: PluginStorage, @unchecked Sendable
 
     }
 
+    /// Returns all keys currently stored inside this plugin's namespace.
+    ///
+    /// - Returns: A set of namespace-local keys with the internal prefix stripped.
     public func allKeys() -> Set<String> {
 
+        // WARNING: dictionaryRepresentation() flattens the entire UserDefaults search list
+        // (persistent, global, registration, and CLI argument domains). Strict `keyPrefix` filtering
+        // prevents leaking host keys, though launch-argument overrides still appear even after removeAll().
         lock.withLock {
 
             let representation = resolveDefaults().dictionaryRepresentation()
@@ -320,6 +453,7 @@ public final class UserDefaultsPluginStorage: PluginStorage, @unchecked Sendable
 
     }
 
+    /// Removes all stored values belonging exclusively to this plugin.
     public func removeAll() {
 
         lock.withLock {

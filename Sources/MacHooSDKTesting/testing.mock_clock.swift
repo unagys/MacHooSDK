@@ -1,9 +1,10 @@
 import Foundation
 
-/// Deterministic manual clock for testing plugin timers, debounces, and auto-dismiss schedules
-/// without real wall-clock sleeps.
+/// Drives plugin timers, debounces, and auto-dismiss schedules deterministically without real wall-clock sleeps.
 @MainActor
 public final class MockClock {
+
+    // MARK: - Nested Types
 
     private struct ScheduledItem {
 
@@ -13,19 +14,37 @@ public final class MockClock {
 
     }
 
-    /// Current simulated time.
+    // MARK: - Properties
+
+    /// Current simulated timestamp reported by the clock.
     public private(set) var now: Date
 
     private var nextID: UInt64 = 0
     private var scheduled: [ScheduledItem] = []
 
+    // MARK: - Lifecycle
+
+    /// Creates a deterministic mock clock anchored at a fixed starting timestamp.
+    ///
+    /// - Parameters:
+    ///   - start: Initial simulated timestamp (defaults to a fixed epoch value for reproducible tests).
     public init(start: Date = Date(timeIntervalSince1970: 1_760_000_000)) {
 
         self.now = start
 
     }
 
-    /// Schedules `action` to fire after `delay` seconds of simulated time. Returns a cancellation closure.
+    // MARK: - Scheduling & Time Control
+
+    /// Schedules a callback to fire after the specified simulated delay and returns a cancellation closure.
+    ///
+    /// Negative delays are clamped to `0` so callbacks never schedule behind `now`.
+    ///
+    /// - Parameters:
+    ///   - delay: Simulated time interval in seconds before `action` fires.
+    ///   - action: Main-actor closure executed when `now` reaches or passes the target timestamp.
+    ///
+    /// - Returns: An idempotent closure that removes the pending callback if it has not yet fired.
     @discardableResult
     public func schedule(
         after delay: TimeInterval,
@@ -43,16 +62,29 @@ public final class MockClock {
 
     }
 
-    /// Advances simulated time by `interval` seconds and fires every due scheduled callback in order.
+    /// Advances simulated time by `interval` seconds and fires every due callback in chronological order.
+    ///
+    /// Non-positive intervals are ignored when negative; a zero interval still flushes callbacks
+    /// scheduled at `now`. Callbacks with identical fire timestamps execute in FIFO registration order.
+    ///
+    /// - Parameters:
+    ///   - interval: Non-negative number of simulated seconds to advance.
     public func advance(by interval: TimeInterval) {
 
         guard interval >= 0 else { return }
         let target = now.addingTimeInterval(interval)
 
+        // Re-query and re-sort `scheduled` on every iteration rather than taking an upfront snapshot:
+        // a firing callback can legitimately cancel a sibling timer or schedule a new nested timer
+        // that is also due before `target` (e.g. a 1 s repeating tick across a 5 s advance).
+        //
+        // WARNING: A callback that unconditionally reschedules itself with `delay <= 0` will spin
+        // this loop forever because `now + 0 <= target` stays true indefinitely.
         while let next = scheduled
             .filter({ $0.fireAt <= target })
             .sorted(by: { lhs, rhs in
                 if lhs.fireAt != rhs.fireAt { return lhs.fireAt < rhs.fireAt }
+                // Monotonic `id` tie-breaker keeps same-instant timers strictly FIFO.
                 return lhs.id < rhs.id
             })
             .first
@@ -68,10 +100,10 @@ public final class MockClock {
 
     }
 
-    /// Number of pending scheduled callbacks.
+    /// Returns the number of scheduled callbacks awaiting execution.
     public var pendingCount: Int { scheduled.count }
 
-    /// Cancels all pending callbacks.
+    /// Removes all pending callbacks without firing them.
     public func cancelAll() {
 
         scheduled.removeAll()

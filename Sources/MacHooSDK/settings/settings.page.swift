@@ -1,26 +1,42 @@
 import SwiftUI
 
-/// Descriptor for a plugin-provided Settings page rendered inside the host Preferences UI.
+// MARK: - Settings Page
+
+/// Describes a plugin-provided Settings page rendered inside the host Preferences interface.
 public struct SettingsPage: Sendable, Identifiable {
 
-    /// Stable page identifier (commonly the owning plugin's identifier).
+    // MARK: - Properties
+
+    /// Identifies the Settings page stably, commonly matching the owning plugin's identifier.
     public let id: String
 
-    /// Page title displayed in the Settings sidebar and header.
+    /// Displays the page title in the Settings sidebar and header.
     public let title: String
 
-    /// Optional short subtitle describing the plugin's preferences.
+    /// Displays an optional short subtitle describing the plugin's preferences.
     public let subtitle: String?
 
-    /// SF Symbol icon rendered beside the title in Settings.
+    /// Specifies the SF Symbol icon rendered beside `title` in Settings.
     public let symbolName: String
 
-    /// Settings grouping category.
+    /// Groups the page under a host Settings category.
     public let category: PluginCategory
 
+    // SAFETY: Typing the builder @MainActor @Sendable keeps SettingsPage safe to cross concurrency
+    // boundaries while guaranteeing the SwiftUI view hierarchy is only materialized on the main actor.
     private let contentBuilder: @MainActor @Sendable () -> AnyView
 
+    // MARK: - Initialization
+
     /// Creates a Settings page descriptor with a SwiftUI body builder.
+    ///
+    /// - Parameters:
+    ///   - id: Stable page identifier.
+    ///   - title: Page title shown in the Settings sidebar and header.
+    ///   - subtitle: Optional short subtitle describing the preferences.
+    ///   - symbolName: SF Symbol icon rendered beside `title`.
+    ///   - category: Settings grouping category.
+    ///   - content: Main-actor SwiftUI view builder producing the Settings page body.
     public init<Content: View>(
         id: String,
         title: String,
@@ -39,7 +55,11 @@ public struct SettingsPage: Sendable, Identifiable {
 
     }
 
+    // MARK: - View Construction
+
     /// Instantiates the Settings page view on the main actor.
+    ///
+    /// - Returns: A type-erased SwiftUI view for the host Preferences window.
     @MainActor
     public func makeView() -> AnyView {
 

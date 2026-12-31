@@ -1,87 +1,143 @@
 import Foundation
 import MacHooSDK
 
-/// Controllable `HostCapabilities` test double recording every capability call made by a plugin.
+/// Provides a controllable `HostCapabilities` test double that records outbound capability calls
+/// and injects synthetic host events.
 @MainActor
 public final class MockHostCapabilities: HostCapabilities {
 
-    /// Underlying mutable capability implementation.
+    // MARK: - Backing & Recorded Calls
+
+    /// Underlying `DefaultHostCapabilities` container wired to record every capability invocation.
     public let backing = DefaultHostCapabilities()
 
-    /// Recorded `(requestID, actionID)` pairs sent to `notifications.respond(...)`.
+    /// Stores `(requestID, actionID)` pairs recorded from `notifications.respond(...)`.
     public private(set) var notificationResponses: [(requestID: String, actionID: String)] = []
 
-    /// Recorded `(requestID, instanceToken, actionID)` tuples sent to `notifications.respond(...)`.
+    /// Stores `(requestID, instanceToken, actionID)` tuples recorded from `notifications.respond(...)`.
     public private(set) var notificationResponseTokens: [(requestID: String, instanceToken: String?, actionID: String)] = []
 
-    /// Recorded file URLs passed to `transfer.revealFile(at:)`.
+    /// Stores file URLs recorded from `transfer.revealFile(at:)`.
     public private(set) var revealedFileURLs: [URL] = []
 
-    /// Recorded media commands passed to `media.sendTransportCommand(_:)`.
+    /// Stores media transport commands recorded from `media.sendTransportCommand(_:)`.
     public private(set) var sentMediaCommands: [MediaTransportCommand] = []
 
-    /// Recorded haptic feedback styles passed to `haptics.play(_:)`.
+    /// Stores haptic feedback styles recorded from `haptics.play(_:)`.
     public private(set) var playedHaptics: [HapticFeedbackStyle] = []
 
-    /// Number of times `vpn.refreshVPNStatus()` was invoked.
+    /// Tracks the number of times `vpn.refreshVPNStatus()` has been invoked.
     public private(set) var vpnRefreshCount = 0
 
-    /// Recorded volume UUIDs passed to `drives.ejectDrive(...)`.
+    /// Stores volume UUIDs recorded from `drives.ejectDrive(...)`.
     public private(set) var ejectedVolumeUUIDs: [String] = []
 
-    /// Recorded `(volumeUUID, connectionToken)` pairs passed to `drives.ejectDrive(...)`.
+    /// Stores `(volumeUUID, connectionToken)` pairs recorded from `drives.ejectDrive(...)`.
     public private(set) var ejectedDriveRequests: [(volumeUUID: String, connectionToken: String?)] = []
 
-    /// Recorded sleep assertions acquired via `sleepAssertion.acquireAssertion(_:)`.
+    /// Stores sleep assertions recorded from `sleepAssertion.acquireAssertion(_:)`.
     public private(set) var acquiredSleepAssertions: [SleepAssertionState] = []
 
-    /// Recorded sleep assertion IDs released via `sleepAssertion.releaseAssertion(id:)`.
+    /// Stores sleep assertion identifiers recorded from `sleepAssertion.releaseAssertion(id:)`.
     public private(set) var releasedSleepAssertionIDs: [String] = []
 
-    /// Recorded overlay presentation calls `(descriptor, metadata)`.
+    /// Stores `(descriptor, metadata)` pairs recorded from `overlay.presentOverlay(_:metadata:)`.
     public private(set) var presentedOverlays: [(descriptor: OverlaySurfaceDescriptor, metadata: [String: String])] = []
 
-    /// Recorded overlay surface IDs dismissed via `overlay.dismissOverlay(id:)`.
+    /// Stores overlay identifiers recorded from `overlay.dismissOverlay(id:)`.
     public private(set) var dismissedOverlayIDs: [String] = []
 
-    /// Recorded clipboard texts written via `clipboard.writeText(_:)`.
+    /// Stores strings recorded from `clipboard.writeText(_:)`.
     public private(set) var writtenClipboardTexts: [String] = []
 
-    /// Recorded shortcut invocations `(name, input)`.
+    /// Stores `(name, input)` pairs recorded from `shortcuts.runShortcut(named:input:)`.
     public private(set) var runShortcutCalls: [(name: String, input: String?)] = []
 
-    /// Recorded declarative surfaces published via `surfaces.publishSurface(_:)`.
+    /// Stores active declarative surfaces published via `surfaces.publishSurface(_:)`, updated in place by patches.
     public private(set) var publishedSurfaces: [SurfaceUpsertPayload] = []
 
-    /// Recorded contribution syncs via `surfaces.syncContributions(_:)`.
+    /// Stores partial surface patches recorded from `surfaces.patchSurface(_:)`.
+    public private(set) var patchedSurfaces: [SurfacePatchPayload] = []
+
+    /// Stores latest contribution payloads recorded per plugin from `surfaces.syncContributions(_:)`.
     public private(set) var syncedContributions: [ContributionSyncPayload] = []
 
-    /// Recorded MCP tool results submitted via `surfaces.submitMCPResult(_:)`.
+    /// Stores MCP tool results recorded from `surfaces.submitMCPResult(_:)`.
     public private(set) var submittedMCPResults: [MCPToolResultPayload] = []
 
+    // MARK: - HostCapabilities Conformance
+
+    /// Exposes the mock system-events capability backed by `backing`.
     public var system: any SystemEventsCapability { backing }
+
+    /// Exposes the mock notification-bridge capability backed by `backing`.
     public var notifications: any NotificationBridgeCapability { backing }
+
+    /// Exposes the mock file-transfer capability backed by `backing`.
     public var transfer: any TransferCapability { backing }
+
+    /// Exposes the mock media-playback capability backed by `backing`.
     public var media: any MediaCapability { backing }
+
+    /// Exposes the mock weather capability backed by `backing`.
     public var weather: any WeatherCapability { backing }
+
+    /// Exposes the mock haptics capability backed by `backing`.
     public var haptics: any HapticsCapability { backing }
+
+    /// Exposes the mock VPN capability backed by `backing`.
     public var vpn: any VPNCapability { backing }
+
+    /// Exposes the mock network-status capability backed by `backing`.
     public var network: any NetworkCapability { backing }
+
+    /// Exposes the mock mounted-drives capability backed by `backing`.
     public var drives: any DriveCapability { backing }
+
+    /// Exposes the mock sleep-assertion capability backed by `backing`.
     public var sleepAssertion: any SleepAssertionCapability { backing }
+
+    /// Exposes the mock overlay capability backed by `backing`.
     public var overlay: any OverlayCapability { backing }
+
+    /// Exposes the mock clipboard capability backed by `backing`.
     public var clipboard: any ClipboardCapability { backing }
+
+    /// Exposes the mock frontmost-application capability backed by `backing`.
     public var activeApp: any ActiveAppCapability { backing }
+
+    /// Exposes the mock system-statistics capability backed by `backing`.
     public var systemStats: any SystemStatsCapability { backing }
+
+    /// Exposes the mock calendar capability backed by `backing`.
     public var calendar: any CalendarCapability { backing }
+
+    /// Exposes the mock Focus-mode capability backed by `backing`.
     public var focus: any FocusCapability { backing }
+
+    /// Exposes the mock audio-device capability backed by `backing`.
     public var audioDevice: any AudioDeviceCapability { backing }
+
+    /// Exposes the mock URL-routing capability backed by `backing`.
     public var urlRoutes: any URLRouteCapability { backing }
+
+    /// Exposes the mock Apple Shortcuts capability backed by `backing`.
     public var shortcuts: any ShortcutsCapability { backing }
+
+    /// Exposes the mock declarative-surface publishing capability backed by `backing`.
     public var surfaces: any SurfacePublishingCapability { backing }
 
+    // MARK: - Lifecycle
+
+    /// Creates a mock host capabilities container with all outbound recording hooks installed.
     public init() {
 
+        // SAFETY: Every closure installed on `backing` must capture `[weak self]` — `self` owns
+        // `backing` strongly, so a single strong capture here leaks the whole harness and every
+        // recorded snapshot for the rest of the test process.
+        //
+        // Wire the `*WithToken` hooks because `DefaultHostCapabilities` prefers them over the
+        // tokenless fallbacks, then mirror into both arrays so legacy and token-aware tests pass.
         backing.onRespondToRequestWithToken = { [weak self] requestID, instanceToken, actionID in
             self?.notificationResponses.append((requestID: requestID, actionID: actionID))
             self?.notificationResponseTokens.append((requestID: requestID, instanceToken: instanceToken, actionID: actionID))
@@ -121,10 +177,42 @@ public final class MockHostCapabilities: HostCapabilities {
             self?.runShortcutCalls.append((name: name, input: input))
         }
         backing.onPublishSurface = { [weak self] surface in
+            // Upsert by `(pluginID, surfaceID, kind)` to match `MacHooIPCServer`'s `surfacesByKey`.
             self?.publishedSurfaces.removeAll { $0.pluginID == surface.pluginID && $0.surfaceID == surface.surfaceID && $0.kind == surface.kind }
             self?.publishedSurfaces.append(surface)
         }
+        backing.onPatchSurface = { [weak self] patch in
+            guard let self else { return }
+            self.patchedSurfaces.append(patch)
+            // Unlike `MacHooIPCServer` (which replies `.invalidPayload` on unknown surface IDs),
+            // patches against an unpublished surface are still logged and quietly skipped here.
+            if let idx = self.publishedSurfaces.firstIndex(where: {
+                $0.pluginID == patch.pluginID && $0.surfaceID == patch.surfaceID && $0.kind == patch.kind
+            }) {
+
+                let existing = self.publishedSurfaces[idx]
+                let updatedNode = try existing.node.applying(patches: patch.patches)
+                self.publishedSurfaces[idx] = SurfaceUpsertPayload(
+                    pluginID: existing.pluginID,
+                    surfaceID: existing.surfaceID,
+                    kind: existing.kind,
+                    title: existing.title,
+                    subtitle: existing.subtitle,
+                    symbolName: existing.symbolName,
+                    badgeText: existing.badgeText,
+                    cameraCutoutLayout: existing.cameraCutoutLayout,
+                    preferredWidth: existing.preferredWidth,
+                    preferredHeight: existing.preferredHeight,
+                    acceptsFileDrops: existing.acceptsFileDrops,
+                    acceptedFileTypes: existing.acceptedFileTypes,
+                    node: updatedNode,
+                    metadata: existing.metadata
+                )
+
+            }
+        }
         backing.onDismissSurface = { [weak self] surfaceID, kind in
+            // `nil` acts as a wildcard on either dimension, matching wire `SurfaceDismissPayload`.
             self?.publishedSurfaces.removeAll { entry in
                 (surfaceID == nil || entry.surfaceID == surfaceID) && (kind == nil || entry.kind == kind)
             }
@@ -139,132 +227,222 @@ public final class MockHostCapabilities: HostCapabilities {
 
     }
 
+    // MARK: - Event Simulation
+
+    /// Pushes a synthetic Caps Lock transition to connected `system.onCapsLockChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - isEnabled: `true` when Caps Lock is engaged, or `false` when disengaged.
+    ///   - date: Timestamp attached to the synthesized `CapsLockEvent`.
     public func simulateCapsLock(_ isEnabled: Bool, at date: Date = Date()) {
 
         backing.pushCapsLock(CapsLockEvent(isEnabled: isEnabled, observedAt: date))
 
     }
 
+    /// Pushes a synthetic macOS session lock transition to `system.onScreenLockChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - locked: `true` when the session is locked, or `false` when unlocked.
     public func simulateScreenLock(_ locked: Bool) {
 
         backing.pushScreenLock(locked)
 
     }
 
+    /// Pushes a synthetic display sleep transition to `system.onDisplaySleepChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - asleep: `true` when displays are asleep, or `false` when awake.
     public func simulateDisplaySleep(_ asleep: Bool) {
 
         backing.pushDisplaySleep(asleep)
 
     }
 
+    /// Pushes a synthetic battery snapshot to `system.onBatteryChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - snapshot: Battery charge, charging state, and Low Power Mode values to emit.
     public func simulateBattery(_ snapshot: SystemBatterySnapshot) {
 
         backing.pushBattery(snapshot)
 
     }
 
+    /// Pushes a synthetic interactive notification request to `notifications.onRequestReceived` listeners.
+    ///
+    /// - Parameters:
+    ///   - event: Incoming notification request payload to emit.
     public func simulateNotificationRequest(_ event: NotificationRequestEvent) {
 
         backing.pushNotificationRequest(event)
 
     }
 
+    /// Pushes a synthetic verification or pairing code update to `notifications.onCodeReceived` listeners.
+    ///
+    /// - Parameters:
+    ///   - event: Follow-up code event matching an active notification channel.
     public func simulateNotificationCode(_ event: NotificationCodeEvent) {
 
         backing.pushNotificationCode(event)
 
     }
 
+    /// Pushes a synthetic outbound transfer update to `transfer.onOutgoingTransfer` listeners.
+    ///
+    /// - Parameters:
+    ///   - event: Transfer lifecycle payload to emit.
     public func simulateOutgoingTransfer(_ event: TransferEvent) {
 
         backing.pushOutgoingTransfer(event)
 
     }
 
+    /// Pushes a synthetic media playback snapshot to `media.onPlaybackChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - snapshot: Current playback metadata, or `nil` when no media is active.
     public func simulateMediaPlayback(_ snapshot: MediaPlaybackSnapshot?) {
 
         backing.pushMediaPlayback(snapshot)
 
     }
 
+    /// Pushes a synthetic weather snapshot to `weather.onWeatherChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - snapshot: Current weather conditions, or `nil` when unavailable.
     public func simulateWeather(_ snapshot: WeatherSnapshot?) {
 
         backing.pushWeather(snapshot)
 
     }
 
+    /// Pushes a synthetic VPN snapshot to `vpn.onVPNChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - snapshot: Active VPN status, or `nil` when disconnected.
     public func simulateVPN(_ snapshot: VPNSnapshot?) {
 
         backing.pushVPN(snapshot)
 
     }
 
+    /// Pushes a synthetic network connectivity snapshot to `network.onNetworkChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - snapshot: Network reachability and interface snapshot to emit.
     public func simulateNetwork(_ snapshot: NetworkStatusSnapshot) {
 
         backing.pushNetwork(snapshot)
 
     }
 
+    /// Pushes a synthetic mounted-drive event to `drives.onDriveEvent` listeners.
+    ///
+    /// - Parameters:
+    ///   - event: Volume mount, unmount, or ejection payload to emit.
     public func simulateDriveEvent(_ event: MountedDriveEvent) {
 
         backing.pushDriveEvent(event)
 
     }
 
+    /// Pushes a synthetic clipboard entry to `clipboard.onClipboardChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - entry: Clipboard snapshot to emit.
     public func simulateClipboard(_ entry: ClipboardEntrySnapshot) {
 
         backing.pushClipboard(entry)
 
     }
 
+    /// Pushes a synthetic frontmost-application snapshot to `activeApp.onActiveAppChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - app: Active application metadata to emit.
     public func simulateActiveApp(_ app: ActiveAppSnapshot) {
 
         backing.pushActiveApp(app)
 
     }
 
+    /// Pushes a synthetic system-statistics snapshot to `systemStats.onStatsChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - stats: CPU, memory, and thermal statistics to emit.
     public func simulateSystemStats(_ stats: SystemStatsSnapshot) {
 
         backing.pushSystemStats(stats)
 
     }
 
+    /// Pushes a synthetic list of upcoming calendar events to `calendar.onEventsChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - events: Upcoming calendar event summaries to emit.
     public func simulateCalendar(_ events: [CalendarEventSummary]) {
 
         backing.pushCalendarEvents(events)
 
     }
 
+    /// Pushes a synthetic Focus state snapshot to `focus.onFocusChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - focus: Current Focus mode metadata to emit.
     public func simulateFocus(_ focus: FocusStateSnapshot) {
 
         backing.pushFocus(focus)
 
     }
 
+    /// Pushes a synthetic audio output device snapshot to `audioDevice.onAudioDeviceChanged` listeners.
+    ///
+    /// - Parameters:
+    ///   - audio: Current output device and mute status to emit.
     public func simulateAudioDevice(_ audio: AudioDeviceSnapshot) {
 
         backing.pushAudioDevice(audio)
 
     }
 
+    /// Pushes a synthetic shelf file-drop event to `surfaces.onFileDropped` listeners.
+    ///
+    /// - Parameters:
+    ///   - event: Dropped file URLs and target metadata to emit.
     public func simulateFileDrop(_ event: ShelfFileDropEvent) {
 
         backing.pushFileDrop(event)
 
     }
 
+    /// Pushes a synthetic deep-link URL route event to `urlRoutes.onURLRoute` listeners.
+    ///
+    /// - Parameters:
+    ///   - event: Verified route payload targeting a plugin.
     public func simulateURLRoute(_ event: URLRouteEvent) {
 
         backing.pushURLRoute(event)
 
     }
 
+    /// Pushes a synthetic MCP tool invocation to `surfaces.onMCPToolInvoked` listeners.
+    ///
+    /// - Parameters:
+    ///   - event: Tool invocation payload to emit.
     public func simulateMCPInvocation(_ event: MCPToolInvocationEvent) {
 
         backing.pushMCPInvocation(event)
 
     }
 
+    // MARK: - Reset
+
+    /// Clears recorded outbound capability call logs and counters without disconnecting listeners.
     public func resetRecordedCalls() {
 
         notificationResponses.removeAll()
@@ -282,6 +460,7 @@ public final class MockHostCapabilities: HostCapabilities {
         writtenClipboardTexts.removeAll()
         runShortcutCalls.removeAll()
         publishedSurfaces.removeAll()
+        patchedSurfaces.removeAll()
         syncedContributions.removeAll()
         submittedMCPResults.removeAll()
 

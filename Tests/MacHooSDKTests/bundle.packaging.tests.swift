@@ -4,8 +4,11 @@ import MacHooSDK
 import MacHooSDKTesting
 import Testing
 
+/// Verifies `.machooext` bundle packaging, integrity checks, extended host capabilities, and example plugin hot-swap.
 @Suite("Extension Bundles & Extended Capabilities")
 struct ExtensionBundleAndExtendedCapabilitiesTests {
+
+    // MARK: - Tests
 
     @Test("Packs, validates, and rejects tampered or symlinked .machooext bundles")
     func packValidateAndRejectTampering() throws {
@@ -17,6 +20,8 @@ struct ExtensionBundleAndExtendedCapabilitiesTests {
 
         let fakeBinary = tempDir.appending(path: "demo-runner")
         try Data("#!/bin/sh\necho ok\n".utf8).write(to: fakeBinary)
+        // `validateBundle(at:)` enforces POSIX execute bits alongside `lstat` regular-file checks;
+        // without 0755 here the bundle would be rejected before SHA-256 verification ever runs.
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeBinary.path)
 
         let licenseURL = tempDir.appending(path: "LICENSE.txt")
@@ -49,7 +54,9 @@ struct ExtensionBundleAndExtendedCapabilitiesTests {
         #expect(validated.arguments == ["--feature", "demo"])
         #expect(validated.backupSchema.boolKeys == ["enabled"])
 
-        // Tampering with the binary must fail SHA-256 verification.
+        // SAFETY: Mutate the installed binary in place while leaving extension.json untouched.
+        // `validateBundle(at:)` must re-hash the `lstat`-checked regular file on disk and fail
+        // closed, because trusting a manifest's self-reported SHA-256 is pure security theater.
         let installedBinary = bundleURL.appending(path: "bin/demo-runner")
         try Data("#!/bin/sh\necho tampered\n".utf8).write(to: installedBinary)
 
@@ -116,6 +123,8 @@ struct ExtensionBundleAndExtendedCapabilitiesTests {
         try await harness.send(actionID: "wave", to: v1.manifest.id, activityID: "greeting")
         #expect(v1.tapCount == 1)
 
+        // `v2` starts with a fresh zeroed `tapCount`; only a working reload-state handoff can
+        // carry the restored count back into the republished activity subtitle.
         let v2     = HelloActivityPlugin()
         let result = try await harness.hotSwap(pluginID: v1.manifest.id, with: v2)
         #expect(result.restoredState == true)

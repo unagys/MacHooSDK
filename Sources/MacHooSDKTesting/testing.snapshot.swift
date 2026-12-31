@@ -5,16 +5,34 @@ import SwiftUI
 import UniformTypeIdentifiers
 import MacHooSDK
 
-/// Result produced by `MacHooSnapshotRenderer` for automated visual and camera-cutout QA.
+/// Encapsulates an offscreen rasterized snapshot and its encoded PNG data for automated visual QA.
 public struct MacHooSnapshotArtifact: Sendable {
 
+    // MARK: - Properties
+
+    /// Encoded PNG byte representation of `image`.
     public let pngData: Data
+
+    /// Rasterized image width in physical pixels.
     public let pixelWidth: Int
+
+    /// Rasterized image height in physical pixels.
     public let pixelHeight: Int
+
+    /// Backing scale factor used when rendering the snapshot.
     public let scale: CGFloat
+
+    /// Rasterized `CGImage` captured from the rendered SwiftUI view hierarchy.
     public let image: CGImage
 
-    /// Writes `pngData` atomically to `url`.
+    // MARK: - Persistence
+
+    /// Writes `pngData` atomically to `url`, creating intermediate parent directories if needed.
+    ///
+    /// - Parameters:
+    ///   - url: Destination file URL for the PNG output.
+    ///
+    /// - Throws: Any filesystem error thrown while creating directories or writing bytes.
     public func writePNG(to url: URL) throws {
 
         try FileManager.default.createDirectory(
@@ -27,12 +45,24 @@ public struct MacHooSnapshotArtifact: Sendable {
 
 }
 
-/// Offscreen 2× SwiftUI snapshot renderer for verifying plugin layouts on hardware notch
-/// and pill camera cutout surfaces without launching a host application.
+/// Renders SwiftUI views offscreen and verifies camera-cutout keepout compliance without launching a host.
 @MainActor
 public enum MacHooSnapshotRenderer {
 
-    /// Renders `view` at `scale` (default 2×) inside a dark notch/island backdrop and encodes PNG bytes.
+    // MARK: - Rendering
+
+    /// Renders `view` on a pure black dark-mode backdrop and returns a PNG-encoded `MacHooSnapshotArtifact`.
+    ///
+    /// - Parameters:
+    ///   - view: SwiftUI view hierarchy to rasterize.
+    ///   - size: Logical surface bounds in points.
+    ///   - environment: Simulated display and cutout metadata injected via `\.macHooEnvironment`.
+    ///   - scale: Backing pixel scale factor (defaults to `2`).
+    ///
+    /// - Returns: A `MacHooSnapshotArtifact` containing both the `CGImage` and PNG bytes.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload` if `ImageRenderer` yields `nil` or ImageIO fails
+    ///   to finalize the PNG destination.
     public static func render<Content: View>(
         _ view: Content,
         size: CGSize,
@@ -40,12 +70,16 @@ public enum MacHooSnapshotRenderer {
         scale: CGFloat = 2
     ) throws -> MacHooSnapshotArtifact {
 
+        // Pure black backdrop + forced dark colorScheme gives `isCameraKeepoutClear` a known
+        // zero-luminance floor to scan against.
         let hosted = view
             .frame(width: size.width, height: size.height, alignment: .top)
             .background(Color.black)
             .environment(\.macHooEnvironment, environment)
             .environment(\.colorScheme, .dark)
 
+        // WARNING: `ImageRenderer` only rasterizes native SwiftUI primitives — `NSViewRepresentable`
+        // subtrees render empty, and zero-area frames make `cgImage` quietly return `nil`.
         let renderer = ImageRenderer(content: hosted)
         renderer.scale = scale
 
@@ -55,6 +89,8 @@ public enum MacHooSnapshotRenderer {
 
         }
 
+        // Encode directly via ImageIO instead of round-tripping through `NSBitmapImageRep` so
+        // AppKit display-profile conversions never shift pixel values before PNG serialization.
         let mutable = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
             mutable as CFMutableData,
@@ -84,8 +120,19 @@ public enum MacHooSnapshotRenderer {
 
     }
 
-    /// Checks whether every pixel inside the top-center `cameraCutout` keepout zone matches the pure black
-    /// background, proving no plugin text, icon, or control intrudes into the physical camera dead zone.
+    // MARK: - Camera Cutout Verification
+
+    /// Verifies that every pixel inside the top-center camera keepout zone matches the black backdrop.
+    ///
+    /// Returns `true` immediately when `cutout.isPresent` is `false` or when the projected pixel
+    /// region is empty.
+    ///
+    /// - Parameters:
+    ///   - artifact: Rendered snapshot produced by `render(_:size:environment:scale:)`.
+    ///   - surfaceWidth: Logical width of the rendered surface in points used to locate the horizontal center.
+    ///   - cutout: Physical camera cutout metrics defining the protected keepout rectangle.
+    ///
+    /// - Returns: `true` if no visible pixels intrude into the camera keepout zone; otherwise `false`.
     public static func isCameraKeepoutClear(
         in artifact: MacHooSnapshotArtifact,
         surfaceWidth: CGFloat,
@@ -97,6 +144,7 @@ public enum MacHooSnapshotRenderer {
         let cg = artifact.image
         let width  = cg.width
         let height = cg.height
+        // Tightly packed 4-byte RGBA rows (no alignment padding) keep `y * bytesPerRow + x * 4` exact.
         let bytesPerRow = width * 4
         var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
 
@@ -114,6 +162,10 @@ public enum MacHooSnapshotRenderer {
 
         }
 
+        // HERE BE DRAGONS: `CGContext` user space is bottom-left, yet `context.draw(_:in:)` blits
+        // `cg` upright so backing memory row `0` (`pixels[0]`) is the TOP scanline of the image.
+        // That is why scanning `y` in `keepoutTopPx..<keepoutBotPx` checks the top-center camera
+        // pill rather than the bottom edge. Do not "fix" this with a manual Y-flip.
         context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
 
         let keepoutWidthPx = Int((CGFloat(cutout.keepoutWidth) * artifact.scale).rounded())
@@ -133,7 +185,8 @@ public enum MacHooSnapshotRenderer {
                 let r = pixels[offset]
                 let g = pixels[offset + 1]
                 let b = pixels[offset + 2]
-                // Any non-black luminance pixel inside the camera keepout indicates overlap.
+                // 8/255 (~3%) ceiling absorbs subpixel antialiasing fringes and sRGB-to-DeviceRGB
+                // rounding noise near pure black while catching any text, icon, or stroke overlap.
                 if r > 8 || g > 8 || b > 8 {
 
                     return false

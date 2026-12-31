@@ -1,48 +1,60 @@
 import Foundation
 
-/// Errors thrown during manifest validation, plugin lifecycle management, activity publishing,
-/// scoped storage access, or wire protocol decoding.
+// MARK: - MacHoo Error
+
+/// Represents errors thrown during manifest validation, plugin lifecycle management, activity publishing, storage access, or wire decoding.
 public enum MacHooError: Error, Sendable, Hashable, LocalizedError {
 
-    /// The plugin manifest failed validation.
+    // MARK: - Manifest & Registration Errors
+
+    /// Indicates that a plugin or bundle manifest failed schema or invariant validation.
     case invalidManifest(reason: String)
 
-    /// A plugin with the same identifier is already registered.
+    /// Indicates that a plugin with the same reverse-DNS identifier is already registered.
     case duplicatePluginID(String)
 
-    /// No registered plugin matches the requested identifier.
+    /// Indicates that no registered plugin matches the requested identifier.
     case pluginNotFound(String)
 
-    /// The operation requires an active plugin, but the target plugin is disabled or failed.
+    /// Indicates that an operation requires an active plugin, but the target plugin is disabled or failed.
     case pluginNotActive(String)
 
-    /// The activity descriptor failed validation.
+    // MARK: - Activity Errors
+
+    /// Indicates that a notch activity descriptor or its declarative content failed validation.
     case invalidActivity(reason: String)
 
-    /// A plugin attempted to mutate an activity owned by another plugin.
+    /// Indicates that a plugin attempted to mutate an activity owned by another plugin.
     case pluginIDMismatch(expected: String, actual: String)
 
-    /// No active activity with the specified identifier exists for the plugin.
+    /// Indicates that no active activity with the specified identifier exists for the plugin.
     case activityNotFound(pluginID: String, activityID: String)
 
-    /// A storage key was empty or whitespace-only.
+    // MARK: - Storage Errors
+
+    /// Indicates that a storage key was empty or contained only whitespace.
     case invalidStorageKey(String)
 
-    /// Encoding or decoding a persisted storage value failed.
+    /// Indicates that encoding or decoding a persisted storage value failed.
     case storageCodingFailed(key: String, underlyingDescription: String)
 
-    /// An incoming wire message declared a protocol version incompatible with the host.
+    // MARK: - Wire & Reload Errors
+
+    /// Indicates that an incoming wire message declared an incompatible protocol version.
     case unsupportedProtocolVersion(received: MacHooProtocolVersion, supported: MacHooProtocolVersion)
 
-    /// An IPC payload or URL route could not be decoded or validated.
+    /// Indicates that an IPC payload or URL route could not be decoded or validated.
     case invalidWirePayload(reason: String)
 
-    /// An IPC socket transport operation failed.
+    /// Indicates that an IPC transport or dynamic loader operation failed.
     case ipcTransportFailed(reason: String)
 
-    /// A hot-reload state envelope could not be decoded or did not match the target plugin.
+    /// Indicates that a hot-reload state envelope could not be decoded or did not match the target plugin.
     case reloadStateInvalid(reason: String)
 
+    // MARK: - LocalizedError
+
+    /// Returns a human-readable diagnostic description of the failure.
     public var errorDescription: String? {
 
         switch self {

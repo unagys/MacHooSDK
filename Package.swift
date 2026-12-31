@@ -8,6 +8,7 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
+        .library(name: "MacHooUI", targets: ["MacHooUI"]),
         .library(name: "MacHooSDK", targets: ["MacHooSDK"]),
         .library(name: "MacHooSDKTesting", targets: ["MacHooSDKTesting"]),
         .library(name: "MacHooSimulator", targets: ["MacHooSimulator"]),
@@ -15,7 +16,8 @@ let package = Package(
         .executable(name: "machoo-sim", targets: ["MacHooSimulatorApp"])
     ],
     targets: [
-        .target(name: "MacHooSDK"),
+        .target(name: "MacHooUI"),
+        .target(name: "MacHooSDK", dependencies: ["MacHooUI"]),
         .target(name: "MacHooSDKTesting", dependencies: ["MacHooSDK"]),
         .target(name: "MacHooSimulator", dependencies: ["MacHooSDK"]),
         .executableTarget(name: "MacHooCLI", dependencies: ["MacHooSDK"]),
@@ -33,7 +35,7 @@ let package = Package(
         ),
         .testTarget(
             name: "MacHooSDKTests",
-            dependencies: ["MacHooSDK", "MacHooSDKTesting", "MacHooSimulator", "PomodoroPlugin", "HelloActivityPlugin"]
+            dependencies: ["MacHooUI", "MacHooSDK", "MacHooSDKTesting", "MacHooSimulator", "PomodoroPlugin", "HelloActivityPlugin"]
         )
     ]
 )

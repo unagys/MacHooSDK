@@ -1,35 +1,44 @@
 import Foundation
 
-/// Functional grouping used by hosts to organize plugins and Settings pages.
+// MARK: - Plugin Category
+
+/// Defines the functional grouping used by hosts to organize plugins and Settings pages.
 public enum PluginCategory: String, CaseIterable, Sendable, Hashable, Codable, Identifiable {
 
-    /// Timers, focus sessions, notes, and task workflows.
+    // MARK: - Categories
+
+    /// Groups timers, focus sessions, notes, and task workflows.
     case productivity
 
-    /// Playback controls, audio visualizers, and media integrations.
+    /// Groups playback controls, audio visualizers, and media integrations.
     case media
 
-    /// General-purpose desktop and notch tools.
+    /// Groups general-purpose desktop and notch tools.
     case utilities
 
-    /// Build status, coding workflows, and developer tools.
+    /// Groups build status, coding workflows, and developer tools.
     case developer
 
-    /// Messaging, calls, and notification integrations.
+    /// Groups messaging, calls, and notification integrations.
     case communication
 
-    /// Hardware, battery, device, and system monitors.
+    /// Groups hardware, battery, device, and system monitors.
     case system
 
-    /// File transfers, quick drops, and download tracking.
+    /// Groups file transfers, quick drops, and download tracking.
     case files
 
-    /// Assistant workflows and generative AI integrations.
+    /// Groups assistant workflows and generative AI integrations.
     case ai
 
+    // MARK: - Identifiable
+
+    /// Returns the stable category identifier matching `rawValue`.
     public var id: String { rawValue }
 
-    /// Display title shown in catalog headings and filters.
+    // MARK: - Display Metadata
+
+    /// Returns the localized-ready display title shown in catalog headings and filters.
     public var displayName: String {
 
         switch self {
@@ -45,7 +54,7 @@ public enum PluginCategory: String, CaseIterable, Sendable, Hashable, Codable, I
 
     }
 
-    /// Default SF Symbol name representing this category.
+    /// Returns the default SF Symbol name representing this category.
     public var defaultSymbolName: String {
 
         switch self {
@@ -63,90 +72,99 @@ public enum PluginCategory: String, CaseIterable, Sendable, Hashable, Codable, I
 
 }
 
-/// Capabilities declared by a plugin so hosts can disclose requirements before activation.
+// MARK: - Plugin Permission
+
+/// Declares a capability required by a plugin so hosts can disclose requirements before activation.
 public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable, Identifiable {
 
-    /// Post or react to user notifications.
+    // MARK: - Permissions
+
+    /// Permits posting or reacting to user notifications.
     case notifications
 
-    /// Perform outbound network requests.
+    /// Permits performing outbound network requests.
     case network
 
-    /// Read or write user-selected files.
+    /// Permits reading or writing user-selected files.
     case files
 
-    /// Read or write the system pasteboard.
+    /// Permits reading or writing the system pasteboard.
     case clipboard
 
-    /// Read calendar events or reminders.
+    /// Permits reading calendar events or reminders.
     case calendar
 
-    /// Inspect or control media playback through public APIs.
+    /// Permits inspecting or controlling media playback through public APIs.
     case mediaControl
 
-    /// Register global keyboard shortcuts.
+    /// Permits registering global keyboard shortcuts.
     case shortcuts
 
-    /// Communicate with an out-of-process binary or CLI over local IPC.
+    /// Permits communicating with an out-of-process binary or CLI over local IPC.
     case ipc
 
-    /// Subscribe to host-multiplexed system events (for example, Caps Lock, display lock, or power state).
+    /// Permits subscribing to host-multiplexed system events such as Caps Lock, display lock, or power state.
     case systemEvents
 
-    /// Participate in host-mediated file transfer or share handoffs.
+    /// Permits participating in host-mediated file transfer or share handoffs.
     case transfer
 
-    /// Present standalone overlay or floating window surfaces.
+    /// Permits presenting standalone overlay or floating window surfaces.
     case overlay
 
-    /// Publish declarative MacHooUI content to the host Expanded Panel.
+    /// Permits publishing declarative `MacHooUI` content to the host Expanded Panel.
     case expandedPanel
 
-    /// Publish interactive widgets or drop targets to the host Shelf/Tray.
+    /// Permits publishing interactive widgets or drop targets to the host Shelf or Tray.
     case shelfWidget
 
-    /// Contribute a status item or popover to the macOS Menu Bar.
+    /// Permits contributing a status item or popover to the macOS Menu Bar.
     case menuBarExtra
 
-    /// Publish declarative widgets on the host Lock Screen.
+    /// Permits publishing declarative widgets on the host Lock Screen.
     case lockScreenWidget
 
-    /// Publish live declarative forms inside host Settings.
+    /// Permits publishing live declarative forms inside host Settings.
     case settingsForm
 
-    /// Present non-activating floating popover panels via the host.
+    /// Permits presenting non-activating floating popover panels via the host.
     case floatingPopover
 
-    /// Contribute searchable commands or results to the host Launcher.
+    /// Permits contributing searchable commands or results to the host Launcher.
     case launcher
 
-    /// Contribute radial actions to the host Action Ring.
+    /// Permits contributing radial actions to the host Action Ring.
     case actionRing
 
-    /// Expose structured Model Context Protocol (MCP) tools through the host.
+    /// Permits exposing structured Model Context Protocol (MCP) tools through the host.
     case mcpTools
 
-    /// Observe coarse read-only frontmost application metadata (no raw accessibility access).
+    /// Permits observing coarse, read-only frontmost application metadata without raw accessibility access.
     case activeApp
 
-    /// Receive host-multiplexed CPU, memory, and thermal statistics.
+    /// Permits receiving host-multiplexed CPU, memory, and thermal statistics.
     case systemStats
 
-    /// Observe current Focus / Do Not Disturb state.
+    /// Permits observing the current Focus or Do Not Disturb state.
     case focus
 
-    /// Observe current audio output device and mute state.
+    /// Permits observing the current audio output device and mute state.
     case audioDevice
 
-    /// Receive verified external deep-link URL routes targeting this plugin.
+    /// Permits receiving verified external deep-link URL routes targeting this plugin.
     case urlRoutes
 
-    /// Request execution of a named Apple Shortcut via the host.
+    /// Permits requesting execution of a named Apple Shortcut via the host.
     case runShortcuts
 
+    // MARK: - Identifiable
+
+    /// Returns the stable permission identifier matching `rawValue`.
     public var id: String { rawValue }
 
-    /// Short display label for permission disclosure UI.
+    // MARK: - Display Metadata
+
+    /// Returns a short display label suitable for permission disclosure interfaces.
     public var displayName: String {
 
         switch self {
@@ -182,32 +200,48 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
 
 }
 
-/// Modifier keys associated with a `ShortcutDescriptor`.
+// MARK: - Key Modifiers
+
+/// Represents the set of modifier keys associated with a `ShortcutDescriptor`.
 public struct KeyModifiers: OptionSet, Sendable, Hashable {
 
+    // MARK: - Properties
+
+    /// Stores the raw bitmask backing this option set.
     public let rawValue: UInt8
 
+    // MARK: - Initialization
+
+    /// Creates a modifier key set from a raw bitmask.
+    ///
+    /// - Parameter rawValue: Bitmask encoding the active modifier flags.
     public init(rawValue: UInt8) {
 
         self.rawValue = rawValue
 
     }
 
-    /// The Control (⌃) modifier key.
+    // MARK: - Standard Modifiers
+
+    /// Represents the Control (`⌃`) modifier key.
     public static let control = KeyModifiers(rawValue: 1 << 0)
 
-    /// The Option (⌥) modifier key.
+    /// Represents the Option (`⌥`) modifier key.
     public static let option  = KeyModifiers(rawValue: 1 << 1)
 
-    /// The Shift (⇧) modifier key.
+    /// Represents the Shift (`⇧`) modifier key.
     public static let shift   = KeyModifiers(rawValue: 1 << 2)
 
-    /// The Command (⌘) modifier key.
+    /// Represents the Command (`⌘`) modifier key.
     public static let command = KeyModifiers(rawValue: 1 << 3)
 
-    /// Standard macOS modifier glyph string in Apple's canonical order (`⌃⌥⇧⌘`).
+    // MARK: - Formatting
+
+    /// Returns the macOS modifier glyph string in Apple's canonical order (`⌃⌥⇧⌘`).
     public var displaySymbols: String {
 
+        // Apple HIG strictly orders modifier glyphs as Control, Option, Shift, Command;
+        // permuting them even slightly screams "non-native app" to every macOS user.
         var result = ""
         if contains(.control) { result.append("⌃") }
         if contains(.option) { result.append("⌥") }
@@ -220,8 +254,12 @@ public struct KeyModifiers: OptionSet, Sendable, Hashable {
 
 }
 
+// MARK: - KeyModifiers + Codable
+
 extension KeyModifiers: Codable {
 
+    // Serializes as readable string tokens instead of the raw UInt8 bitmask so persisted JSON
+    // manifests stay self-documenting and survive bit-layout changes without turning Command into Control.
     private enum Token: String, Codable {
 
         case control
@@ -231,6 +269,10 @@ extension KeyModifiers: Codable {
 
     }
 
+    /// Decodes a modifier key set from an array of string token names.
+    ///
+    /// - Parameter decoder: Decoder containing an array of modifier token strings.
+    /// - Throws: `DecodingError` if the encoded value is not a valid modifier token list.
     public init(from decoder: any Decoder) throws {
 
         let container = try decoder.singleValueContainer()
@@ -252,6 +294,10 @@ extension KeyModifiers: Codable {
 
     }
 
+    /// Encodes the active modifier keys as an ordered array of string tokens.
+    ///
+    /// - Parameter encoder: Encoder receiving the serialized modifier token array.
+    /// - Throws: `EncodingError` if encoding the single-value container fails.
     public func encode(to encoder: any Encoder) throws {
 
         var tokens: [Token] = []
@@ -267,22 +313,34 @@ extension KeyModifiers: Codable {
 
 }
 
-/// Declarative description of a keyboard shortcut offered by a plugin.
+// MARK: - Shortcut Descriptor
+
+/// Describes a declarative keyboard shortcut offered by a plugin.
 public struct ShortcutDescriptor: Sendable, Hashable, Codable, Identifiable {
 
-    /// Plugin-scoped action identifier invoked when the shortcut triggers.
+    // MARK: - Properties
+
+    /// Identifies the plugin-scoped action invoked when the shortcut triggers.
     public let id: String
 
-    /// Display title shown in Settings or shortcut sheets.
+    /// Displays the shortcut title in Settings or shortcut sheets.
     public let title: String
 
-    /// Primary key equivalent (for example, `"p"`, `"space"`, or `"1"`).
+    /// Specifies the primary key equivalent such as `"p"`, `"space"`, or `"1"`.
     public let key: String
 
-    /// Modifier keys combined with `key`.
+    /// Specifies the modifier keys combined with `key`.
     public let modifiers: KeyModifiers
 
+    // MARK: - Initialization
+
     /// Creates a shortcut descriptor.
+    ///
+    /// - Parameters:
+    ///   - id: Plugin-scoped action identifier triggered by the shortcut.
+    ///   - title: User-facing title shown in Settings.
+    ///   - key: Primary key equivalent string.
+    ///   - modifiers: Modifier keys combined with `key`.
     public init(
         id: String,
         title: String,
@@ -297,7 +355,9 @@ public struct ShortcutDescriptor: Sendable, Hashable, Codable, Identifiable {
 
     }
 
-    /// Formatted macOS shortcut label (for example, `"⌃⌥P"` or `"⌘⇧Space"`).
+    // MARK: - Formatting
+
+    /// Returns a formatted macOS shortcut label such as `"⌃⌥P"` or `"⌘⇧Space"`.
     public var displayString: String {
 
         let formattedKey: String
@@ -316,25 +376,38 @@ public struct ShortcutDescriptor: Sendable, Hashable, Codable, Identifiable {
 
 }
 
-/// Declarative command exposed by a plugin to host command palettes, menus, or quick launchers.
+// MARK: - Plugin Command
+
+/// Describes a declarative command exposed by a plugin to host command palettes, menus, or quick launchers.
 public struct PluginCommand: Sendable, Hashable, Codable, Identifiable {
 
-    /// Plugin-scoped action identifier routed to `MacHooPlugin.handleAction(_:in:)`.
+    // MARK: - Properties
+
+    /// Identifies the plugin-scoped action routed to `MacHooPlugin.handleAction(_:in:)`.
     public let id: String
 
-    /// Primary command label shown to users.
+    /// Displays the primary command label shown to users.
     public let title: String
 
-    /// Optional secondary description for search or subtitles.
+    /// Displays an optional secondary description for search results or subtitles.
     public let subtitle: String?
 
-    /// SF Symbol name displayed alongside the command.
+    /// Specifies the SF Symbol name displayed alongside the command.
     public let symbolName: String
 
-    /// Optional default keyboard shortcut associated with the command.
+    /// Specifies an optional default keyboard shortcut associated with the command.
     public let defaultShortcut: ShortcutDescriptor?
 
+    // MARK: - Initialization
+
     /// Creates a command descriptor.
+    ///
+    /// - Parameters:
+    ///   - id: Plugin-scoped action identifier routed to `MacHooPlugin.handleAction(_:in:)`.
+    ///   - title: Primary command label shown to users.
+    ///   - subtitle: Optional secondary description.
+    ///   - symbolName: SF Symbol name displayed alongside the command.
+    ///   - defaultShortcut: Optional default keyboard shortcut for the command.
     public init(
         id: String,
         title: String,

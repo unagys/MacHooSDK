@@ -1,34 +1,48 @@
 import SwiftUI
 
-/// Presentation tiers supported by notch and Dynamic Island hosts.
+// MARK: - Presentation Tier
+
+/// Defines the visual presentation tiers supported by notch and Dynamic Island hosts.
 public enum NotchPresentationTier: String, CaseIterable, Sendable, Hashable, Codable {
 
-    /// Minimal flanking indicators beside the notch or camera cutout when collapsed.
+    /// Represents minimal flanking indicators beside the notch or camera cutout when collapsed.
     case compact
 
-    /// Transient pill or banner surface for alerts, progress, or status updates.
+    /// Represents a transient pill or banner surface for alerts, progress, or status updates.
     case banner
 
-    /// Full interactive panel opened by the user.
+    /// Represents a full interactive panel opened by the user.
     case expanded
 
 }
 
-/// Scheduling priority used by hosts when multiple activities compete for surface visibility.
+// MARK: - Activity Priority
+
+/// Defines the scheduling priority used by hosts when multiple activities compete for visibility.
 public enum NotchActivityPriority: Int, CaseIterable, Comparable, Sendable, Hashable, Codable {
 
-    /// Background informational indicator.
+    // Raw values leave numeric gaps so future tiers can be inserted without invalidating persisted payloads.
+
+    /// Indicates a background informational indicator.
     case low = 0
 
-    /// Standard ongoing plugin activity.
+    /// Indicates a standard ongoing plugin activity.
     case normal = 50
 
-    /// Active user-initiated session (for example, a timer, call, or recording).
+    /// Indicates an active user-initiated session such as a timer, call, or recording.
     case high = 75
 
-    /// Time-sensitive alert requiring immediate attention.
+    /// Indicates a time-sensitive alert requiring immediate attention.
     case urgent = 100
 
+    // MARK: - Comparable
+
+    /// Compares two activity priorities by their underlying raw priority weight.
+    ///
+    /// - Parameters:
+    ///   - lhs: The left-hand priority to compare.
+    ///   - rhs: The right-hand priority to compare.
+    /// - Returns: `true` when `lhs` has a lower scheduling priority than `rhs`.
     public static func < (lhs: Self, rhs: Self) -> Bool {
 
         lhs.rawValue < rhs.rawValue
@@ -37,103 +51,137 @@ public enum NotchActivityPriority: Int, CaseIterable, Comparable, Sendable, Hash
 
 }
 
-/// Visual chrome hint communicated to the host renderer.
+// MARK: - Activity Style
+
+/// Defines the visual chrome hint communicated to the host renderer.
 public enum NotchActivityStyle: String, CaseIterable, Sendable, Hashable, Codable {
 
-    /// Default neutral dark notch chrome.
+    /// Applies the default neutral dark notch chrome.
     case standard
 
-    /// Accent-tinted styling highlighting an active session.
+    /// Applies accent-tinted styling to highlight an active session.
     case accent
 
-    /// Continuous live telemetry or media style.
+    /// Applies continuous live telemetry or media styling.
     case live
 
-    /// Prominent transient alert presentation.
+    /// Applies prominent transient alert styling.
     case alert
 
 }
 
-/// Lifecycle state of an individual notch activity.
+// MARK: - Activity State
+
+/// Defines the lifecycle state of an individual notch activity.
 public enum NotchActivityState: String, CaseIterable, Sendable, Hashable, Codable {
 
-    /// Currently active and eligible for display.
+    /// Indicates the activity is currently active and eligible for display.
     case active
 
-    /// Temporarily paused while remaining pinned or resumable.
+    /// Indicates the activity is temporarily paused while remaining pinned or resumable.
     case paused
 
-    /// Finished; hosts may show a brief completion banner before clearing.
+    /// Indicates the activity has finished and may show a brief completion banner before clearing.
     case completed
 
-    /// Dismissed and no longer presented.
+    /// Indicates the activity has been dismissed and is no longer presented.
     case dismissed
 
 }
 
-/// Value-type descriptor representing a plugin's live presence across notch and Dynamic Island tiers.
+// MARK: - Notch Activity
+
+/// Describes a plugin's live presence across notch and Dynamic Island presentation tiers.
 ///
 /// Provide declarative `content` for native host rendering and IPC compatibility, or attach custom
 /// SwiftUI `NotchViewSlot` builders for `compactLeading`, `compactTrailing`, `banner`, and `expanded`.
 public struct NotchActivity: Sendable, Identifiable {
 
-    /// Plugin-local identifier unique within the owning plugin.
+    // MARK: - Identity & Classification
+
+    /// Identifies the activity uniquely within its owning plugin.
     public let id: String
 
-    /// Reverse-DNS identifier of the plugin that owns this activity.
+    /// Identifies the owning plugin in reverse-DNS format.
     public let pluginID: String
 
-    /// Display priority relative to competing activities.
+    /// Determines display priority relative to competing activities.
     public var priority: NotchActivityPriority
 
-    /// Visual chrome style hint.
+    /// Hints which visual chrome style the host should apply.
     public var style: NotchActivityStyle
 
-    /// Current activity lifecycle state.
+    /// Reflects the current activity lifecycle state.
     public var state: NotchActivityState
 
-    /// Camera cutout layout preference.
+    /// Specifies how the activity cooperates with a top-center camera cutout.
     public var cameraCutoutLayout: CameraCutoutLayout
 
-    /// Optional declarative content rendered directly or used as a fallback for tiers without custom slots.
+    // MARK: - Content & Custom Slots
+
+    /// Holds optional declarative content rendered natively or used as a fallback for tiers without custom slots.
     public var content: NotchContent?
 
-    /// Explicit presentation tiers requested by this activity.
+    /// Lists the presentation tiers explicitly requested by this activity.
     public var supportedTiers: Set<NotchPresentationTier>
 
-    /// Optional custom SwiftUI view rendered on the leading side of the compact notch or island.
+    /// Holds an optional custom SwiftUI view rendered on the leading side of the compact tier.
     public var compactLeading: NotchViewSlot?
 
-    /// Optional custom SwiftUI view rendered on the trailing side of the compact notch or island.
+    /// Holds an optional custom SwiftUI view rendered on the trailing side of the compact tier.
     public var compactTrailing: NotchViewSlot?
 
-    /// Optional custom SwiftUI view rendered in the transient banner tier.
+    /// Holds an optional custom SwiftUI view rendered in the transient banner tier.
     public var banner: NotchViewSlot?
 
-    /// Optional custom SwiftUI view rendered in the expanded panel tier.
+    /// Holds an optional custom SwiftUI view rendered in the expanded panel tier.
     public var expanded: NotchViewSlot?
 
-    /// Lightweight string metadata attached to the activity.
+    // MARK: - Metadata
+
+    /// Stores lightweight string metadata attached to the activity.
     public var metadata: [String: String]
 
-    /// Timestamp of the latest activity update.
+    /// Records the timestamp of the latest activity update.
     public var updatedAt: Date
 
-    /// Host-unique key scoping `id` to `pluginID` so separate plugins never collide.
+    // MARK: - Computed Properties
+
+    /// Returns a host-unique key scoping `id` to `pluginID` so separate plugins never collide.
     public var qualifiedID: String {
 
+        // Dot-scoping prevents flat host registries from colliding when two unrelated plugins
+        // inevitably both name their lone activity "main" or "timer".
         "\(pluginID).\(id)"
 
     }
 
-    /// `true` when at least one custom SwiftUI `NotchViewSlot` is attached.
+    /// Indicates whether at least one custom SwiftUI `NotchViewSlot` is attached.
     public var hasCustomViews: Bool {
 
         compactLeading != nil || compactTrailing != nil || banner != nil || expanded != nil
 
     }
 
+    // MARK: - Initialization
+
     /// Creates a notch activity descriptor.
+    ///
+    /// - Parameters:
+    ///   - id: Plugin-local identifier unique within the owning plugin.
+    ///   - pluginID: Reverse-DNS identifier of the plugin that owns this activity.
+    ///   - priority: Scheduling priority relative to competing activities.
+    ///   - style: Visual chrome hint communicated to the host renderer.
+    ///   - state: Initial lifecycle state of the activity.
+    ///   - cameraCutoutLayout: Placement policy relative to a top-center camera cutout.
+    ///   - content: Optional declarative content for native host rendering and IPC fallback.
+    ///   - supportedTiers: Presentation tiers this activity can occupy.
+    ///   - compactLeading: Optional custom view slot for the compact leading region.
+    ///   - compactTrailing: Optional custom view slot for the compact trailing region.
+    ///   - banner: Optional custom view slot for the transient banner tier.
+    ///   - expanded: Optional custom view slot for the expanded panel tier.
+    ///   - metadata: Auxiliary key-value metadata attached to the activity.
+    ///   - updatedAt: Timestamp of the most recent update.
     public init(
         id: String,
         pluginID: String,
@@ -168,11 +216,20 @@ public struct NotchActivity: Sendable, Identifiable {
 
     }
 
+    // MARK: - Slot Builders
+
     /// Returns a copy with a custom SwiftUI view attached to the compact leading slot.
+    ///
+    /// Automatically inserts `.compact` into `supportedTiers`.
+    ///
+    /// - Parameter view: Main-actor SwiftUI view builder for the compact leading region.
+    /// - Returns: A copy of the activity with `compactLeading` populated.
     public func compactLeading<Content: View>(
         @ViewBuilder _ view: @escaping @MainActor @Sendable () -> Content
     ) -> Self {
 
+        // Auto-enabling the tier prevents the classic "attached a view, forgot supportedTiers,
+        // stared at an empty notch for forty minutes" debugging loop.
         var copy = self
         copy.compactLeading = NotchViewSlot(view)
         copy.supportedTiers.insert(.compact)
@@ -182,6 +239,11 @@ public struct NotchActivity: Sendable, Identifiable {
     }
 
     /// Returns a copy with a custom SwiftUI view attached to the compact trailing slot.
+    ///
+    /// Automatically inserts `.compact` into `supportedTiers`.
+    ///
+    /// - Parameter view: Main-actor SwiftUI view builder for the compact trailing region.
+    /// - Returns: A copy of the activity with `compactTrailing` populated.
     public func compactTrailing<Content: View>(
         @ViewBuilder _ view: @escaping @MainActor @Sendable () -> Content
     ) -> Self {
@@ -195,6 +257,11 @@ public struct NotchActivity: Sendable, Identifiable {
     }
 
     /// Returns a copy with a custom SwiftUI view attached to the transient banner slot.
+    ///
+    /// Automatically inserts `.banner` into `supportedTiers`.
+    ///
+    /// - Parameter view: Main-actor SwiftUI view builder for the banner surface.
+    /// - Returns: A copy of the activity with `banner` populated.
     public func banner<Content: View>(
         @ViewBuilder _ view: @escaping @MainActor @Sendable () -> Content
     ) -> Self {
@@ -208,6 +275,11 @@ public struct NotchActivity: Sendable, Identifiable {
     }
 
     /// Returns a copy with a custom SwiftUI view attached to the expanded panel slot.
+    ///
+    /// Automatically inserts `.expanded` into `supportedTiers`.
+    ///
+    /// - Parameter view: Main-actor SwiftUI view builder for the expanded panel.
+    /// - Returns: A copy of the activity with `expanded` populated.
     public func expanded<Content: View>(
         @ViewBuilder _ view: @escaping @MainActor @Sendable () -> Content
     ) -> Self {
@@ -220,7 +292,12 @@ public struct NotchActivity: Sendable, Identifiable {
 
     }
 
+    // MARK: - Validation
+
     /// Validates required identifiers, presentation tiers, and declarative content bounds.
+    ///
+    /// - Throws: `MacHooError.invalidActivity` when identifiers, tiers, or content are invalid, or
+    ///   `MacHooError.invalidManifest` when `pluginID` is not a valid reverse-DNS identifier.
     public func validate() throws(MacHooError) {
 
         if id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -237,6 +314,7 @@ public struct NotchActivity: Sendable, Identifiable {
 
         }
 
+        // Rejecting content-less shells upfront keeps the host from allocating window chrome for an empty box.
         if content == nil && !hasCustomViews {
 
             throw .invalidActivity(

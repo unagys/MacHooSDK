@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+
+- **Modular `MacHooUI` Product:** Split `MacHooUI` into a standalone SwiftPM library target and product (`Sources/MacHooUI/`) re-exported automatically by `MacHooSDK` (`@_exported import MacHooUI`) with zero source breaks for existing plugins.
+- **14 Rich Declarative UI v2 Nodes:** Added `.keyed`, `.liveTimer`, `.waveform`, `.activityRings`, `.appIcon`, `.filePreview`, `.grid`, `.segmented`, `.disclosure`, `.secureField`, `.textArea`, `.stepper`, `.markdown`, and `.copyableCode` with strict bounded validation (`MacHooUIValidationLimits`) and semantic `MacHooColorToken` support.
+- **Atomic Keyed `surface.patch`:** Added `MacHooNodePatch`, `MacHooViewNode.applying(patches:)`, `SurfacePatchPayload`, and `SurfacePublishingCapability.patchSurface(_:)` so plugins can surgically update keyed subtrees over IPC without tearing down scroll position, focus, or surface incarnation.
+- **Generic `MacHooTemplates`:** Added reusable high-level builders (`metricCard`, `mediaWidget`, `statusBanner`, `transferCard`, `quickActionGrid`, `settingsSection`, `verificationCodeCard`).
+- **Complete Swift-DocC Coverage:** Updated all 57 Swift files across every product, example, and test suite with Apple-grade `///` Swift-DocC API documentation, `// MARK: -` navigation, and explicit technical invariant/safety notes.
+
 ## 1.0.1
 
 - Added explicit typed `PluginPermission` cases for every declarative interactive host surface: `.expandedPanel`, `.lockScreenWidget`, `.settingsForm`, and `.floatingPopover`, ensuring `.machooext` manifests can request exact per-surface host grants cleanly under default-deny hosts.

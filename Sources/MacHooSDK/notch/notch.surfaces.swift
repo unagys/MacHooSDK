@@ -1,42 +1,59 @@
 import Foundation
 
-/// Placement level requested by a standalone overlay surface (for example, a lock screen or HUD).
+// MARK: - Overlay Surface Level
+
+/// Defines the window elevation tier requested by a standalone overlay surface.
 public enum OverlaySurfaceLevel: String, CaseIterable, Sendable, Hashable, Codable {
 
-    /// Standard floating utility panel above normal application windows.
+    /// Positions a standard floating utility panel above normal application windows.
     case floating
 
-    /// Status-level transient HUD overlay.
+    /// Positions a status-level transient HUD overlay.
     case statusHUD
 
-    /// Full-screen lock or ambient overlay managed across displays.
+    /// Positions a full-screen lock or ambient overlay managed across displays.
     case lockOverlay
 
 }
 
-/// Declarative contract for plugins that present standalone windows or full-screen overlays
-/// alongside notch activities (for example, custom lock screens, teleprompters, or floating HUDs).
+// MARK: - Overlay Surface Descriptor
+
+/// Declares a standalone window or full-screen overlay presented by a plugin alongside notch activities.
+///
+/// Use this descriptor for surfaces such as custom lock screens, teleprompters, or floating HUDs.
 public struct OverlaySurfaceDescriptor: Sendable, Hashable, Codable, Identifiable {
 
-    /// Plugin-local surface identifier.
+    // MARK: - Properties
+
+    /// Identifies the overlay surface within its owning plugin.
     public let id: String
 
-    /// Reverse-DNS identifier of the owning plugin.
+    /// Identifies the owning plugin in reverse-DNS format.
     public let pluginID: String
 
-    /// Display title for debugging and accessibility.
+    /// Provides a display title used for debugging and accessibility.
     public let title: String
 
-    /// Desired window elevation tier.
+    /// Specifies the desired window elevation tier.
     public let level: OverlaySurfaceLevel
 
-    /// Whether the surface should span all connected displays or follow the active display.
+    /// Indicates whether the surface spans all connected displays or follows the active display.
     public let spansAllDisplays: Bool
 
-    /// Whether the host should tear down GPU/backing surfaces automatically when displays sleep.
+    /// Indicates whether the host releases GPU and backing surfaces automatically when displays sleep.
     public let releaseOnDisplaySleep: Bool
 
+    // MARK: - Initialization
+
     /// Creates an overlay surface descriptor.
+    ///
+    /// - Parameters:
+    ///   - id: Plugin-local surface identifier.
+    ///   - pluginID: Reverse-DNS identifier of the owning plugin.
+    ///   - title: Display title for debugging and accessibility.
+    ///   - level: Desired window elevation tier.
+    ///   - spansAllDisplays: `true` to span all connected displays; `false` to follow the active display.
+    ///   - releaseOnDisplaySleep: `true` to tear down backing stores automatically on display sleep.
     public init(
         id: String,
         pluginID: String,
@@ -46,6 +63,9 @@ public struct OverlaySurfaceDescriptor: Sendable, Hashable, Codable, Identifiabl
         releaseOnDisplaySleep: Bool = true
     ) {
 
+        // WARNING: releaseOnDisplaySleep defaults to true for a reason — keeping full-screen
+        // CAMetalLayer / NSWindow backing stores alive while the lid is shut burns idle RAM
+        // and wakes WindowServer for an audience of zero.
         self.id                    = id
         self.pluginID              = pluginID
         self.title                 = title
@@ -57,45 +77,61 @@ public struct OverlaySurfaceDescriptor: Sendable, Hashable, Codable, Identifiabl
 
 }
 
-/// Size family for plugin widgets presented in host launchers or lock overlays.
+// MARK: - Widget Surface Family
+
+/// Defines the size family for plugin widgets presented in host launchers or lock overlays.
 public enum WidgetSurfaceFamily: String, CaseIterable, Sendable, Hashable, Codable {
 
-    /// Compact inline strip or badge widget.
+    /// Represents a compact inline strip or badge widget.
     case inline
 
-    /// Small square tile widget.
+    /// Represents a small square tile widget.
     case small
 
-    /// Medium horizontal card widget.
+    /// Represents a medium horizontal card widget.
     case medium
 
-    /// Large panel widget.
+    /// Represents a large panel widget.
     case large
 
 }
 
-/// Declarative descriptor for a reusable plugin widget hosted in launchers or overlays.
+// MARK: - Widget Surface Descriptor
+
+/// Describes a reusable plugin widget hosted in launchers or overlays.
 public struct WidgetSurfaceDescriptor: Sendable, Hashable, Codable, Identifiable {
 
-    /// Plugin-local widget identifier.
+    // MARK: - Properties
+
+    /// Identifies the widget within its owning plugin.
     public let id: String
 
-    /// Reverse-DNS identifier of the owning plugin.
+    /// Identifies the owning plugin in reverse-DNS format.
     public let pluginID: String
 
-    /// Display title shown in widget pickers.
+    /// Displays the widget title in pickers.
     public let title: String
 
-    /// Short description of the widget.
+    /// Summarizes the widget's purpose concisely.
     public let summary: String
 
-    /// SF Symbol representing the widget in pickers.
+    /// Specifies the SF Symbol representing the widget in pickers.
     public let symbolName: String
 
-    /// Supported widget size families.
+    /// Lists the widget size families supported by this widget.
     public let supportedFamilies: [WidgetSurfaceFamily]
 
+    // MARK: - Initialization
+
     /// Creates a widget surface descriptor.
+    ///
+    /// - Parameters:
+    ///   - id: Plugin-local widget identifier.
+    ///   - pluginID: Reverse-DNS identifier of the owning plugin.
+    ///   - title: Display title shown in widget pickers.
+    ///   - summary: Short description of the widget.
+    ///   - symbolName: SF Symbol name shown in pickers.
+    ///   - supportedFamilies: Size families supported by the widget.
     public init(
         id: String,
         pluginID: String,

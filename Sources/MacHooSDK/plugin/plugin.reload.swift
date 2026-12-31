@@ -1,21 +1,33 @@
 import Foundation
 
-/// Serializable snapshot captured before a live plugin hot-swap and handed to the replacement instance.
+// MARK: - Plugin Reload Envelope
+
+/// Wraps a serializable state snapshot captured before a live plugin hot-swap and handed to the replacement instance.
 public struct PluginReloadEnvelope: Sendable, Hashable, Codable {
 
-    /// Reverse-DNS identifier of the plugin that produced `payload`.
+    // MARK: - Properties
+
+    /// Identifies the plugin in reverse-DNS format that produced `payload`.
     public let pluginID: String
 
-    /// Monotonically increasing reload generation assigned by the host or dev runner.
+    /// Records the monotonically increasing reload generation assigned by the host or dev runner.
     public let generation: UInt64
 
-    /// Timestamp when the reload snapshot was captured.
+    /// Records the timestamp when the reload snapshot was captured.
     public let capturedAt: Date
 
-    /// Opaque plugin-defined state bytes returned by `MacHooPlugin.captureReloadState()`.
+    /// Holds opaque plugin-defined state bytes returned by `MacHooPlugin.captureReloadState()`.
     public let payload: Data
 
+    // MARK: - Initialization
+
     /// Creates a reload envelope.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Reverse-DNS identifier of the owning plugin.
+    ///   - generation: Monotonically increasing reload generation counter.
+    ///   - capturedAt: Timestamp when the snapshot was captured.
+    ///   - payload: Opaque state bytes serialized by the plugin.
     public init(
         pluginID: String,
         generation: UInt64,
@@ -32,22 +44,34 @@ public struct PluginReloadEnvelope: Sendable, Hashable, Codable {
 
 }
 
-/// Summary returned after `MacHooRegistry.hotSwap(pluginID:with:)` replaces a live plugin in place.
+// MARK: - Plugin Hot-Swap Result
+
+/// Summarizes the outcome after `MacHooRegistry.hotSwap(pluginID:with:)` replaces a live plugin in place.
 public struct PluginHotSwapResult: Sendable, Hashable {
 
-    /// Identifier of the swapped plugin.
+    // MARK: - Properties
+
+    /// Identifies the swapped plugin in reverse-DNS format.
     public let pluginID: String
 
-    /// New reload generation after the swap completed.
+    /// Reports the new reload generation after the swap completed.
     public let generation: UInt64
 
-    /// `true` when non-empty reload state was captured from the old instance and restored into the new one.
+    /// Indicates whether non-empty reload state was captured from the old instance and restored into the replacement.
     public let restoredState: Bool
 
-    /// Number of active activities published by the replacement plugin immediately after activation.
+    /// Reports the number of active activities published by the replacement plugin immediately after activation.
     public let activeActivityCount: Int
 
+    // MARK: - Initialization
+
     /// Creates a hot-swap summary.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Reverse-DNS identifier of the swapped plugin.
+    ///   - generation: New reload generation after the swap completed.
+    ///   - restoredState: `true` if captured state was restored into the replacement instance.
+    ///   - activeActivityCount: Number of active activities published right after activation.
     public init(
         pluginID: String,
         generation: UInt64,
@@ -64,12 +88,25 @@ public struct PluginHotSwapResult: Sendable, Hashable {
 
 }
 
-/// Atomic file-based handoff store for preserving plugin state across out-of-process hot-reloads.
+// MARK: - Reload State Store
+
+/// Provides an atomic file-based handoff store for preserving plugin state across out-of-process hot reloads.
 public enum PluginReloadStateStore {
 
-    /// Writes `envelope` atomically with user-only (`0600`) permissions.
+    // MARK: - Persistence
+
+    /// Writes `envelope` atomically to `url` with user-only (`0600`) file permissions.
+    ///
+    /// - Parameters:
+    ///   - envelope: Reload envelope to serialize and persist.
+    ///   - url: Destination file URL for the handoff snapshot.
+    /// - Throws: Encoding or filesystem errors if creating the directory, encoding JSON, or swapping files fails.
     public static func write(_ envelope: PluginReloadEnvelope, to url: URL) throws {
 
+        // SAFETY: Stage inside a 0o700 sibling directory and tighten the temporary file to 0o600
+        // before swapping into place. Plain Data.write(options: .atomic) honors the process umask
+        // (usually 0644), which briefly exposes plugin state on disk before chmod runs; keeping the
+        // temp file next to `url` also guarantees rename/replace stays on the same filesystem.
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(
             at: directory,
@@ -97,7 +134,14 @@ public enum PluginReloadStateStore {
 
     }
 
-    /// Reads and validates an envelope for `expectedPluginID`, optionally removing the handoff file.
+    /// Reads and validates a reload envelope for `expectedPluginID`, optionally deleting the handoff file.
+    ///
+    /// - Parameters:
+    ///   - url: File URL of the persisted handoff snapshot.
+    ///   - expectedPluginID: Reverse-DNS identifier that must match `envelope.pluginID`.
+    ///   - consume: `true` to remove the handoff file after successful validation; `false` to preserve it.
+    /// - Returns: The validated `PluginReloadEnvelope`, or `nil` when no file exists at `url`.
+    /// - Throws: `MacHooError.reloadStateInvalid` if decoding fails or the plugin identifier does not match, or an I/O error if reading fails.
     public static func read(
         from url: URL,
         expectedPluginID: String,
@@ -125,6 +169,8 @@ public enum PluginReloadStateStore {
 
         }
 
+        // WARNING: Validate pluginID *before* consuming the file so a misrouted reader cannot
+        // silently unlink another plugin's pending hot-reload snapshot.
         guard envelope.pluginID == expectedPluginID else {
 
             throw MacHooError.reloadStateInvalid(

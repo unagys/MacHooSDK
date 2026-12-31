@@ -2,14 +2,19 @@ import Foundation
 import MacHooSDK
 import Testing
 
+/// Verifies `MacHooProtocolVersion` checks, `MacHooWireMessage` NDJSON codecs, and `MacHooURLRoute` parsing.
 @Suite("Out-of-Process IPC Wire Protocol & URL Routes")
 struct WireProtocolTests {
+
+    // MARK: - Tests
 
     @Test("MacHooProtocolVersion parses strings and evaluates compatibility rules")
     func protocolVersionCompatibility() {
 
         let host = MacHooProtocolVersion(major: 1, minor: 2, patch: 0)
 
+        // Clients may lag on minor or lead on patch, but a higher minor or different major risks
+        // wire cases this host cannot decode; leading zeros are rejected per strict SemVer.
         #expect(MacHooProtocolVersion("1.0.0")?.isCompatible(with: host) == true)
         #expect(MacHooProtocolVersion("1.2.9")?.isCompatible(with: host) == true)
         #expect(MacHooProtocolVersion("1.3.0")?.isCompatible(with: host) == false)
@@ -27,6 +32,9 @@ struct WireProtocolTests {
     func wireMessagesRoundTrip() throws {
 
         let codec     = MacHooWireCodec(hostVersion: .current)
+        // WARNING: `MacHooWireCodec` encodes dates with `.iso8601`, which truncates fractional
+        // seconds. Using `Date()` here fails round-trip equality by sub-second drift, so pin to
+        // a whole-second Unix timestamp.
         let fixedDate = Date(timeIntervalSince1970: 1_760_000_000)
 
         let activity = NotchActivity(
@@ -103,6 +111,8 @@ struct WireProtocolTests {
             let line    = try codec.encodeLine(message)
             let decoded = try codec.decode(line)
 
+            // NDJSON framing requires a trailing LF (`0x0A`) so the socket line reader can split
+            // frames cleanly across arbitrary `read()` chunk boundaries.
             #expect(line.last == 0x0A)
             #expect(decoded == message)
 
@@ -112,7 +122,7 @@ struct WireProtocolTests {
         let reconstructed = try upsertPayload.makeActivity(updatedAt: fixedDate)
 
         #expect(jsonString.contains("\"type\":\"activity.upsert\""))
-        #expect(jsonString.contains("\"protocolVersion\":\"1.0.0\""))
+        #expect(jsonString.contains("\"protocolVersion\":\"\(MacHooProtocolVersion.current)\""))
         #expect(reconstructed.qualifiedID == "dev.example.ci.build")
         #expect(reconstructed.content == activity.content)
         #expect(reconstructed.cameraCutoutLayout == .belowCamera)
@@ -142,6 +152,8 @@ struct WireProtocolTests {
             _ = try hostCodec.decode(data)
         }
 
+        // Diagnostic escape hatch: bypassing version gating lets callers pull `requestID` off
+        // an incompatible frame to send a correlated `.unsupportedVersion` error reply.
         let inspected = try hostCodec.decode(data, validateVersion: false)
         #expect(inspected.requestID == "future-1")
 
@@ -173,6 +185,8 @@ struct WireProtocolTests {
             _ = try MacHooURLRoute.parse(customURL, expectedScheme: "machoo")
         }
 
+        // SAFETY: `?activity=` is reserved on the wire for `activityID`; letting arbitrary action
+        // parameters reuse that key would silently spoof or collide with the target activity.
         let reservedParamRoute = MacHooURLRoute.action(
             PluginAction(
                 pluginID: "dev.machoo.example.pomodoro",
@@ -190,6 +204,8 @@ struct WireProtocolTests {
     @Test("External client JSON payload matches documented wire schema")
     func externalClientJSONDecodesAndValidates() throws {
 
+        // Hand-written JSON pins the cross-language wire contract (`type` tag, numeric priority,
+        // ISO-8601 timestamp) so Swift-only `Codable` refactors cannot quietly break external clients.
         let json = """
         {
           "protocolVersion": "1.0.0",

@@ -1,41 +1,55 @@
 import Foundation
 import Observation
 
-/// Lifecycle status of a plugin registered in `MacHooRegistry`.
+// MARK: - Plugin Lifecycle Types
+
+/// Describes the lifecycle status of a plugin registered in `MacHooRegistry`.
 public enum PluginLifecycleState: String, CaseIterable, Sendable, Hashable, Codable {
 
-    /// Registered and validated, but currently disabled.
+    /// The plugin passed manifest validation and is registered, but is currently disabled.
     case registered
 
-    /// Enabled and activated via `MacHooPlugin.activate(in:)`.
+    /// The plugin is enabled and completed `MacHooPlugin.activate(in:)`.
     case active
 
-    /// Activation threw an error; any partially published activities were rolled back.
+    /// Activation threw an error and any partially published activities were rolled back.
     case failed
 
 }
 
-/// Immutable summary snapshot of a registered plugin exposed by `MacHooRegistry`.
+/// Represents an immutable summary snapshot of a registered plugin exposed by `MacHooRegistry`.
 public struct RegisteredPluginInfo: Sendable, Hashable, Identifiable {
 
-    /// Validated plugin manifest.
+    // MARK: - Properties
+
+    /// The validated plugin manifest.
     public let manifest: PluginManifest
 
-    /// Current lifecycle state in the registry.
+    /// The current lifecycle state in the registry.
     public let state: PluginLifecycleState
 
-    /// Commands exposed by the plugin.
+    /// The commands exposed by the plugin.
     public let commands: [PluginCommand]
 
-    /// Shortcuts offered by the plugin.
+    /// The keyboard shortcuts offered by the plugin.
     public let shortcuts: [ShortcutDescriptor]
 
-    /// Whether the plugin supplies a Settings page.
+    /// Indicates whether the plugin supplies a Settings page.
     public let hasSettingsPage: Bool
 
+    /// The stable identifier matching `manifest.id`.
     public var id: String { manifest.id }
 
-    /// Creates a plugin info snapshot.
+    // MARK: - Lifecycle
+
+    /// Creates an immutable plugin summary snapshot.
+    ///
+    /// - Parameters:
+    ///   - manifest: The validated plugin manifest.
+    ///   - state: The plugin's current lifecycle state.
+    ///   - commands: The commands exported by the plugin.
+    ///   - shortcuts: The shortcut descriptors exported by the plugin.
+    ///   - hasSettingsPage: `true` if the plugin provides a Settings page.
     public init(
         manifest: PluginManifest,
         state: PluginLifecycleState,
@@ -54,31 +68,39 @@ public struct RegisteredPluginInfo: Sendable, Hashable, Identifiable {
 
 }
 
-/// Host-side registry managing plugin validation, lifecycle transitions, scoped contexts,
-/// activity ownership, and action routing.
+// MARK: - Plugin Registry
+
+/// Manages in-process plugin validation, lifecycle transitions, scoped contexts, activity ownership,
+/// and action routing on the host.
 @MainActor
 @Observable
 public final class MacHooRegistry {
 
-    /// Snapshot of all registered plugins in registration order.
+    // MARK: - Observable State
+
+    /// The snapshot of all registered plugins in registration order.
     public private(set) var pluginInfos: [RegisteredPluginInfo] = []
 
-    /// Active notch activities across all enabled plugins, sorted by priority and recency.
+    /// The active notch activities across all enabled plugins, sorted by priority and recency.
     public private(set) var activeActivities: [NotchActivity] = []
 
-    /// Active host display surface environment shared with all scoped plugin contexts.
+    /// The active host display surface environment shared with all scoped plugin contexts.
     public var environment: HostEnvironmentInfo
 
-    /// Monotonically increasing counter incremented on every live hot-swap so SwiftUI hosts redraw cleanly.
+    /// The monotonically increasing counter incremented on every live hot-swap so SwiftUI hosts redraw cleanly.
     public private(set) var reloadGeneration: UInt64 = 0
 
-    /// Host capabilities exposed to all registered plugins.
+    // MARK: - Capabilities & Signals
+
+    /// The host capabilities exposed to all registered plugins.
     @ObservationIgnored
     public let capabilities: any HostCapabilities
 
-    /// Signal emitted whenever `activeActivities` changes.
+    /// Emits whenever `activeActivities` changes.
     @ObservationIgnored
     public let onActivitiesChanged = MacHooSignal<[NotchActivity]>()
+
+    // MARK: - Private Storage
 
     @ObservationIgnored
     private var entries: [String: PluginEntry] = [:]
@@ -95,7 +117,15 @@ public final class MacHooRegistry {
     @ObservationIgnored
     private let onOutboundAction: (@MainActor (PluginAction) async throws -> Void)?
 
+    // MARK: - Lifecycle
+
     /// Creates a host plugin registry with injectable storage, capabilities, and optional outbound action routing.
+    ///
+    /// - Parameters:
+    ///   - environment: The initial display and appearance metadata exposed to plugins.
+    ///   - capabilities: The host capability bundle injected into every scoped context.
+    ///   - storageFactory: A closure producing an isolated `PluginStorage` per plugin identifier.
+    ///   - onOutboundAction: An optional host callback handling actions dispatched by plugins.
     public init(
         environment: HostEnvironmentInfo = .default,
         capabilities: any HostCapabilities = DefaultHostCapabilities(),
@@ -112,7 +142,14 @@ public final class MacHooRegistry {
 
     }
 
-    /// Validates and registers a plugin without activating it yet.
+    // MARK: - Registration & Lifecycle Management
+
+    /// Validates and registers a plugin without activating it.
+    ///
+    /// - Parameter plugin: The plugin instance to register.
+    ///
+    /// - Throws: `MacHooError.duplicatePluginID` if another plugin with the same manifest identifier
+    ///   is already registered, or a validation error from `PluginManifest.validate()`.
     public func register(_ plugin: any MacHooPlugin) throws {
 
         let manifest = plugin.manifest
@@ -141,10 +178,15 @@ public final class MacHooRegistry {
 
     }
 
-    /// Enables a registered plugin and invokes `activate(in:)`, coalescing concurrent calls.
+    /// Enables a registered plugin and invokes `activate(in:)`, coalescing concurrent enable calls.
     ///
-    /// If activation throws, any activities published before failure are dismissed and the plugin
+    /// If activation throws, any activities published prior to failure are dismissed and the plugin
     /// transitions to `.failed`.
+    ///
+    /// - Parameter pluginID: The reverse-DNS identifier of the registered plugin to enable.
+    ///
+    /// - Throws: `MacHooError.pluginNotFound` if `pluginID` is not registered, or any error thrown
+    ///   by `MacHooPlugin.activate(in:)`.
     public func enable(pluginID: String) async throws {
 
         guard let entry = entries[pluginID] else {
@@ -155,6 +197,8 @@ public final class MacHooRegistry {
 
         if entry.state == .active { return }
 
+        // Coalesce concurrent callers onto the in-flight Task; otherwise two UI clicks across an
+        // await boundary invoke activate(in:) twice and double-register every signal subscription.
         if let inFlight = entry.activationTask {
 
             try await inFlight.value
@@ -163,7 +207,9 @@ public final class MacHooRegistry {
 
         }
 
-        // Generation guards against disable/unregister racing while activate(in:) is suspended.
+        // Classic async ABA guard: disable(), unregister(), or hotSwap() can mutate entries[pluginID]
+        // while activate(in:) is suspended. Re-check the generation token after resume so a stale
+        // activation cannot resurrect a dead entry or stomp a freshly hot-swapped replacement.
         entry.generation &+= 1
         let expectedGeneration = entry.generation
         let plugin             = entry.plugin
@@ -192,6 +238,8 @@ public final class MacHooRegistry {
 
         } catch {
 
+            // Scrub anything published before the throw so a half-booted plugin does not strand
+            // zombie activities on screen forever.
             dismissAllActivities(for: pluginID)
 
             if let current = entries[pluginID], current.generation == expectedGeneration {
@@ -209,6 +257,10 @@ public final class MacHooRegistry {
     }
 
     /// Disables an active plugin, invokes `deactivate()`, and dismisses all of its activities.
+    ///
+    /// - Parameter pluginID: The reverse-DNS identifier of the registered plugin to disable.
+    ///
+    /// - Throws: `MacHooError.pluginNotFound` if `pluginID` is not registered.
     public func disable(pluginID: String) async throws {
 
         guard let entry = entries[pluginID] else {
@@ -239,7 +291,11 @@ public final class MacHooRegistry {
 
     }
 
-    /// Disables (if active) and removes a registered plugin from the registry.
+    /// Disables a plugin if active and removes it from the registry.
+    ///
+    /// - Parameter pluginID: The reverse-DNS identifier of the plugin to remove.
+    ///
+    /// - Throws: `MacHooError.pluginNotFound` if `pluginID` is not registered.
     public func unregister(pluginID: String) async throws {
 
         guard entries[pluginID] != nil else {
@@ -255,8 +311,19 @@ public final class MacHooRegistry {
 
     }
 
-    /// Replaces a registered plugin in place without restarting the host, preserving scoped storage
-    /// and transferring ephemeral state via `captureReloadState()` / `restoreReloadState(_:in:)`.
+    /// Replaces a registered plugin in place without restarting the host.
+    ///
+    /// Preserves the existing scoped `PluginStorage` instance and transfers ephemeral state via
+    /// `captureReloadState()` and `restoreReloadState(_:in:)` when the replaced plugin was active.
+    ///
+    /// - Parameters:
+    ///   - pluginID: The reverse-DNS identifier of the registered plugin to replace.
+    ///   - replacement: The new plugin instance whose manifest identifier must match `pluginID`.
+    ///
+    /// - Returns: A `PluginHotSwapResult` describing the updated generation and restoration outcome.
+    ///
+    /// - Throws: `MacHooError.pluginIDMismatch`, `MacHooError.pluginNotFound`, or any validation
+    ///   or activation error thrown by `replacement`.
     @discardableResult
     public func hotSwap(
         pluginID: String,
@@ -279,8 +346,10 @@ public final class MacHooRegistry {
 
         let wasActive     = existing.state == .active
         let capturedState = wasActive ? existing.plugin.captureReloadState() : nil
+        // Reuse the exact storage handle so persistent state survives the swap untouched.
         let storage       = existing.context.storage
 
+        // Bump generation and cancel any pending enable() before suspending on deactivate().
         existing.generation &+= 1
         existing.activationTask?.cancel()
         existing.activationTask = nil
@@ -337,6 +406,7 @@ public final class MacHooRegistry {
     /// and empties the registry.
     public func tearDownAll() async {
 
+        // Snapshot reverse order before awaiting deactivate() so reentrant mutations cannot scramble LIFO teardown.
         let orderedIDs = Array(registrationOrder.reversed())
 
         for pluginID in orderedIDs {
@@ -367,28 +437,46 @@ public final class MacHooRegistry {
 
     }
 
-    /// Returns the registered plugin instance matching `id`, if present.
+    // MARK: - Queries
+
+    /// Returns the registered plugin instance matching `id`, or `nil` if not registered.
+    ///
+    /// - Parameter id: The reverse-DNS plugin identifier to look up.
+    ///
+    /// - Returns: The registered `MacHooPlugin`, or `nil`.
     public func plugin(id: String) -> (any MacHooPlugin)? {
 
         entries[id]?.plugin
 
     }
 
-    /// Returns the manifest for `pluginID`, if registered.
+    /// Returns the manifest for `pluginID`, or `nil` if not registered.
+    ///
+    /// - Parameter pluginID: The reverse-DNS plugin identifier to look up.
+    ///
+    /// - Returns: The plugin's `PluginManifest`, or `nil`.
     public func manifest(for pluginID: String) -> PluginManifest? {
 
         entries[pluginID]?.plugin.manifest
 
     }
 
-    /// Returns the lifecycle state for `pluginID`, if registered.
+    /// Returns the current lifecycle state for `pluginID`, or `nil` if not registered.
+    ///
+    /// - Parameter pluginID: The reverse-DNS plugin identifier to look up.
+    ///
+    /// - Returns: The plugin's `PluginLifecycleState`, or `nil`.
     public func state(for pluginID: String) -> PluginLifecycleState? {
 
         entries[pluginID]?.state
 
     }
 
-    /// Returns `true` when `pluginID` is registered and currently active.
+    /// Returns `true` when `pluginID` is registered and currently in the `.active` state.
+    ///
+    /// - Parameter pluginID: The reverse-DNS plugin identifier to inspect.
+    ///
+    /// - Returns: `true` if the plugin is enabled and active; otherwise `false`.
     public func isEnabled(pluginID: String) -> Bool {
 
         entries[pluginID]?.state == .active
@@ -396,6 +484,10 @@ public final class MacHooRegistry {
     }
 
     /// Returns registered plugin manifests belonging to `category` in registration order.
+    ///
+    /// - Parameter category: The category filter to match against each manifest.
+    ///
+    /// - Returns: Matching `PluginManifest` values in registration order.
     public func plugins(in category: PluginCategory) -> [PluginManifest] {
 
         registrationOrder.compactMap { id in
@@ -407,7 +499,11 @@ public final class MacHooRegistry {
 
     }
 
-    /// Returns commands exposed by plugins, defaulting to active plugins only.
+    /// Returns commands exposed by registered plugins.
+    ///
+    /// - Parameter includeDisabled: Pass `true` to include commands from non-active plugins; defaults to `false`.
+    ///
+    /// - Returns: Pairs of owning plugin identifier and `PluginCommand` in registration order.
     public func allCommands(includeDisabled: Bool = false) -> [(pluginID: String, command: PluginCommand)] {
 
         registrationOrder.flatMap { id -> [(pluginID: String, command: PluginCommand)] in
@@ -419,7 +515,11 @@ public final class MacHooRegistry {
 
     }
 
-    /// Returns keyboard shortcuts offered by plugins, defaulting to active plugins only.
+    /// Returns keyboard shortcuts offered by registered plugins.
+    ///
+    /// - Parameter includeDisabled: Pass `true` to include shortcuts from non-active plugins; defaults to `false`.
+    ///
+    /// - Returns: Pairs of owning plugin identifier and `ShortcutDescriptor` in registration order.
     public func allShortcuts(includeDisabled: Bool = false) -> [(pluginID: String, shortcut: ShortcutDescriptor)] {
 
         registrationOrder.flatMap { id -> [(pluginID: String, shortcut: ShortcutDescriptor)] in
@@ -431,7 +531,11 @@ public final class MacHooRegistry {
 
     }
 
-    /// Returns Settings pages supplied by plugins, defaulting to active plugins only.
+    /// Returns Settings pages supplied by registered plugins.
+    ///
+    /// - Parameter includeDisabled: Pass `true` to include Settings pages from non-active plugins; defaults to `false`.
+    ///
+    /// - Returns: Pairs of owning plugin identifier and `SettingsPage` in registration order.
     public func allSettingsPages(includeDisabled: Bool = false) -> [(pluginID: String, page: SettingsPage)] {
 
         registrationOrder.compactMap { id in
@@ -447,7 +551,11 @@ public final class MacHooRegistry {
 
     }
 
-    /// Returns the scoped `PluginStorage` assigned to `pluginID`, if registered.
+    /// Returns the scoped `PluginStorage` assigned to `pluginID`, or `nil` if not registered.
+    ///
+    /// - Parameter pluginID: The reverse-DNS plugin identifier to look up.
+    ///
+    /// - Returns: The plugin's isolated `PluginStorage`, or `nil`.
     public func storage(for pluginID: String) -> (any PluginStorage)? {
 
         entries[pluginID]?.context.storage
@@ -455,20 +563,37 @@ public final class MacHooRegistry {
     }
 
     /// Returns active activities owned by `pluginID`, sorted by priority and recency.
+    ///
+    /// - Parameter pluginID: The reverse-DNS plugin identifier to filter by.
+    ///
+    /// - Returns: Active `NotchActivity` descriptors belonging to `pluginID`.
     public func activities(for pluginID: String) -> [NotchActivity] {
 
         activeActivities.filter { $0.pluginID == pluginID }
 
     }
 
-    /// Returns a specific active activity belonging to `pluginID`, if present.
+    /// Returns a specific active activity belonging to `pluginID`, or `nil` if absent.
+    ///
+    /// - Parameters:
+    ///   - pluginID: The owning plugin's reverse-DNS identifier.
+    ///   - activityID: The plugin-local activity identifier.
+    ///
+    /// - Returns: The matching active `NotchActivity`, or `nil`.
     public func activity(pluginID: String, id activityID: String) -> NotchActivity? {
 
         activitiesByQualifiedID["\(pluginID).\(activityID)"]
 
     }
 
+    // MARK: - Action Routing
+
     /// Routes an incoming `PluginAction` to its target active plugin.
+    ///
+    /// - Parameter action: The action payload targeting a registered plugin.
+    ///
+    /// - Throws: `MacHooError.pluginNotFound` if the target is unregistered, `MacHooError.pluginNotActive`
+    ///   if the target is not currently active, or any error thrown by `handleAction(_:in:)`.
     public func sendAction(_ action: PluginAction) async throws {
 
         guard let entry = entries[action.pluginID] else {
@@ -486,6 +611,8 @@ public final class MacHooRegistry {
         try await entry.plugin.handleAction(action, in: entry.context)
 
     }
+
+    // MARK: - Context Callbacks
 
     fileprivate func publishActivity(_ activity: NotchActivity, for pluginID: String) throws {
 
@@ -563,6 +690,8 @@ public final class MacHooRegistry {
 
     }
 
+    // MARK: - Private Helpers
+
     private func verifyOwnership(activity: NotchActivity, expectedPluginID: String) throws(MacHooError) {
 
         guard activity.pluginID == expectedPluginID else {
@@ -590,6 +719,8 @@ public final class MacHooRegistry {
 
     private func refreshActiveActivities() {
 
+        // Three-tier tie-breaker keeps SwiftUI diffing deterministic when two activities land
+        // with identical priority and timestamps instead of jittering on Dictionary hash order.
         activeActivities = activitiesByQualifiedID.values.sorted { lhs, rhs in
             if lhs.priority != rhs.priority { return lhs.priority > rhs.priority }
             if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
@@ -600,6 +731,8 @@ public final class MacHooRegistry {
     }
 
 }
+
+// MARK: - Private Registry Support
 
 @MainActor
 private final class PluginEntry {
@@ -630,7 +763,8 @@ private final class RegistryHostContext: MacHooHostContext {
     let pluginID: String
     let storage: any PluginStorage
 
-    // Weak back-reference prevents a retain cycle with MacHooRegistry.entries.
+    // SAFETY: Weak back-reference breaks the MacHooRegistry -> entries -> PluginEntry -> context
+    // retain cycle that would otherwise pin every registered plugin in memory until process exit.
     private weak var registry: MacHooRegistry?
 
     init(

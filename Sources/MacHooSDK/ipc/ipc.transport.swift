@@ -3,23 +3,39 @@ import Dispatch
 import Foundation
 import Observation
 
-/// Maximum NDJSON frame size accepted over local IPC (1 MiB).
+// MARK: - Transport Constants & Types
+
+/// Defines the maximum newline-delimited JSON (NDJSON) frame size accepted over local IPC (1 MiB).
 public let macHooMaxIPCFrameBytes = 1_048_576
 
-/// Information about a currently connected out-of-process plugin client.
+/// Represents metadata about an authenticated out-of-process plugin client currently connected to `MacHooIPCServer`.
 public struct ConnectedIPCPlugin: Sendable, Hashable, Identifiable {
 
+    // MARK: - Properties
+
+    /// The reverse-DNS identifier declared in the client's handshake.
     public let pluginID: String
+
+    /// The display name reported by the external plugin client.
     public let clientName: String
+
+    /// The semantic version reported by the external plugin client.
     public let clientVersion: String
+
+    /// The capability permissions requested during handshake.
     public let requestedPermissions: [PluginPermission]
+
+    /// The timestamp when the server accepted this client's socket connection.
     public let connectedAt: Date
 
+    /// The stable identifier matching `pluginID`.
     public var id: String { pluginID }
 
 }
 
-/// Event-driven local Unix domain socket server (`AF_UNIX`) hosting out-of-process `MacHooSDK` plugins.
+// MARK: - Local Unix Domain Socket Server
+
+/// Hosts out-of-process `MacHooSDK` plugins over an event-driven local Unix domain socket (`AF_UNIX`).
 ///
 /// Enforces same-user peer credentials (`getpeereid`), user-only socket permissions (`0600`),
 /// bounded frame sizes, zero idle polling (`DispatchSourceRead`), and flicker-free hot-reload
@@ -28,43 +44,51 @@ public struct ConnectedIPCPlugin: Sendable, Hashable, Identifiable {
 @Observable
 public final class MacHooIPCServer {
 
-    /// Live activities published by connected out-of-process plugins, sorted by priority and recency.
+    // MARK: - Observable State
+
+    /// The live activities published by connected out-of-process plugins, sorted by priority and recency.
     public private(set) var activeActivities: [NotchActivity] = []
 
-    /// Connected plugin clients that completed a valid handshake.
+    /// The connected plugin clients that completed a valid wire handshake.
     public private(set) var connectedPlugins: [ConnectedIPCPlugin] = []
 
-    /// Monotonically incremented whenever a plugin hot-reloads or updates an activity.
+    /// The monotonically incremented counter bumped whenever a plugin hot-reloads or mutates a surface or activity.
     public private(set) var reloadGeneration: UInt64 = 0
 
-    /// Bound Unix domain socket URL.
+    /// The live declarative `MacHooUI` surfaces published by connected plugins.
+    public private(set) var activeSurfaces: [SurfaceUpsertPayload] = []
+
+    /// The registered Launcher, Action Ring, and MCP contributions keyed by plugin identifier.
+    public private(set) var contributionsByPlugin: [String: ContributionSyncPayload] = [:]
+
+    // MARK: - Configuration & Callbacks
+
+    /// The filesystem URL of the bound Unix domain socket.
     public let socketURL: URL
 
-    /// Emitted whenever `activeActivities` changes.
+    /// Emits whenever `activeActivities` changes.
     @ObservationIgnored
     public let onActivitiesChanged = MacHooSignal<[NotchActivity]>()
 
-    /// Callback invoked when a connected plugin requests a host capability action.
+    /// Invoked when a connected plugin requests a host capability action.
     @ObservationIgnored
     public var onCapabilityRequest: (@MainActor (CapabilityRequestPayload) async throws -> Void)?
 
-    /// Callback invoked when a connected plugin sends an outbound `PluginAction`.
+    /// Invoked when a connected plugin sends an outbound `PluginAction`.
     @ObservationIgnored
     public var onPluginAction: (@MainActor (PluginAction) async throws -> Void)?
 
-    /// Live declarative `MacHooUI` surfaces published by connected plugins.
-    public private(set) var activeSurfaces: [SurfaceUpsertPayload] = []
-
-    /// Registered Launcher, Action Ring, and MCP contributions keyed by plugin ID.
-    public private(set) var contributionsByPlugin: [String: ContributionSyncPayload] = [:]
-
-    /// Callback invoked when a plugin returns an MCP tool result.
+    /// Invoked when a connected plugin returns an MCP tool result.
     @ObservationIgnored
     public var onMCPResult: (@MainActor (MCPToolResultPayload) async throws -> Void)?
 
-    @ObservationIgnored private var surfacesByKey: [String: SurfaceUpsertPayload] = [:]
+    // MARK: - Private Storage
 
+    @ObservationIgnored private var surfacesByKey: [String: SurfaceUpsertPayload] = [:]
     @ObservationIgnored private let codec: MacHooWireCodec
+    // SAFETY: `deinit` is nonisolated on macOS 14 targets, so teardown handles opt out of actor
+    // checking. Sound exclusively because ARC guarantees no concurrent callers survive into `deinit`,
+    // and every DispatchSource handler captures `[weak self]`.
     @ObservationIgnored private nonisolated(unsafe) var listenFD: Int32 = -1
     @ObservationIgnored private nonisolated(unsafe) var acceptSource: DispatchSourceRead?
     @ObservationIgnored private nonisolated(unsafe) var clients: [Int32: ClientConnection] = [:]
@@ -72,6 +96,13 @@ public final class MacHooIPCServer {
     @ObservationIgnored private nonisolated(unsafe) var pendingReloadCleanup: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var preparingReloadPlugins: Set<String> = []
 
+    // MARK: - Lifecycle
+
+    /// Creates a local Unix domain socket IPC server.
+    ///
+    /// - Parameters:
+    ///   - socketURL: The filesystem path where the Unix domain socket will be bound; defaults to `MacHooSDK.defaultSocketURL`.
+    ///   - protocolVersion: The host wire protocol version enforced during decoding; defaults to `.current`.
     public init(
         socketURL: URL = MacHooSDK.defaultSocketURL,
         protocolVersion: MacHooProtocolVersion = .current
@@ -95,6 +126,9 @@ public final class MacHooIPCServer {
 
         }
 
+        // WARNING: Never `close()` an fd while a `DispatchSourceRead` still owns it. Canceling the
+        // source delegates `close()` to its cancel handler; closing early lets Darwin recycle the
+        // integer descriptor underneath libdispatch and corrupt an unrelated open file or socket.
         let wasListening = acceptSource != nil || listenFD >= 0
         if let source = acceptSource {
 
@@ -108,6 +142,8 @@ public final class MacHooIPCServer {
 
         if wasListening {
 
+            // SAFETY: `lstat` (not `stat`) refuses to follow symlinks, and checking `S_IFSOCK`
+            // ensures teardown never unlinks a regular file someone swapped into `socketURL`.
             var info = stat()
             if lstat(socketURL.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFSOCK {
 
@@ -119,10 +155,17 @@ public final class MacHooIPCServer {
 
     }
 
-    /// `true` while listening on `socketURL`.
+    // MARK: - Public API
+
+    /// Indicates whether the server is actively listening on `socketURL`.
     public var isRunning: Bool { listenFD >= 0 }
 
-    /// Binds `socketURL` and begins accepting same-user local IPC clients.
+    /// Binds `socketURL` with user-only permissions and begins accepting same-user local IPC clients.
+    ///
+    /// Calling `start()` while already running is a no-op.
+    ///
+    /// - Throws: `MacHooError.ipcTransportFailed` if directory creation, stale socket checks,
+    ///   socket binding, or listening fails.
     public func start() throws {
 
         guard listenFD < 0 else { return }
@@ -148,6 +191,8 @@ public final class MacHooIPCServer {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
 
+        // Darwin caps `sockaddr_un.sun_path` at 104 bytes including the trailing NUL; `utf8CString`
+        // already appends that NUL, so `<= maxLength` proves the copy below cannot overrun.
         let pathBytes = socketURL.path.utf8CString
         let maxLength = MemoryLayout.size(ofValue: address.sun_path)
         guard pathBytes.count <= maxLength else {
@@ -157,12 +202,16 @@ public final class MacHooIPCServer {
 
         }
 
+        // SAFETY: Both buffers are scoped to this closure and `pathBytes.count <= maxLength` was
+        // just verified, so copying into the fixed-size `sun_path` C tuple cannot overflow.
         withUnsafeMutableBytes(of: &address.sun_path) { buffer in
             pathBytes.withUnsafeBytes { source in
                 buffer.copyMemory(from: source)
             }
         }
 
+        // SAFETY: POSIX `bind(2)` demands a generic `sockaddr *` for every address family; rebinding
+        // `sockaddr_un` to `sockaddr` is strictly scoped to the syscall and passes the full struct size.
         let bindResult = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
                 Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
@@ -177,6 +226,8 @@ public final class MacHooIPCServer {
 
         }
 
+        // Restrict the socket node to the current UID; `getpeereid` on accept closes the tiny
+        // TOCTOU race window between `bind()` and `chmod()`.
         chmod(socketURL.path, 0o600)
 
         guard Darwin.listen(fd, 16) == 0 else {
@@ -190,6 +241,8 @@ public final class MacHooIPCServer {
 
         listenFD = fd
 
+        // SAFETY: Scheduling on `.main` guarantees the handler runs on the main queue backing
+        // `@MainActor`, making `MainActor.assumeIsolated` sound without spawning a Task per accept.
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
         source.setEventHandler { [weak self] in
             MainActor.assumeIsolated { self?.acceptPendingClients() }
@@ -202,7 +255,7 @@ public final class MacHooIPCServer {
 
     }
 
-    /// Stops accepting clients, closes every connection, clears activities, and unlinks the socket.
+    /// Stops accepting clients, closes every open connection, clears published state, and unlinks `socketURL`.
     public func stop() {
 
         for task in pendingReloadCleanup.values {
@@ -246,7 +299,9 @@ public final class MacHooIPCServer {
 
     }
 
-    /// Pushes a host capability event to matching connected out-of-process plugin clients.
+    /// Broadcasts a host capability event to all authenticated clients matching `event.targetPluginID`.
+    ///
+    /// - Parameter event: The JSON-encoded host capability event payload to transmit.
     public func broadcastEvent(_ event: HostEventPayload) {
 
         let message = MacHooWireMessage(payload: .hostEvent(event))
@@ -263,6 +318,11 @@ public final class MacHooIPCServer {
     }
 
     /// Sends a user-triggered `PluginAction` from the host UI to the owning out-of-process plugin.
+    ///
+    /// - Parameter action: The action payload addressed to `action.pluginID`.
+    ///
+    /// - Returns: `true` if the frame wrote cleanly to at least one connected client for `action.pluginID`;
+    ///   otherwise `false`.
     @discardableResult
     public func sendAction(_ action: PluginAction) -> Bool {
 
@@ -284,7 +344,12 @@ public final class MacHooIPCServer {
 
     }
 
-    /// Returns `true` when an out-of-process plugin with `pluginID` is currently connected or mid-hot-swap.
+    /// Returns `true` when an out-of-process plugin with `pluginID` is currently connected or within
+    /// a hot-reload grace window.
+    ///
+    /// - Parameter pluginID: The reverse-DNS plugin identifier to check.
+    ///
+    /// - Returns: `true` if a live connection or active reload grace period exists for `pluginID`.
     public func isPluginConnected(_ pluginID: String) -> Bool {
 
         clients.values.contains { $0.pluginID == pluginID } || preparingReloadPlugins.contains(pluginID)
@@ -297,10 +362,13 @@ public final class MacHooIPCServer {
 
         guard listenFD >= 0 else { return }
 
+        // Drain the entire listen backlog until EAGAIN; DispatchSource coalesces notifications, so
+        // accepting only one peer per callback strands concurrent connects until another arrives.
         while true {
 
             var peerAddress = sockaddr_un()
             var length      = socklen_t(MemoryLayout<sockaddr_un>.size)
+            // SAFETY: Rebinding `sockaddr_un` to `sockaddr` satisfies POSIX `accept(2)` for this call only.
             let clientFD    = withUnsafeMutablePointer(to: &peerAddress) { pointer in
                 pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
                     Darwin.accept(listenFD, sockPtr, &length)
@@ -314,6 +382,8 @@ public final class MacHooIPCServer {
 
             }
 
+            // Kernel-verified peer credential check: reject any process not running under our own
+            // effective UID before reading a single byte off the wire.
             var peerUID: uid_t = 0
             var peerGID: gid_t = 0
             guard getpeereid(clientFD, &peerUID, &peerGID) == 0, peerUID == geteuid() else {
@@ -352,6 +422,7 @@ public final class MacHooIPCServer {
             if count > 0 {
 
                 conn.buffer.append(contentsOf: chunk[0..<count])
+                // Hard-cap buffered bytes before a newline-free client can OOM the host process.
                 if conn.buffer.count > macHooMaxIPCFrameBytes {
 
                     sendError(
@@ -366,6 +437,7 @@ public final class MacHooIPCServer {
                 }
 
                 drainLines(from: conn)
+                // Re-check liveness: a handshake or fatal error inside `drainLines` may have closed `fd`.
                 if clients[fd] == nil { return }
 
             } else if count == 0 {
@@ -432,7 +504,8 @@ public final class MacHooIPCServer {
 
         switch message.payload {
         case .handshake(let handshake):
-            // Disconnect any superseded client holding the same pluginID (supports instant hot-swap).
+            // Evict any superseded socket holding the same pluginID with `preserveDuringReload: true`
+            // so the incoming hot-swap process takes over ownership without flickering active visuals.
             for (otherFD, other) in clients where otherFD != conn.fd && other.pluginID == handshake.pluginID {
 
                 closeClient(fd: otherFD, preserveDuringReload: true)
@@ -577,6 +650,8 @@ public final class MacHooIPCServer {
                 pendingReloadCleanup[notice.pluginID]?.cancel()
                 let grace = Duration.milliseconds(notice.gracePeriodMilliseconds)
                 let targetID = notice.pluginID
+                // Coarse 100 ms timer tolerance avoids burning CPU wakeups while still sweeping
+                // orphaned visuals if the replacement process crashes before reconnecting.
                 pendingReloadCleanup[targetID] = Task { @MainActor [weak self] in
                     try? await Task.sleep(for: grace, tolerance: .milliseconds(100))
                     guard !Task.isCancelled, let self else { return }
@@ -616,6 +691,68 @@ public final class MacHooIPCServer {
                 ($0.pluginID, $0.kind.rawValue, $0.surfaceID) < ($1.pluginID, $1.kind.rawValue, $1.surfaceID)
             }
             sendAck(to: conn.fd, inReplyTo: message.requestID)
+
+        case .surfacePatch(let patch):
+            guard conn.pluginID == patch.pluginID else {
+
+                sendError(
+                    to: conn.fd,
+                    inReplyTo: message.requestID,
+                    code: .unauthorizedPlugin,
+                    message: "Client is not authorized for '\(patch.pluginID)'."
+                )
+                return
+
+            }
+            let key = "\(patch.pluginID):\(patch.kind.rawValue):\(patch.surfaceID)"
+            guard let existing = surfacesByKey[key] else {
+
+                sendError(
+                    to: conn.fd,
+                    inReplyTo: message.requestID,
+                    code: .invalidPayload,
+                    message: "Cannot patch unknown surface '\(patch.surfaceID)'."
+                )
+                return
+
+            }
+            do {
+
+                let patchedNode = try existing.node.applying(patches: patch.patches)
+                let updated = SurfaceUpsertPayload(
+                    pluginID: existing.pluginID,
+                    surfaceID: existing.surfaceID,
+                    kind: existing.kind,
+                    title: existing.title,
+                    subtitle: existing.subtitle,
+                    symbolName: existing.symbolName,
+                    badgeText: existing.badgeText,
+                    cameraCutoutLayout: existing.cameraCutoutLayout,
+                    preferredWidth: existing.preferredWidth,
+                    preferredHeight: existing.preferredHeight,
+                    acceptsFileDrops: existing.acceptsFileDrops,
+                    acceptedFileTypes: existing.acceptedFileTypes,
+                    node: patchedNode,
+                    metadata: existing.metadata
+                )
+                try updated.validate()
+                surfacesByKey[key] = updated
+                reloadGeneration &+= 1
+                activeSurfaces = surfacesByKey.values.sorted {
+                    ($0.pluginID, $0.kind.rawValue, $0.surfaceID) < ($1.pluginID, $1.kind.rawValue, $1.surfaceID)
+                }
+                sendAck(to: conn.fd, inReplyTo: message.requestID)
+
+            } catch {
+
+                sendError(
+                    to: conn.fd,
+                    inReplyTo: message.requestID,
+                    code: .invalidPayload,
+                    message: error.localizedDescription
+                )
+
+            }
 
         case .surfaceDismiss(let dismiss):
             guard conn.pluginID == dismiss.pluginID else {
@@ -703,6 +840,8 @@ public final class MacHooIPCServer {
 
     }
 
+    // MARK: - Private State & Framing Helpers
+
     private func dismissAllActivities(for pluginID: String) {
 
         let previousCount = activitiesByQualifiedID.count
@@ -773,6 +912,9 @@ public final class MacHooIPCServer {
     @discardableResult
     private func writeFrame(_ data: Data, to fd: Int32) -> Bool {
 
+        // SAFETY: `rawBuffer.baseAddress` is valid only inside `withUnsafeBytes`.
+        // WARNING: Because `fd` is `O_NONBLOCK`, a full kernel send buffer returns `EAGAIN` and
+        // drops the frame (`return false`) rather than wedging the host main thread on a stalled peer.
         data.withUnsafeBytes { rawBuffer in
             guard let base = rawBuffer.baseAddress else { return false }
             var offset = 0
@@ -801,6 +943,8 @@ public final class MacHooIPCServer {
 
     private func removeStaleSocketIfPresent(at url: URL) throws {
 
+        // SAFETY: `lstat` inspects the path entry without traversing symlinks so a symlink planted
+        // at `socketURL` can never trick startup into unlinking an arbitrary target file.
         var info = stat()
         guard lstat(url.path, &info) == 0 else { return }
 
@@ -825,6 +969,8 @@ public final class MacHooIPCServer {
 
         }
 
+        // Classic Darwin trap: without `SO_NOSIGPIPE`, writing to a dead plugin socket raises
+        // `SIGPIPE` and terminates the entire host app on the spot instead of returning `EPIPE`.
         var noSigPipe: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
@@ -832,9 +978,12 @@ public final class MacHooIPCServer {
 
 }
 
+// MARK: - Private Server Connection State
+
 @MainActor
 private final class ClientConnection {
 
+    // Immutable `nonisolated` handles let `MacHooIPCServer.deinit` cancel active sources cleanly.
     nonisolated let fd: Int32
     nonisolated let source: DispatchSourceRead
     let connectedAt = Date()
@@ -855,23 +1004,38 @@ private final class ClientConnection {
 
 // MARK: - Local Unix Domain Socket Client
 
-/// Event-driven Unix domain socket client connecting an out-of-process plugin to `MacHooIPCServer`.
+/// Connects an out-of-process plugin to `MacHooIPCServer` over an event-driven Unix domain socket.
 @MainActor
 public final class MacHooIPCClient {
 
+    // MARK: - Properties
+
+    /// The filesystem URL of the host Unix domain socket.
     public let socketURL: URL
 
-    /// Invoked whenever the host pushes a `MacHooWireMessage` (`host.event`, `plugin.action`, `ack`, `error`).
+    /// Invoked whenever the host delivers a `MacHooWireMessage` (`host.event`, `plugin.action`, `ack`, or `error`).
     public var onMessage: (@MainActor (MacHooWireMessage) -> Void)?
 
-    /// Invoked if the host closes the socket unexpectedly.
+    /// Invoked when the host closes the socket or an unrecoverable read error occurs.
     public var onDisconnect: (@MainActor () -> Void)?
 
+    /// Indicates whether the client currently holds an open connection to the host socket.
+    public var isConnected: Bool { fd >= 0 }
+
     private let codec: MacHooWireCodec
+    // SAFETY: Same macOS 14 nonisolated-`deinit` contract as `MacHooIPCServer`; ARC guarantees
+    // exclusive teardown ownership when `deinit` executes.
     private nonisolated(unsafe) var fd: Int32 = -1
     private nonisolated(unsafe) var readSource: DispatchSourceRead?
     private var buffer = Data()
 
+    // MARK: - Lifecycle
+
+    /// Creates a local Unix domain socket IPC client.
+    ///
+    /// - Parameters:
+    ///   - socketURL: The host socket URL to connect to; defaults to `MacHooSDK.defaultSocketURL`.
+    ///   - protocolVersion: The wire protocol version enforced when decoding host frames; defaults to `.current`.
     public init(
         socketURL: URL = MacHooSDK.defaultSocketURL,
         protocolVersion: MacHooProtocolVersion = .current
@@ -884,6 +1048,7 @@ public final class MacHooIPCClient {
 
     deinit {
 
+        // WARNING: Cancel `readSource` and let its cancel handler close `fd`; never double-close.
         if let source = readSource {
 
             source.cancel()
@@ -896,14 +1061,20 @@ public final class MacHooIPCClient {
 
     }
 
-    /// `true` while connected to the host socket.
-    public var isConnected: Bool { fd >= 0 }
+    // MARK: - Public API
 
-    /// Connects to `socketURL` after verifying the socket belongs to the current user.
+    /// Verifies same-user socket ownership and establishes a non-blocking connection to `socketURL`.
+    ///
+    /// Calling `connect()` while already connected is a no-op.
+    ///
+    /// - Throws: `MacHooError.ipcTransportFailed` if `socketURL` is missing, not owned by the current
+    ///   effective user, exceeds the Unix domain path limit, or refuses connection.
     public func connect() throws {
 
         guard fd < 0 else { return }
 
+        // SAFETY: `lstat` rejects symlinks and enforces `st_uid == geteuid()` so a plugin never
+        // connects to a spoofed socket planted by another local account.
         var info = stat()
         guard lstat(socketURL.path, &info) == 0,
               (info.st_mode & S_IFMT) == S_IFSOCK,
@@ -923,6 +1094,7 @@ public final class MacHooIPCClient {
 
         }
 
+        // Suppress `SIGPIPE` before connecting so a host crash mid-write surfaces as `EPIPE`.
         var noSigPipe: Int32 = 1
         _ = setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
@@ -938,12 +1110,14 @@ public final class MacHooIPCClient {
 
         }
 
+        // SAFETY: `utf8CString` includes the NUL terminator and fits within `sun_path` (`<= maxLength`).
         withUnsafeMutableBytes(of: &address.sun_path) { buffer in
             pathBytes.withUnsafeBytes { source in
                 buffer.copyMemory(from: source)
             }
         }
 
+        // SAFETY: POSIX `connect(2)` requires a generic `sockaddr *` view over `sockaddr_un`.
         let connectResult = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
                 Darwin.connect(descriptor, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
@@ -958,6 +1132,8 @@ public final class MacHooIPCClient {
 
         }
 
+        // Flip `O_NONBLOCK` AFTER `connect()` succeeds: local `AF_UNIX` connect finishes immediately,
+        // avoiding `EINPROGRESS` write-readiness boilerplate while keeping I/O strictly non-blocking.
         let flags = fcntl(descriptor, F_GETFL)
         if flags >= 0 {
 
@@ -967,6 +1143,7 @@ public final class MacHooIPCClient {
 
         fd = descriptor
 
+        // SAFETY: Dispatched directly onto `.main`, backing `@MainActor` without extra Task hops.
         let source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: .main)
         source.setEventHandler { [weak self] in
             MainActor.assumeIsolated { self?.readPending() }
@@ -979,7 +1156,12 @@ public final class MacHooIPCClient {
 
     }
 
-    /// Encodes and writes `message` as a single NDJSON line to the host socket.
+    /// Encodes and writes `message` as a single NDJSON line to the connected host socket.
+    ///
+    /// - Parameter message: The wire message envelope to serialize and send.
+    ///
+    /// - Throws: `MacHooError.ipcTransportFailed` if disconnected or the socket write fails,
+    ///   or any encoding error thrown by `MacHooWireCodec`.
     public func send(_ message: MacHooWireMessage) throws {
 
         guard fd >= 0 else {
@@ -989,6 +1171,7 @@ public final class MacHooIPCClient {
         }
 
         let frame = try codec.encodeLine(message)
+        // SAFETY: `rawBuffer.baseAddress` remains scoped to `withUnsafeBytes`; retries only `EINTR`.
         let ok = frame.withUnsafeBytes { rawBuffer -> Bool in
             guard let base = rawBuffer.baseAddress else { return false }
             var offset = 0
@@ -1021,7 +1204,7 @@ public final class MacHooIPCClient {
 
     }
 
-    /// Closes the socket cleanly.
+    /// Cancels the read source, closes the socket descriptor, and releases buffered unread bytes.
     public func disconnect() {
 
         if let source = readSource {
@@ -1040,6 +1223,8 @@ public final class MacHooIPCClient {
         buffer.removeAll(keepingCapacity: false)
 
     }
+
+    // MARK: - Private Helpers
 
     private func readPending() {
 
@@ -1065,6 +1250,8 @@ public final class MacHooIPCClient {
                     let line = Data(buffer[..<newlineIndex])
                     buffer.removeSubrange(...newlineIndex)
                     if line.isEmpty { continue }
+                    // Drop individual undecodable frames rather than tearing down the whole link
+                    // so a newer host message variant does not disconnect older plugins.
                     if let message = try? codec.decode(line, validateVersion: true) {
 
                         onMessage?(message)

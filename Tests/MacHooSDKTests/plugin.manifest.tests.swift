@@ -2,8 +2,11 @@ import Foundation
 import MacHooSDK
 import Testing
 
+/// Verifies `PluginManifest` validation, semantic version parsing, `ShortcutDescriptor` formatting, and defaults.
 @Suite("PluginManifest & Capabilities")
 struct PluginManifestTests {
+
+    // MARK: - Tests
 
     @Test("Valid manifest passes validation and round-trips through JSON")
     func validManifestRoundTrip() throws {
@@ -35,6 +38,9 @@ struct PluginManifestTests {
 
     }
 
+    // SAFETY: `pluginID` flows into `UserDefaults` prefixes, URL route segments, and bundle paths.
+    // Lowercase ASCII reverse-DNS (<= 128 chars, no slashes or empty segments) blocks path
+    // traversal and APFS case-folding collisions at the boundary.
     @Test(
         "Malformed plugin identifiers are rejected",
         arguments: [
@@ -65,6 +71,8 @@ struct PluginManifestTests {
 
     }
 
+    // Reject `v`-prefixed tags, leading zeros, dangling prerelease/build markers, and spaces so
+    // downstream wire version parsers never have to play guessing games with SemVer strings.
     @Test(
         "Malformed semantic versions are rejected",
         arguments: ["", "1", "1.0", "v1.0.0", "01.0.0", "1.0.0-", "1.0.0+", "1.a.0", "1.0.0-beta 1", "1.0.0+build 1"]
@@ -106,6 +114,8 @@ struct PluginManifestTests {
     @Test("ShortcutDescriptor formats macOS modifier symbols and encodes modifiers as readable JSON")
     func shortcutFormattingAndCodable() throws {
 
+        // Pass modifiers deliberately out of order: macOS dictates `⌃⌥⇧⌘` regardless of set
+        // construction order, and JSON must serialize named tokens instead of an opaque bitmask.
         let shortcut = ShortcutDescriptor(
             id: "quick-open",
             title: "Quick Open",
@@ -129,6 +139,7 @@ struct PluginManifestTests {
     @MainActor
     func minimalPluginDefaults() async throws {
 
+        /// Exercises default empty `MacHooPlugin` capabilities with minimal boilerplate.
         struct MinimalPlugin: MacHooPlugin {
 
             let manifest = PluginManifest(

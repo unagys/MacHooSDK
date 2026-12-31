@@ -2,36 +2,69 @@ import Observation
 import SwiftUI
 import MacHooSDK
 
+/// Manages the local `MacHooIPCServer` instance and interactive preview state for the standalone simulator.
 @MainActor
 @Observable
 public final class MacHooSimulatorModel {
 
+    // MARK: - Properties
+
+    /// Local Unix domain socket IPC server accepting out-of-process `MacHooSDK` plugins.
     public let server: MacHooIPCServer
+
+    /// Active display surface style previewed in `MacHooSimulatorView`.
     public var surfaceKind: NotchSurfaceKind = .dynamicIsland
+
+    /// Active presentation tier previewed in `MacHooSimulatorView`.
     public var tier: NotchPresentationTier = .banner
+
+    /// A Boolean value indicating whether the camera-cutout guide overlay is visible.
     public var showCameraGuide = true
+
+    /// A Boolean value indicating whether Reduced Motion is enabled in the simulated environment.
     public var prefersReducedMotion = false
 
+    // MARK: - Lifecycle
+
+    /// Creates a simulator model configured to listen on the specified Unix domain socket URL.
+    ///
+    /// - Parameters:
+    ///   - socketURL: Local socket path bound when `start()` is invoked.
     public init(socketURL: URL = MacHooSDK.defaultSocketURL) {
 
         self.server = MacHooIPCServer(socketURL: socketURL)
 
     }
 
+    // MARK: - Server Control
+
+    /// Binds `server` and starts accepting local out-of-process plugin connections.
+    ///
+    /// - Throws: `MacHooError.ipcTransportFailed` if creating, binding, or listening on the socket fails.
     public func start() throws {
 
         try server.start()
 
     }
 
+    /// Stops `server`, disconnects all active plugins, and unlinks the bound Unix domain socket.
     public func stop() {
 
         server.stop()
 
     }
 
+    // MARK: - Actions
+
+    /// Routes an interactive button action from the simulator UI to the plugin owning `activity`.
+    ///
+    /// - Parameters:
+    ///   - actionID: Action identifier declared by the tapped `NotchContentAction`.
+    ///   - activity: Live activity supplying the target `pluginID` and `activityID`.
     public func triggerAction(_ actionID: String, for activity: NotchActivity) {
 
+        // Fire-and-forget button trigger: if the out-of-process plugin dropped mid-click,
+        // `sendAction` returns `false` cleanly without stalling `MainActor`.
         _ = server.sendAction(
             PluginAction(
                 pluginID: activity.pluginID,
@@ -44,18 +77,28 @@ public final class MacHooSimulatorModel {
 
 }
 
-/// Standalone interactive SwiftUI simulator hosting live out-of-process `MacHooSDK` plugins
-/// over `MacHooIPCServer`, enabling third-party development without any proprietary host app.
+/// Presents an interactive SwiftUI simulator hosting live out-of-process `MacHooSDK` plugins over `MacHooIPCServer`.
 public struct MacHooSimulatorView: View {
+
+    // MARK: - Properties
 
     @Bindable private var model: MacHooSimulatorModel
 
+    // MARK: - Lifecycle
+
+    /// Creates a simulator view bound to `model`.
+    ///
+    /// - Parameters:
+    ///   - model: Observable simulator model managing IPC state and preview controls.
     public init(model: MacHooSimulatorModel) {
 
         self.model = model
 
     }
 
+    // MARK: - View Body
+
+    /// Renders the live notch preview above surface, presentation tier, and accessibility controls.
     public var body: some View {
 
         VStack(spacing: 0) {
@@ -84,6 +127,8 @@ public struct MacHooSimulatorView: View {
                             .lineLimit(1)
 
                     }
+                    // Keep idle copy below the 31 pt pill cutout so even the empty state never
+                    // overlaps the orange camera guide.
                     .padding(.top, model.surfaceKind == .dynamicIsland ? 34 : 18)
 
                 }
@@ -134,6 +179,8 @@ public struct MacHooSimulatorView: View {
 
     }
 
+    // MARK: - Private Views
+
     @ViewBuilder
     private func liveActivityView(_ activity: NotchActivity) -> some View {
 
@@ -143,6 +190,7 @@ public struct MacHooSimulatorView: View {
 
         if model.tier == .compact {
 
+            // Leading symbol and trailing badge flank the top-center camera pill across `Spacer()`.
             HStack {
 
                 if let symbol = content?.symbolName {
@@ -196,6 +244,8 @@ public struct MacHooSimulatorView: View {
                     }
 
                 }
+                // Drop only the center text column below the pill cutout; leading art and trailing
+                // controls stay vertically centered in the shell.
                 .padding(.top, textTopPadding)
 
                 Spacer(minLength: 8)

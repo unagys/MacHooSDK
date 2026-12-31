@@ -4,9 +4,12 @@ import MacHooSDKTesting
 import SwiftUI
 import Testing
 
+/// Verifies `NotchActivity` sorting, ownership guards, validation, SwiftUI slots, and `CameraCutoutMetrics`.
 @Suite("NotchActivity & Camera Cutout Surfaces")
 @MainActor
 struct NotchActivityTests {
+
+    // MARK: - Tests
 
     @Test("Publish, update, priority sorting, and dismissal behave consistently")
     func activityLifecycleAndSorting() throws {
@@ -14,6 +17,8 @@ struct NotchActivityTests {
         let context  = MockHostContext(pluginID: "com.example.status")
         let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
 
+        // `low` intentionally carries the newest timestamp: priority must always dominate recency,
+        // or a chatty background status ticker could shove an urgent alert off the surface.
         let low = NotchActivity(
             id: "low",
             pluginID: "com.example.status",
@@ -48,6 +53,8 @@ struct NotchActivityTests {
         #expect(context.activity(id: "high")?.content?.subtitle == "Updated")
         #expect(context.updatedActivities.count == 1)
 
+        // Updating an activity to `.dismissed` must evict it from the active map immediately
+        // instead of leaving a dead tombstone behind.
         var dismissedLow = low
         dismissedLow.state = .dismissed
         try context.update(dismissedLow)
@@ -65,6 +72,8 @@ struct NotchActivityTests {
     @Test("Cross-plugin activity spoofing and unknown updates are rejected")
     func ownershipAndUpdateGuards() {
 
+        // SAFETY: Scoped host contexts must reject mismatched `pluginID`s so one plugin cannot
+        // overwrite or spoof another plugin's live notch activity.
         let context = MockHostContext(pluginID: "com.example.owner")
         let spoofed = NotchActivity(
             id: "status",
@@ -131,6 +140,8 @@ struct NotchActivityTests {
     @Test("Custom SwiftUI slots satisfy validation and build views on the main actor")
     func customSwiftUISlots() throws {
 
+        // Start with `supportedTiers: []` to prove each fluent slot modifier auto-registers its
+        // own tier; otherwise `validate()` would reject an empty tier set.
         let activity = NotchActivity(
             id: "visualizer",
             pluginID: "com.example.audio",
@@ -159,6 +170,8 @@ struct NotchActivityTests {
         #expect(CameraCutoutMetrics.none.keepoutWidth == 0)
         #expect(CameraCutoutMetrics.none.minimumBelowCameraOffset == 0)
 
+        // `standardPill` is 58x31 pt with 6 pt side clearance on both flanks (58 + 2*6 = 70 pt);
+        // any drift here quietly shoves plugin glyphs underneath the physical camera lens.
         let pill = CameraCutoutMetrics.standardPill
         #expect(pill.isPresent)
         #expect(pill.keepoutWidth == 70)

@@ -1,24 +1,66 @@
 import CryptoKit
 import Foundation
 
-/// Serializable manifest stored at `<Bundle>.machooext/extension.json` for out-of-process
-/// extension packaging, validation, and zero-restart installation/hot-updates.
+// MARK: - Extension Bundle Manifest
+
+/// Describes the serializable manifest stored at `<Bundle>.machooext/extension.json`.
+///
+/// Hosts use this manifest for out-of-process extension packaging, integrity verification,
+/// and zero-restart installation or hot updates.
 public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
 
-    /// Schema version of the `.machooext` bundle format.
+    // MARK: - Format Version
+
+    /// Identifies the current schema version of the `.machooext` bundle format.
     public static let currentFormatVersion = 1
 
+    // MARK: - Properties
+
+    /// Specifies the `.machooext` schema version declared by this bundle.
     public let formatVersion: Int
+
+    /// Contains the static plugin metadata manifest embedded in the bundle.
     public let plugin: PluginManifest
+
+    /// Names the plain executable filename located inside the bundle's `bin/` directory.
     public let executable: String
+
+    /// Lists static command-line arguments passed to the extension executable on launch.
     public let arguments: [String]
+
+    /// Holds the 64-character lowercase SHA-256 hex digest of the bundle executable.
     public let executableSHA256: String
+
+    /// Declares portable preference keys owned by the extension for host backup and restore.
     public let backupSchema: PluginBackupSchema
+
+    /// Specifies the idle shutdown timeout in seconds, clamped to `0...86_400`.
     public let idleTimeoutSeconds: Int
+
+    /// Specifies the maximum memory budget in megabytes, clamped to `8...512`.
     public let maxMemoryMB: Int
+
+    /// Names the optional license file bundled at the root of the `.machooext` directory.
     public let licenseFile: String?
+
+    /// Names the optional README file bundled at the root of the `.machooext` directory.
     public let readmeFile: String?
 
+    // MARK: - Initialization
+
+    /// Creates an extension bundle manifest with normalized digest casing and clamped resource limits.
+    ///
+    /// - Parameters:
+    ///   - formatVersion: Bundle format schema version.
+    ///   - plugin: Static plugin metadata manifest.
+    ///   - executable: Plain filename of the binary stored under `bin/`.
+    ///   - arguments: Static launch arguments passed to the executable.
+    ///   - executableSHA256: SHA-256 hex digest of the executable; normalized to lowercase.
+    ///   - backupSchema: Portable preference keys owned by the extension.
+    ///   - idleTimeoutSeconds: Idle shutdown timeout in seconds, clamped to `0...86_400`.
+    ///   - maxMemoryMB: Memory ceiling in megabytes, clamped to `8...512`.
+    ///   - licenseFile: Optional license filename bundled at the root.
+    ///   - readmeFile: Optional README filename bundled at the root.
     public init(
         formatVersion: Int = ExtensionBundleManifest.currentFormatVersion,
         plugin: PluginManifest,
@@ -38,12 +80,16 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
         self.arguments          = arguments
         self.executableSHA256   = executableSHA256.lowercased()
         self.backupSchema       = backupSchema
+        // Clamp resource limits here AND in init(from:) so no extension can request a 64 GB
+        // heap cap or a negative timeout that wedges the supervisor watchdog.
         self.idleTimeoutSeconds = max(0, min(86_400, idleTimeoutSeconds))
         self.maxMemoryMB        = max(8, min(512, maxMemoryMB))
         self.licenseFile        = licenseFile
         self.readmeFile         = readmeFile
 
     }
+
+    // MARK: - Codable
 
     private enum CodingKeys: String, CodingKey {
 
@@ -52,8 +98,14 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
 
     }
 
+    /// Decodes a bundle manifest while applying default values, lowercase digest normalization, and resource clamping.
+    ///
+    /// - Parameter decoder: Decoder supplying the serialized JSON manifest.
+    /// - Throws: `DecodingError` if required fields are missing or malformed.
     public init(from decoder: any Decoder) throws {
 
+        // WARNING: Swift's synthesized Decodable skips the designated init, which would let a
+        // hand-edited extension.json smuggle uppercase hashes or out-of-range limits past clamping.
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.formatVersion      = try c.decode(Int.self, forKey: .formatVersion)
         self.plugin             = try c.decode(PluginManifest.self, forKey: .plugin)
@@ -68,6 +120,11 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
 
     }
 
+    // MARK: - Validation
+
+    /// Validates the bundle format version, nested plugin manifest, executable filename, arguments, and digest syntax.
+    ///
+    /// - Throws: `MacHooError.invalidManifest` when any bundle invariant fails.
     public func validate() throws(MacHooError) {
 
         guard formatVersion == Self.currentFormatVersion else {
@@ -80,6 +137,8 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
 
         try plugin.validate()
 
+        // SAFETY: Forcing a plain single-component filename closes ../ path traversal out of bin/
+        // before URL.appending(path:) ever constructs a filesystem path.
         guard !executable.isEmpty,
               !executable.contains("/"),
               !executable.contains(".."),
@@ -90,6 +149,7 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
 
         }
 
+        // NUL bytes silently truncate C argv strings inside posix_spawn; raw newlines wreck line-oriented logs.
         if arguments.contains(where: { $0.contains("\0") || $0.contains("\n") }) {
 
             throw .invalidManifest(reason: "Executable arguments must not contain NUL or newline characters.")
@@ -110,14 +170,27 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
 
 }
 
-/// Validates and packs `.machooext` extension bundles safely (rejects symlinks, traversal, and hash mismatches).
+// MARK: - Extension Bundle Tool
+
+/// Validates and packages `.machooext` extension bundles while rejecting symlinks, traversal, and hash mismatches.
 public enum ExtensionBundleTool {
 
+    // MARK: - Constants
+
+    /// Defines the manifest filename expected at the root of every `.machooext` bundle.
     public static let manifestFileName = "extension.json"
 
-    /// Computes lowercase SHA-256 hex digest for the regular file at `url`.
+    // MARK: - Hashing
+
+    /// Computes the lowercase SHA-256 hex digest for a regular, non-symlinked file.
+    ///
+    /// - Parameter fileURL: File URL of the regular file to hash.
+    /// - Returns: A 64-character lowercase hexadecimal SHA-256 digest.
+    /// - Throws: `MacHooError.invalidManifest` if the file is missing or symlinked, or an I/O error if reading fails.
     public static func sha256Hex(of fileURL: URL) throws -> String {
 
+        // SAFETY: Verify lstat before reading so a symlink aimed at /dev/zero or a host secret
+        // cannot hang the hash pass or forge a digest for another file.
         try ensureRegularNonSymlink(fileURL)
         let data   = try Data(contentsOf: fileURL)
         let digest = SHA256.hash(data: data)
@@ -126,8 +199,25 @@ public enum ExtensionBundleTool {
 
     }
 
-    /// Creates a self-contained `.machooext` directory containing `extension.json`, the executable,
-    /// and optional `LICENSE.txt` and `README.md`.
+    // MARK: - Packaging
+
+    /// Creates a self-contained `.machooext` bundle containing `extension.json`, the executable, and optional docs.
+    ///
+    /// Replaces any existing directory at `destinationBundleURL`, copies the executable into `bin/`
+    /// with `0755` permissions, and writes a sorted, pretty-printed `extension.json` atomically.
+    ///
+    /// - Parameters:
+    ///   - plugin: Static plugin metadata manifest.
+    ///   - executableURL: File URL of the compiled extension binary.
+    ///   - arguments: Static command-line arguments embedded in the manifest.
+    ///   - destinationBundleURL: Target `.machooext` bundle directory URL.
+    ///   - backupSchema: Portable preference keys owned by the extension.
+    ///   - licenseURL: Optional license file copied into the bundle root.
+    ///   - readmeURL: Optional README file copied into the bundle root.
+    ///   - idleTimeoutSeconds: Idle shutdown timeout in seconds.
+    ///   - maxMemoryMB: Memory ceiling in megabytes.
+    /// - Returns: The validated `ExtensionBundleManifest` written to the bundle.
+    /// - Throws: `MacHooError.invalidManifest` on validation failures, or filesystem errors if packing fails.
     public static func pack(
         plugin: PluginManifest,
         executableURL: URL,
@@ -148,6 +238,7 @@ public enum ExtensionBundleTool {
         let fm         = FileManager.default
         let binDir     = destinationBundleURL.appending(path: "bin", directoryHint: .isDirectory)
 
+        // Nuke any prior bundle cleanly so orphaned artifacts from an older pack never linger on disk.
         if fm.fileExists(atPath: destinationBundleURL.path) {
 
             try fm.removeItem(at: destinationBundleURL)
@@ -158,6 +249,7 @@ public enum ExtensionBundleTool {
 
         let destExec = binDir.appending(path: execName)
         try fm.copyItem(at: executableURL, to: destExec)
+        // Explicitly restore 0o755 — build pipelines and archive extractors love stripping the execute bit.
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destExec.path)
 
         var licenseName: String?
@@ -194,6 +286,7 @@ public enum ExtensionBundleTool {
         try manifest.validate()
 
         let encoder = JSONEncoder()
+        // Sorted keys keep manifest diffs deterministic across rebuilds; atomic write avoids truncated JSON on crash.
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let manifestData = try encoder.encode(manifest)
         try manifestData.write(to: destinationBundleURL.appending(path: manifestFileName), options: .atomic)
@@ -202,8 +295,13 @@ public enum ExtensionBundleTool {
 
     }
 
-    /// Validates an existing `.machooext` bundle on disk (manifest schema, non-symlink structure,
-    /// executable presence, and SHA-256 integrity).
+    // MARK: - Validation
+
+    /// Validates an existing `.machooext` bundle on disk for schema, non-symlink structure, and SHA-256 integrity.
+    ///
+    /// - Parameter bundleURL: File URL of the `.machooext` directory to verify.
+    /// - Returns: The decoded and verified `ExtensionBundleManifest`.
+    /// - Throws: `MacHooError.invalidManifest` if the structure, manifest, permissions, or SHA-256 digest are invalid.
     public static func validateBundle(at bundleURL: URL) throws -> ExtensionBundleManifest {
 
         let fm = FileManager.default
@@ -215,6 +313,9 @@ public enum ExtensionBundleTool {
 
         }
 
+        // HERE BE DRAGONS: Every path segment inside the bundle gets lstat-checked against symlink escapes.
+        // Note that validating a world-writable staging folder still carries a classic TOCTOU window until
+        // the host moves the verified bundle into a user-owned install root before exec.
         try ensureDirectoryNonSymlink(bundleURL)
 
         let manifestURL = bundleURL.appending(path: manifestFileName)
@@ -259,8 +360,12 @@ public enum ExtensionBundleTool {
 
     }
 
+    // MARK: - Private Helpers
+
     private static func ensureRegularNonSymlink(_ url: URL) throws {
 
+        // SAFETY: Must use lstat, never stat or FileManager.fileExists — stat resolves symlinks
+        // transparently and would cheerfully sign off on a symlink pointing at /bin/sh.
         var info = stat()
         guard lstat(url.path, &info) == 0 else {
 
@@ -278,6 +383,7 @@ public enum ExtensionBundleTool {
 
     private static func ensureDirectoryNonSymlink(_ url: URL) throws {
 
+        // SAFETY: Same lstat rule for directories — a symlinked bin/ folder defeats filename-only checks.
         var info = stat()
         guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR else {
 

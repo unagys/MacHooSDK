@@ -1,13 +1,25 @@
 import Foundation
 
-/// Owned connection token returned by `MacHooSignal.connect(_:)`.
+// MARK: - Signals & Subscriptions
+
+/// Represents an owned connection token returned by `MacHooSignal.connect(_:)` or `MacHooSignal.connectOnce(_:)`.
 ///
-/// Calling `disconnect()` is idempotent, and dropping the last reference disconnects automatically.
+/// Calling `disconnect()` is idempotent, and releasing the last strong reference disconnects automatically.
 @MainActor
 public final class MacHooSubscription {
 
+    // MARK: - Properties
+
+    // SAFETY: Swift's `deinit` is still nonisolated on macOS 14 targets even on a `@MainActor`
+    // class. Reading and nil-ing `onDisconnect` from `deinit` is race-free solely because ARC
+    // guarantees zero live references remain when `deinit` executes.
     private nonisolated(unsafe) var onDisconnect: (@MainActor @Sendable () -> Void)?
 
+    // MARK: - Lifecycle
+
+    /// Creates a subscription token backed by a disconnect handler.
+    ///
+    /// - Parameter onDisconnect: The closure invoked at most once when the subscription cancels or deallocates.
     public init(onDisconnect: @escaping @MainActor @Sendable () -> Void) {
 
         self.onDisconnect = onDisconnect
@@ -18,6 +30,9 @@ public final class MacHooSubscription {
 
         guard let callback = onDisconnect else { return }
         onDisconnect = nil
+        // Detach synchronously when already on the main thread so dropping a token inside a
+        // `@MainActor` scope never lets one zombie emission sneak in on the next RunLoop turn;
+        // hop via `Task` off-main to avoid tripping Swift 6's executor isolation trap.
         if Thread.isMainThread {
 
             MainActor.assumeIsolated { callback() }
@@ -30,6 +45,8 @@ public final class MacHooSubscription {
 
     }
 
+    // MARK: - Public API
+
     /// Cancels this subscription so no further callbacks begin for it.
     public func disconnect() {
 
@@ -41,10 +58,14 @@ public final class MacHooSubscription {
 
 }
 
-/// Main-actor multicast signal with deterministic delivery order, reentrant-safe emission,
-/// and automatic disconnect when a consumer's `MacHooSubscription` is released.
+/// Delivers typed values to main-actor listeners in deterministic registration order.
+///
+/// Emissions snapshot active listeners for reentrancy safety, and each registration disconnects
+/// automatically when its `MacHooSubscription` token is released.
 @MainActor
 public final class MacHooSignal<Value: Sendable> {
+
+    // MARK: - Private Types
 
     private struct Listener {
 
@@ -54,15 +75,26 @@ public final class MacHooSignal<Value: Sendable> {
 
     }
 
+    // MARK: - Properties
+
     private var nextID: UInt64 = 0
     private var listeners: [Listener] = []
 
-    public init() {}
-
-    /// Number of currently connected listeners.
+    /// The number of currently connected listeners.
     public var listenerCount: Int { listeners.count }
 
-    /// Subscribes to future values emitted by this signal.
+    // MARK: - Lifecycle
+
+    /// Creates an empty multicast signal with no connected listeners.
+    public init() {}
+
+    // MARK: - Public API
+
+    /// Subscribes `handler` to all future values emitted by this signal.
+    ///
+    /// - Parameter handler: The main-actor callback invoked for each emitted value.
+    ///
+    /// - Returns: A `MacHooSubscription` token that retains the registration until disconnected or deallocated.
     @discardableResult
     public func connect(_ handler: @escaping @MainActor (Value) -> Void) -> MacHooSubscription {
 
@@ -70,7 +102,11 @@ public final class MacHooSignal<Value: Sendable> {
 
     }
 
-    /// Subscribes to at most one future value, disconnecting atomically before invoking `handler`.
+    /// Subscribes `handler` to at most one future value, disconnecting atomically before invocation.
+    ///
+    /// - Parameter handler: The main-actor callback invoked once on the next emission.
+    ///
+    /// - Returns: A `MacHooSubscription` token that can cancel the registration before emission.
     @discardableResult
     public func connectOnce(_ handler: @escaping @MainActor (Value) -> Void) -> MacHooSubscription {
 
@@ -79,18 +115,26 @@ public final class MacHooSignal<Value: Sendable> {
     }
 
     /// Emits `value` to all listeners that were connected when emission started.
+    ///
+    /// Listeners registered during delivery do not receive the in-flight event, and listeners
+    /// disconnected by earlier callbacks are skipped.
+    ///
+    /// - Parameter value: The payload delivered to each active listener.
     public func emit(_ value: Value) {
 
+        // Snapshot first, then re-verify membership per entry: callbacks routinely mutate this
+        // signal reentrantly (disconnecting peers, adding listeners, or firing nested emissions).
         let snapshot = listeners
         for entry in snapshot {
 
             guard let index = listeners.firstIndex(where: { $0.id == entry.id }) else {
 
-                // Listener disconnected during an earlier callback in this emission.
                 continue
 
             }
 
+            // Remove one-shot listeners BEFORE invoking `handler` so a reentrant `emit(_:)`
+            // inside the callback cannot double-fire them.
             if entry.oneShot {
 
                 listeners.remove(at: index)
@@ -103,12 +147,14 @@ public final class MacHooSignal<Value: Sendable> {
 
     }
 
-    /// Disconnects every active listener.
+    /// Disconnects every currently registered listener.
     public func removeAll() {
 
         listeners.removeAll()
 
     }
+
+    // MARK: - Private Helpers
 
     private func register(
         oneShot: Bool,
@@ -129,15 +175,24 @@ public final class MacHooSignal<Value: Sendable> {
 
 // MARK: - System Events Capability
 
-/// State transition emitted when the host observes a Caps Lock toggle.
+/// Represents a state transition emitted when the host observes a Caps Lock toggle.
 public struct CapsLockEvent: Sendable, Hashable, Codable {
 
-    /// `true` when Caps Lock is currently engaged.
+    // MARK: - Properties
+
+    /// Indicates whether Caps Lock is currently engaged.
     public let isEnabled: Bool
 
-    /// Timestamp when the host observed the transition.
+    /// The timestamp when the host observed the transition.
     public let observedAt: Date
 
+    // MARK: - Lifecycle
+
+    /// Creates a Caps Lock state transition event.
+    ///
+    /// - Parameters:
+    ///   - isEnabled: `true` if Caps Lock is engaged.
+    ///   - observedAt: The observation timestamp; defaults to the current date.
     public init(isEnabled: Bool, observedAt: Date = Date()) {
 
         self.isEnabled  = isEnabled
@@ -147,20 +202,31 @@ public struct CapsLockEvent: Sendable, Hashable, Codable {
 
 }
 
-/// Power and battery snapshot exposed by the host.
+/// Represents a power and battery snapshot exposed by the host.
 public struct SystemBatterySnapshot: Sendable, Hashable, Codable {
 
-    /// Charge percentage in `0...100`.
+    // MARK: - Properties
+
+    /// The battery charge percentage clamped to `0...100`.
     public let percentage: Int
 
-    /// `true` when connected to external power.
+    /// Indicates whether the host is connected to external power.
     public let isCharging: Bool
 
-    /// `true` when macOS Low Power Mode is active.
+    /// Indicates whether macOS Low Power Mode is currently active.
     public let isLowPowerMode: Bool
 
+    // MARK: - Lifecycle
+
+    /// Creates a battery snapshot, clamping `percentage` to `0...100`.
+    ///
+    /// - Parameters:
+    ///   - percentage: The charge percentage reported by the power source.
+    ///   - isCharging: `true` when connected to external power.
+    ///   - isLowPowerMode: `true` when Low Power Mode is enabled; defaults to `false`.
     public init(percentage: Int, isCharging: Bool, isLowPowerMode: Bool = false) {
 
+        // Clamp against occasional bogus negative or >100 readings from power-source probes and fixtures.
         self.percentage     = max(0, min(100, percentage))
         self.isCharging     = isCharging
         self.isLowPowerMode = isLowPowerMode
@@ -169,29 +235,29 @@ public struct SystemBatterySnapshot: Sendable, Hashable, Codable {
 
 }
 
-/// Host-multiplexed system event stream so plugins never install duplicate global OS monitors.
+/// Provides a host-multiplexed system event stream so plugins never install duplicate global OS monitors.
 @MainActor
 public protocol SystemEventsCapability: AnyObject {
 
-    /// Latest known Caps Lock state, or `nil` if unobserved.
+    /// The latest known Caps Lock state, or `nil` if unobserved.
     var isCapsLockEnabled: Bool? { get }
 
-    /// `true` while the macOS session is locked.
+    /// Indicates whether the macOS session is currently locked.
     var isScreenLocked: Bool { get }
 
-    /// `true` while the system or displays are asleep.
+    /// Indicates whether the system or displays are currently asleep.
     var isDisplayAsleep: Bool { get }
 
-    /// Latest battery snapshot, if available.
+    /// The latest battery snapshot, or `nil` if unavailable.
     var battery: SystemBatterySnapshot? { get }
 
     /// Emits when Caps Lock transitions on or off.
     var onCapsLockChanged: MacHooSignal<CapsLockEvent> { get }
 
-    /// Emits when the macOS lock state changes (`true` = locked, `false` = unlocked).
+    /// Emits when the macOS lock state changes (`true` when locked, `false` when unlocked).
     var onScreenLockChanged: MacHooSignal<Bool> { get }
 
-    /// Emits when display sleep state changes (`true` = asleep, `false` = awake).
+    /// Emits when display sleep state changes (`true` when asleep, `false` when awake).
     var onDisplaySleepChanged: MacHooSignal<Bool> { get }
 
     /// Emits when battery state changes significantly.
@@ -201,40 +267,58 @@ public protocol SystemEventsCapability: AnyObject {
 
 // MARK: - Notification Bridge Capability
 
-/// Incoming interactive request forwarded by the host's notification bridge
-/// (for example, an incoming peer share request, pairing prompt, or consent alert).
+/// Represents an incoming interactive request forwarded by the host's notification bridge.
+///
+/// Typical sources include incoming peer share prompts, pairing dialogs, and consent alerts.
 public struct NotificationRequestEvent: Sendable, Hashable, Codable, Identifiable {
 
-    /// Host-assigned request identifier used when calling `respond(to:instanceToken:actionID:)`.
+    // MARK: - Properties
+
+    /// The host-assigned request identifier used when calling `respond(to:instanceToken:actionID:)`.
     public let id: String
 
-    /// Optional immutable host-issued token binding a specific request instance end-to-end.
+    /// The optional immutable host-issued token binding a specific request instance end-to-end.
     public let instanceToken: String?
 
-    /// Logical channel tag (for example, `"airdrop"`, `"pairing"`, or `"call"`).
+    /// The logical channel tag, such as `"airdrop"`, `"pairing"`, or `"call"`.
     public let channel: String
 
-    /// Primary display title.
+    /// The primary display title for the request.
     public let title: String
 
-    /// Verbatim prompt or subtitle supplied by the request source.
+    /// The verbatim prompt or subtitle supplied by the request source.
     public let prompt: String
 
-    /// Optional sender or peer display name.
+    /// The optional sender or peer display name.
     public let senderName: String?
 
-    /// Optional verification or pairing code.
+    /// The optional verification or pairing code.
     public let code: String?
 
-    /// Optional compressed avatar image bytes (kept in memory only).
+    /// The optional compressed avatar image bytes kept in memory only.
     public let avatarData: Data?
 
-    /// Optional compressed preview thumbnail bytes (kept in memory only).
+    /// The optional compressed preview thumbnail bytes kept in memory only.
     public let previewData: Data?
 
-    /// Available action identifiers (for example, `"accept"`, `"decline"`).
+    /// The available action identifiers, such as `"accept"` and `"decline"`.
     public let actionIDs: [String]
 
+    // MARK: - Lifecycle
+
+    /// Creates a bridged notification request event.
+    ///
+    /// - Parameters:
+    ///   - id: The host-assigned request identifier.
+    ///   - instanceToken: An optional per-instance token binding responses to this exact prompt.
+    ///   - channel: The logical notification channel tag.
+    ///   - title: The primary display title.
+    ///   - prompt: The prompt body or subtitle text.
+    ///   - senderName: An optional sender or peer name.
+    ///   - code: An optional verification or pairing code.
+    ///   - avatarData: Optional compressed avatar image data.
+    ///   - previewData: Optional compressed preview thumbnail data.
+    ///   - actionIDs: The supported response action identifiers; defaults to `["accept", "decline"]`.
     public init(
         id: String,
         instanceToken: String? = nil,
@@ -263,15 +347,24 @@ public struct NotificationRequestEvent: Sendable, Hashable, Codable, Identifiabl
 
 }
 
-/// Follow-up code update for an active bridged notification request.
+/// Represents a follow-up code update for an active bridged notification request.
 public struct NotificationCodeEvent: Sendable, Hashable, Codable {
 
-    /// Logical channel tag matching the active request.
+    // MARK: - Properties
+
+    /// The logical channel tag matching the active request.
     public let channel: String
 
-    /// Short human-readable verification or pairing code.
+    /// The short human-readable verification or pairing code.
     public let code: String
 
+    // MARK: - Lifecycle
+
+    /// Creates a follow-up notification code event.
+    ///
+    /// - Parameters:
+    ///   - channel: The logical channel tag for the active request.
+    ///   - code: The verification or pairing code.
     public init(channel: String, code: String) {
 
         self.channel = channel
@@ -281,7 +374,7 @@ public struct NotificationCodeEvent: Sendable, Hashable, Codable {
 
 }
 
-/// Host capability mediating interactive system notification cards without granting raw OS accessibility to plugins.
+/// Mediates interactive system notification cards without granting raw OS accessibility to plugins.
 @MainActor
 public protocol NotificationBridgeCapability: AnyObject {
 
@@ -291,16 +384,39 @@ public protocol NotificationBridgeCapability: AnyObject {
     /// Emits when an active request updates its confirmation or pairing code.
     var onCodeReceived: MacHooSignal<NotificationCodeEvent> { get }
 
-    /// Asks the host to trigger a safe action (such as `"accept"` or `"decline"`) on the originating request instance.
+    /// Requests that the host trigger a safe action on the originating notification instance.
+    ///
+    /// - Parameters:
+    ///   - requestID: The identifier of the bridged request to answer.
+    ///   - instanceToken: The per-instance token from `NotificationRequestEvent.instanceToken`, or `nil`
+    ///     when the host does not enforce token binding.
+    ///   - actionID: The action identifier to invoke, such as `"accept"` or `"decline"`.
+    ///
+    /// - Throws: Any host or IPC error if the action is rejected or fails to dispatch.
     func respond(to requestID: String, instanceToken: String?, actionID: String) async throws
 
-    /// Convenience overload omitting `instanceToken` for hosts or tests that do not require per-instance tokens.
+    /// Requests that the host trigger an action without specifying an `instanceToken`.
+    ///
+    /// - Parameters:
+    ///   - requestID: The identifier of the bridged request to answer.
+    ///   - actionID: The action identifier to invoke.
+    ///
+    /// - Throws: Any host or IPC error if the action is rejected or fails to dispatch.
     func respond(to requestID: String, actionID: String) async throws
 
 }
 
+// MARK: - NotificationBridgeCapability Defaults
+
 public extension NotificationBridgeCapability {
 
+    /// Forwards an untokenized notification response to `respond(to:instanceToken:actionID:)` with `nil`.
+    ///
+    /// - Parameters:
+    ///   - requestID: The identifier of the bridged request to answer.
+    ///   - actionID: The action identifier to invoke.
+    ///
+    /// - Throws: Any error thrown by `respond(to:instanceToken:actionID:)`.
     func respond(to requestID: String, actionID: String) async throws {
 
         try await respond(to: requestID, instanceToken: nil, actionID: actionID)
@@ -311,42 +427,67 @@ public extension NotificationBridgeCapability {
 
 // MARK: - Transfer Capability
 
-/// Phase reported by the host when an outbound file share or transfer updates.
+/// Describes the lifecycle phase of an outbound file share or peer transfer.
 public enum TransferEventPhase: String, CaseIterable, Sendable, Hashable, Codable {
 
+    /// Waiting for peer discovery or recipient acceptance.
     case waiting
+
+    /// Actively transmitting file payloads.
     case active
+
+    /// Completed successfully.
     case finished
+
+    /// Terminated with a transport or filesystem error.
     case failed
+
+    /// Rejected by the remote recipient.
     case declined
+
+    /// Aborted by the local user or host before completion.
     case cancelled
 
 }
 
-/// Outbound transfer status emitted by the host's file shelf or share picker.
+/// Represents an outbound transfer status update emitted by the host's file shelf or share picker.
 public struct TransferEvent: Sendable, Hashable, Codable, Identifiable {
 
-    /// Host-assigned transfer identifier.
+    // MARK: - Properties
+
+    /// The host-assigned transfer identifier.
     public let id: String
 
-    /// Channel identifier (for example, `"airdrop"` or `"localsend"`).
+    /// The transfer channel identifier, such as `"airdrop"` or `"localsend"`.
     public let channel: String
 
-    /// Current transfer lifecycle phase.
+    /// The current transfer lifecycle phase.
     public let phase: TransferEventPhase
 
-    /// Target peer or device name, if known.
+    /// The target peer or device name, or `nil` when unknown.
     public let peerName: String?
 
-    /// File paths participating in the transfer.
+    /// The file paths participating in the transfer.
     public let filePaths: [String]
 
-    /// Normalized progress in `0.0...1.0`, when known.
+    /// The normalized progress in `0.0...1.0`, or `nil` when indeterminate.
     public let progress: Double?
 
-    /// Optional status prompt or failure reason.
+    /// The optional status prompt or failure explanation.
     public let detail: String?
 
+    // MARK: - Lifecycle
+
+    /// Creates an outbound transfer event.
+    ///
+    /// - Parameters:
+    ///   - id: The host-assigned transfer identifier.
+    ///   - channel: The transfer channel identifier.
+    ///   - phase: The current lifecycle phase.
+    ///   - peerName: The target peer name, or `nil` if unknown.
+    ///   - filePaths: The file paths included in the transfer.
+    ///   - progress: The normalized transfer progress, or `nil` if indeterminate.
+    ///   - detail: An optional status message or failure reason.
     public init(
         id: String,
         channel: String,
@@ -369,31 +510,62 @@ public struct TransferEvent: Sendable, Hashable, Codable, Identifiable {
 
 }
 
-/// Host capability bridging outbound share sessions and safe file reveal actions.
+/// Bridges outbound share sessions and safe file reveal actions through the host.
 @MainActor
 public protocol TransferCapability: AnyObject {
 
     /// Emits outbound transfer updates originated from the host's file shelf or picker.
     var onOutgoingTransfer: MacHooSignal<TransferEvent> { get }
 
-    /// Reveals a completed file in Finder (no-op in isolated test harnesses).
+    /// Reveals a completed file in Finder (a no-op in isolated test harnesses).
+    ///
+    /// - Parameter url: The file URL to select in Finder.
+    ///
+    /// - Throws: Any host or IPC error if the reveal request fails.
     func revealFile(at url: URL) async throws
 
 }
 
-// MARK: - Media & Weather Capabilities (Foundation for Lock Screen & Media Plugins)
+// MARK: - Media Capability
 
-/// Read-only playback snapshot exposed to plugins such as lock overlays or status widgets.
+/// Represents a read-only media playback snapshot exposed to plugins such as overlays and widgets.
 public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
 
+    // MARK: - Properties
+
+    /// Indicates whether playback is actively progressing.
     public let isPlaying: Bool
+
+    /// The track or media item title.
     public let title: String
+
+    /// The primary artist or creator name.
     public let artist: String
+
+    /// The optional album or collection name.
     public let album: String?
+
+    /// The total item duration in seconds.
     public let duration: TimeInterval
+
+    /// The current playback position in seconds.
     public let elapsed: TimeInterval
+
+    /// The optional compressed artwork image bytes kept in memory only.
     public let artworkData: Data?
 
+    // MARK: - Lifecycle
+
+    /// Creates a media playback snapshot.
+    ///
+    /// - Parameters:
+    ///   - isPlaying: `true` if media is actively playing.
+    ///   - title: The media title.
+    ///   - artist: The artist or creator name.
+    ///   - album: An optional album name.
+    ///   - duration: The total duration in seconds; defaults to `0`.
+    ///   - elapsed: The elapsed playback time in seconds; defaults to `0`.
+    ///   - artworkData: Optional compressed artwork image data.
     public init(
         isPlaying: Bool,
         title: String,
@@ -416,35 +588,71 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
 
 }
 
-/// Transport actions a plugin can request from the host's media owner.
+/// Enumerates media transport actions a plugin can request from the host's media owner.
 public enum MediaTransportCommand: String, CaseIterable, Sendable, Hashable, Codable {
 
+    /// Toggles between playing and paused states.
     case playPause
+
+    /// Advances to the next track or chapter.
     case nextTrack
+
+    /// Returns to the previous track or restarts the current track.
     case previousTrack
 
 }
 
-/// Host media playback capability.
+/// Provides host-observed media playback state and transport control dispatch.
 @MainActor
 public protocol MediaCapability: AnyObject {
 
+    /// The latest media playback snapshot, or `nil` when no media session is active.
     var currentPlayback: MediaPlaybackSnapshot? { get }
+
+    /// Emits whenever the host's playback snapshot updates or clears.
     var onPlaybackChanged: MacHooSignal<MediaPlaybackSnapshot?> { get }
 
+    /// Sends a transport command to the host's active media controller.
+    ///
+    /// - Parameter command: The transport action to trigger.
+    ///
+    /// - Throws: Any host or IPC error if the command fails to dispatch.
     func sendTransportCommand(_ command: MediaTransportCommand) async throws
 
 }
 
-/// Weather snapshot exposed to widgets and overlays.
+// MARK: - Weather Capability
+
+/// Represents a weather snapshot exposed to widgets and overlays.
 public struct WeatherSnapshot: Sendable, Hashable, Codable {
 
+    // MARK: - Properties
+
+    /// The localized display name of the observed location.
     public let locationName: String
+
+    /// The ambient temperature in degrees Celsius.
     public let temperatureCelsius: Double
+
+    /// The SF Symbol name illustrating the current weather condition.
     public let conditionSymbol: String
+
+    /// The short localized condition summary, such as `"Clear"` or `"Light Rain"`.
     public let conditionSummary: String
+
+    /// The timestamp when the weather reading was refreshed.
     public let updatedAt: Date
 
+    // MARK: - Lifecycle
+
+    /// Creates a weather snapshot.
+    ///
+    /// - Parameters:
+    ///   - locationName: The display name of the weather location.
+    ///   - temperatureCelsius: The temperature in degrees Celsius.
+    ///   - conditionSymbol: The SF Symbol name for the weather condition.
+    ///   - conditionSummary: A concise text summary of the condition.
+    ///   - updatedAt: The observation timestamp; defaults to the current date.
     public init(
         locationName: String,
         temperatureCelsius: Double,
@@ -463,77 +671,156 @@ public struct WeatherSnapshot: Sendable, Hashable, Codable {
 
 }
 
-/// Host weather capability.
+/// Provides host-observed weather snapshots and change notifications.
 @MainActor
 public protocol WeatherCapability: AnyObject {
 
+    /// The most recent weather snapshot, or `nil` when unavailable.
     var currentWeather: WeatherSnapshot? { get }
+
+    /// Emits whenever the host updates or clears its cached weather snapshot.
     var onWeatherChanged: MacHooSignal<WeatherSnapshot?> { get }
 
 }
 
-/// Subtle haptic feedback styles routed through the host.
+// MARK: - Haptics Capability
+
+/// Enumerates tactile feedback patterns routed through the host's haptic performer.
 public enum HapticFeedbackStyle: String, CaseIterable, Sendable, Hashable, Codable {
 
+    /// A light alignment or selection tap.
     case subtle
+
+    /// A confirmatory tactile pulse for completed actions.
     case success
+
+    /// A cautionary tactile pulse signaling attention.
     case warning
+
+    /// A distinct negative tactile pulse for rejected or failed actions.
     case error
 
 }
 
-/// Host haptic feedback capability.
+/// Provides host-mediated trackpad haptic feedback for plugins.
 @MainActor
 public protocol HapticsCapability: AnyObject {
 
+    /// Plays a tactile feedback pattern through the host.
+    ///
+    /// - Parameter style: The haptic feedback style to perform.
     func play(_ style: HapticFeedbackStyle)
 
 }
 
 // MARK: - Aggregated Host Capabilities
 
-/// Typed bundle of host-provided capabilities injected through `MacHooHostContext.capabilities`.
+/// Aggregates all typed host capabilities injected through `MacHooHostContext.capabilities`.
 @MainActor
 public protocol HostCapabilities: AnyObject {
 
+    /// The multiplexed system events capability.
     var system: any SystemEventsCapability { get }
+
+    /// The interactive notification bridge capability.
     var notifications: any NotificationBridgeCapability { get }
+
+    /// The outbound transfer and file reveal capability.
     var transfer: any TransferCapability { get }
+
+    /// The media playback state and transport capability.
     var media: any MediaCapability { get }
+
+    /// The weather snapshot capability.
     var weather: any WeatherCapability { get }
+
+    /// The trackpad haptic feedback capability.
     var haptics: any HapticsCapability { get }
+
+    /// The VPN status capability.
     var vpn: any VPNCapability { get }
+
+    /// The network reachability and interface capability.
     var network: any NetworkCapability { get }
+
+    /// The external drive monitoring and ejection capability.
     var drives: any DriveCapability { get }
+
+    /// The stay-awake sleep assertion capability.
     var sleepAssertion: any SleepAssertionCapability { get }
+
+    /// The standalone overlay surface capability.
     var overlay: any OverlayCapability { get }
+
+    /// The concealed-filtered clipboard capability.
     var clipboard: any ClipboardCapability { get }
+
+    /// The read-only frontmost application capability.
     var activeApp: any ActiveAppCapability { get }
+
+    /// The host-multiplexed system statistics capability.
     var systemStats: any SystemStatsCapability { get }
+
+    /// The read-only calendar summary capability.
     var calendar: any CalendarCapability { get }
+
+    /// The Focus and Do Not Disturb capability.
     var focus: any FocusCapability { get }
+
+    /// The audio output device capability.
     var audioDevice: any AudioDeviceCapability { get }
+
+    /// The custom URL route delivery capability.
     var urlRoutes: any URLRouteCapability { get }
+
+    /// The Apple Shortcuts invocation capability.
     var shortcuts: any ShortcutsCapability { get }
+
+    /// The declarative surface, contribution, and MCP publishing capability.
     var surfaces: any SurfacePublishingCapability { get }
 
 }
 
+// MARK: - HostCapabilities Defaults
+
 public extension HostCapabilities {
 
+    // Default v1.1 capabilities to the shared no-op instance so existing v1.0 host conformers
+    // stay source-compatible without writing nine empty stub implementations.
+
+    /// Returns the shared no-op clipboard capability fallback.
     var clipboard: any ClipboardCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op active application capability fallback.
     var activeApp: any ActiveAppCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op system statistics capability fallback.
     var systemStats: any SystemStatsCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op calendar capability fallback.
     var calendar: any CalendarCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op Focus capability fallback.
     var focus: any FocusCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op audio device capability fallback.
     var audioDevice: any AudioDeviceCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op URL route capability fallback.
     var urlRoutes: any URLRouteCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op Shortcuts capability fallback.
     var shortcuts: any ShortcutsCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op declarative surface publishing capability fallback.
     var surfaces: any SurfacePublishingCapability { DefaultHostCapabilities.noop }
 
 }
 
-/// Concrete, mutable `HostCapabilities` container usable by both production hosts and IPC runners.
+// MARK: - Default Host Capabilities
+
+/// Implements every `HostCapabilities` contract with mutable snapshots, multicast signals, and
+/// closure hooks usable by both production hosts and out-of-process IPC runners.
 @MainActor
 public final class DefaultHostCapabilities:
     HostCapabilities,
@@ -559,128 +846,272 @@ public final class DefaultHostCapabilities:
     SurfacePublishingCapability
 {
 
-    /// Shared no-op fallback instance for minimal contexts that do not wire capabilities.
+    // MARK: - Shared Fallback
+
+    /// The shared no-op fallback instance for minimal contexts that do not wire capabilities.
     public static let noop = DefaultHostCapabilities()
 
+    // MARK: - HostCapabilities Accessors
+
+    /// Returns `self` as `SystemEventsCapability`.
     public var system: any SystemEventsCapability { self }
+
+    /// Returns `self` as `NotificationBridgeCapability`.
     public var notifications: any NotificationBridgeCapability { self }
+
+    /// Returns `self` as `TransferCapability`.
     public var transfer: any TransferCapability { self }
+
+    /// Returns `self` as `MediaCapability`.
     public var media: any MediaCapability { self }
+
+    /// Returns `self` as `WeatherCapability`.
     public var weather: any WeatherCapability { self }
+
+    /// Returns `self` as `HapticsCapability`.
     public var haptics: any HapticsCapability { self }
+
+    /// Returns `self` as `VPNCapability`.
     public var vpn: any VPNCapability { self }
+
+    /// Returns `self` as `NetworkCapability`.
     public var network: any NetworkCapability { self }
+
+    /// Returns `self` as `DriveCapability`.
     public var drives: any DriveCapability { self }
+
+    /// Returns `self` as `SleepAssertionCapability`.
     public var sleepAssertion: any SleepAssertionCapability { self }
+
+    /// Returns `self` as `OverlayCapability`.
     public var overlay: any OverlayCapability { self }
+
+    /// Returns `self` as `ClipboardCapability`.
     public var clipboard: any ClipboardCapability { self }
+
+    /// Returns `self` as `ActiveAppCapability`.
     public var activeApp: any ActiveAppCapability { self }
+
+    /// Returns `self` as `SystemStatsCapability`.
     public var systemStats: any SystemStatsCapability { self }
+
+    /// Returns `self` as `CalendarCapability`.
     public var calendar: any CalendarCapability { self }
+
+    /// Returns `self` as `FocusCapability`.
     public var focus: any FocusCapability { self }
+
+    /// Returns `self` as `AudioDeviceCapability`.
     public var audioDevice: any AudioDeviceCapability { self }
+
+    /// Returns `self` as `URLRouteCapability`.
     public var urlRoutes: any URLRouteCapability { self }
+
+    /// Returns `self` as `ShortcutsCapability`.
     public var shortcuts: any ShortcutsCapability { self }
+
+    /// Returns `self` as `SurfacePublishingCapability`.
     public var surfaces: any SurfacePublishingCapability { self }
 
-    // System
-    public private(set) var isCapsLockEnabled: Bool?
-    public private(set) var isScreenLocked = false
-    public private(set) var isDisplayAsleep = false
-    public private(set) var battery: SystemBatterySnapshot?
-    public let onCapsLockChanged     = MacHooSignal<CapsLockEvent>()
-    public let onScreenLockChanged   = MacHooSignal<Bool>()
-    public let onDisplaySleepChanged = MacHooSignal<Bool>()
-    public let onBatteryChanged      = MacHooSignal<SystemBatterySnapshot>()
+    // MARK: - System Events State & Signals
 
-    // Notifications
+    /// The latest observed Caps Lock state, or `nil` if unobserved.
+    public private(set) var isCapsLockEnabled: Bool?
+
+    /// Indicates whether the host session is currently locked.
+    public private(set) var isScreenLocked = false
+
+    /// Indicates whether the host display is currently asleep.
+    public private(set) var isDisplayAsleep = false
+
+    /// The latest battery snapshot, or `nil` if unavailable.
+    public private(set) var battery: SystemBatterySnapshot?
+
+    /// Emits when `pushCapsLock(_:)` delivers a Caps Lock transition.
+    public let onCapsLockChanged = MacHooSignal<CapsLockEvent>()
+
+    /// Emits when `pushScreenLock(_:)` updates the screen lock state.
+    public let onScreenLockChanged = MacHooSignal<Bool>()
+
+    /// Emits when `pushDisplaySleep(_:)` updates the display sleep state.
+    public let onDisplaySleepChanged = MacHooSignal<Bool>()
+
+    /// Emits when `pushBattery(_:)` delivers a battery snapshot.
+    public let onBatteryChanged = MacHooSignal<SystemBatterySnapshot>()
+
+    // MARK: - Notification Bridge Signals & Hooks
+
+    /// Emits when `pushNotificationRequest(_:)` forwards an interactive request.
     public let onRequestReceived = MacHooSignal<NotificationRequestEvent>()
-    public let onCodeReceived    = MacHooSignal<NotificationCodeEvent>()
+
+    /// Emits when `pushNotificationCode(_:)` forwards a follow-up code.
+    public let onCodeReceived = MacHooSignal<NotificationCodeEvent>()
+
+    /// The legacy untokenized notification response hook invoked when `onRespondToRequestWithToken` is `nil`.
     public var onRespondToRequest: (@MainActor (String, String) async throws -> Void)?
+
+    /// The preferred notification response hook receiving `(requestID, instanceToken, actionID)`.
     public var onRespondToRequestWithToken: (@MainActor (String, String?, String) async throws -> Void)?
 
-    // Transfer
+    // MARK: - Transfer Signals & Hooks
+
+    /// Emits when `pushOutgoingTransfer(_:)` delivers an outbound transfer update.
     public let onOutgoingTransfer = MacHooSignal<TransferEvent>()
+
+    /// The hook invoked by `revealFile(at:)`.
     public var onRevealFile: (@MainActor (URL) async throws -> Void)?
 
-    // Media
+    // MARK: - Media State, Signals & Hooks
+
+    /// The latest media playback snapshot, or `nil` when idle.
     public private(set) var currentPlayback: MediaPlaybackSnapshot?
+
+    /// Emits when `pushMediaPlayback(_:)` updates `currentPlayback`.
     public let onPlaybackChanged = MacHooSignal<MediaPlaybackSnapshot?>()
+
+    /// The hook invoked by `sendTransportCommand(_:)`.
     public var onMediaCommand: (@MainActor (MediaTransportCommand) async throws -> Void)?
 
-    // Weather
+    // MARK: - Weather & Haptics State, Signals & Hooks
+
+    /// The latest weather snapshot, or `nil` when unavailable.
     public private(set) var currentWeather: WeatherSnapshot?
+
+    /// Emits when `pushWeather(_:)` updates `currentWeather`.
     public let onWeatherChanged = MacHooSignal<WeatherSnapshot?>()
 
-    // Haptics
+    /// The hook invoked by `play(_:)`.
     public var onHaptic: (@MainActor (HapticFeedbackStyle) -> Void)?
 
-    // VPN
+    // MARK: - VPN & Network State, Signals & Hooks
+
+    /// The latest VPN snapshot, or `nil` when no VPN is observed.
     public private(set) var currentVPN: VPNSnapshot?
+
+    /// Emits when `pushVPN(_:)` updates `currentVPN`.
     public let onVPNChanged = MacHooSignal<VPNSnapshot?>()
+
+    /// The hook invoked by `refreshVPNStatus()`.
     public var onRefreshVPN: (@MainActor () async throws -> Void)?
 
-    // Network
+    /// The latest network status snapshot, or `nil` when unobserved.
     public private(set) var currentNetwork: NetworkStatusSnapshot?
+
+    /// Emits when `pushNetwork(_:)` updates `currentNetwork`.
     public let onNetworkChanged = MacHooSignal<NetworkStatusSnapshot>()
 
-    // Drives
+    // MARK: - External Drives & Sleep Assertions State, Signals & Hooks
+
+    /// Emits when `pushDriveEvent(_:)` delivers a volume lifecycle event.
     public let onDriveEvent = MacHooSignal<MountedDriveEvent>()
+
+    /// The legacy untokenized drive ejection hook invoked when `onEjectDriveWithToken` is `nil`.
     public var onEjectDrive: (@MainActor (String) async throws -> Void)?
+
+    /// The preferred drive ejection hook receiving `(volumeUUID, connectionToken)`.
     public var onEjectDriveWithToken: (@MainActor (String, String?) async throws -> Void)?
 
-    // Sleep Assertions
+    /// The currently active stay-awake sleep assertion, or `nil` when none is held.
     public private(set) var activeAssertion: SleepAssertionState?
+
+    /// The hook invoked by `acquireAssertion(_:)`.
     public var onAcquireSleepAssertion: (@MainActor (SleepAssertionState) async throws -> Void)?
+
+    /// The hook invoked by `releaseAssertion(id:)`.
     public var onReleaseSleepAssertion: (@MainActor (String) async throws -> Void)?
 
-    // Overlays
+    // MARK: - Overlays State, Signals & Hooks
+
+    /// The currently active standalone overlay descriptors.
     public private(set) var activeOverlays: [OverlaySurfaceDescriptor] = []
+
+    /// Emits when an overlay is presented, updated, or dismissed.
     public let onOverlayChanged = MacHooSignal<OverlaySurfaceUpdate>()
+
+    /// The hook invoked by `presentOverlay(_:metadata:)`.
     public var onPresentOverlay: (@MainActor (OverlaySurfaceDescriptor, [String: String]) async throws -> Void)?
+
+    /// The hook invoked by `dismissOverlay(id:)`.
     public var onDismissOverlay: (@MainActor (String) async throws -> Void)?
 
-    // Clipboard
+    // MARK: - Extended Desktop & Automation State, Signals & Hooks
+
+    /// The latest non-concealed clipboard snapshot, or `nil` if unobserved.
     public private(set) var latestEntry: ClipboardEntrySnapshot?
+
+    /// Emits when `pushClipboard(_:)` updates `latestEntry`.
     public let onClipboardChanged = MacHooSignal<ClipboardEntrySnapshot>()
+
+    /// The hook invoked by `writeText(_:)`.
     public var onWriteClipboard: (@MainActor (String) async throws -> Void)?
 
-    // Active App
+    /// The latest frontmost application snapshot, or `nil` if unobserved.
     public private(set) var currentApp: ActiveAppSnapshot?
+
+    /// Emits when `pushActiveApp(_:)` updates `currentApp`.
     public let onActiveAppChanged = MacHooSignal<ActiveAppSnapshot>()
 
-    // System Stats
+    /// The latest system statistics sample, or `nil` if unobserved.
     public private(set) var currentStats: SystemStatsSnapshot?
+
+    /// Emits when `pushSystemStats(_:)` updates `currentStats`.
     public let onStatsChanged = MacHooSignal<SystemStatsSnapshot>()
 
-    // Calendar
+    /// The latest list of upcoming calendar event summaries.
     public private(set) var upcomingEvents: [CalendarEventSummary] = []
+
+    /// Emits when `pushCalendarEvents(_:)` refreshes `upcomingEvents`.
     public let onEventsChanged = MacHooSignal<[CalendarEventSummary]>()
 
-    // Focus
+    /// The latest Focus mode snapshot, or `nil` if unobserved.
     public private(set) var currentFocus: FocusStateSnapshot?
+
+    /// Emits when `pushFocus(_:)` updates `currentFocus`.
     public let onFocusChanged = MacHooSignal<FocusStateSnapshot>()
 
-    // Audio Device
+    /// The latest audio output device snapshot, or `nil` if unobserved.
     public private(set) var currentOutput: AudioDeviceSnapshot?
+
+    /// Emits when `pushAudioDevice(_:)` updates `currentOutput`.
     public let onAudioDeviceChanged = MacHooSignal<AudioDeviceSnapshot>()
 
-    // URL Routes & Shortcuts
+    /// Emits when `pushURLRoute(_:)` delivers an incoming URL route event.
     public let onURLRoute = MacHooSignal<URLRouteEvent>()
+
+    /// The hook invoked by `runShortcut(named:input:)`.
     public var onRunShortcut: (@MainActor (String, String?) async throws -> Void)?
 
-    // Declarative Surfaces & Automation Contributions
-    public let onFileDropped    = MacHooSignal<ShelfFileDropEvent>()
+    /// Emits when `pushFileDrop(_:)` delivers a shelf file drop event.
+    public let onFileDropped = MacHooSignal<ShelfFileDropEvent>()
+
+    /// Emits when `pushMCPInvocation(_:)` delivers an incoming MCP tool invocation.
     public let onMCPToolInvoked = MacHooSignal<MCPToolInvocationEvent>()
+
+    /// The hook invoked by `publishSurface(_:)`.
     public var onPublishSurface: (@MainActor (SurfaceUpsertPayload) async throws -> Void)?
+
+    /// The hook invoked by `patchSurface(_:)`.
+    public var onPatchSurface: (@MainActor (SurfacePatchPayload) async throws -> Void)?
+
+    /// The hook invoked by `dismissSurface(id:kind:)`.
     public var onDismissSurface: (@MainActor (String?, MacHooSurfaceKind?) async throws -> Void)?
+
+    /// The hook invoked by `syncContributions(_:)`.
     public var onSyncContributions: (@MainActor (ContributionSyncPayload) async throws -> Void)?
+
+    /// The hook invoked by `submitMCPResult(_:)`.
     public var onSubmitMCPResult: (@MainActor (MCPToolResultPayload) async throws -> Void)?
 
+    // MARK: - Lifecycle
+
+    /// Creates a blank capability container with empty snapshots and unwired action hooks.
     public init() {}
 
-    // MARK: Host Push Helpers
+    // MARK: - Host Push Helpers
 
+    /// Stores the latest Caps Lock state and emits `event` on `onCapsLockChanged`.
+    ///
+    /// - Parameter event: The Caps Lock state transition observed by the host.
     public func pushCapsLock(_ event: CapsLockEvent) {
 
         isCapsLockEnabled = event.isEnabled
@@ -688,6 +1119,9 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Stores the latest screen lock state and emits `locked` on `onScreenLockChanged`.
+    ///
+    /// - Parameter locked: `true` when the macOS session locks; `false` when unlocked.
     public func pushScreenLock(_ locked: Bool) {
 
         isScreenLocked = locked
@@ -695,6 +1129,9 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Stores the latest display sleep state and emits `asleep` on `onDisplaySleepChanged`.
+    ///
+    /// - Parameter asleep: `true` when the display enters sleep; `false` when it wakes.
     public func pushDisplaySleep(_ asleep: Bool) {
 
         isDisplayAsleep = asleep
@@ -702,6 +1139,9 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Stores `snapshot` in `battery` and emits it on `onBatteryChanged`.
+    ///
+    /// - Parameter snapshot: The latest battery reading from the host.
     public func pushBattery(_ snapshot: SystemBatterySnapshot) {
 
         battery = snapshot
@@ -709,24 +1149,36 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Emits an incoming interactive notification request on `onRequestReceived`.
+    ///
+    /// - Parameter event: The bridged notification request event.
     public func pushNotificationRequest(_ event: NotificationRequestEvent) {
 
         onRequestReceived.emit(event)
 
     }
 
+    /// Emits a follow-up verification or pairing code on `onCodeReceived`.
+    ///
+    /// - Parameter event: The follow-up code event.
     public func pushNotificationCode(_ event: NotificationCodeEvent) {
 
         onCodeReceived.emit(event)
 
     }
 
+    /// Emits an outbound file transfer status update on `onOutgoingTransfer`.
+    ///
+    /// - Parameter event: The outbound transfer lifecycle update.
     public func pushOutgoingTransfer(_ event: TransferEvent) {
 
         onOutgoingTransfer.emit(event)
 
     }
 
+    /// Stores `snapshot` in `currentPlayback` and emits it on `onPlaybackChanged`.
+    ///
+    /// - Parameter snapshot: The latest media playback state, or `nil` when playback clears.
     public func pushMediaPlayback(_ snapshot: MediaPlaybackSnapshot?) {
 
         currentPlayback = snapshot
@@ -734,6 +1186,9 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Stores `snapshot` in `currentWeather` and emits it on `onWeatherChanged`.
+    ///
+    /// - Parameter snapshot: The latest weather snapshot, or `nil` when unavailable.
     public func pushWeather(_ snapshot: WeatherSnapshot?) {
 
         currentWeather = snapshot
@@ -741,6 +1196,9 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Stores `snapshot` in `currentVPN` and emits it on `onVPNChanged`.
+    ///
+    /// - Parameter snapshot: The latest VPN snapshot, or `nil` when no VPN is active.
     public func pushVPN(_ snapshot: VPNSnapshot?) {
 
         currentVPN = snapshot
@@ -748,6 +1206,9 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Stores `snapshot` in `currentNetwork` and emits it on `onNetworkChanged`.
+    ///
+    /// - Parameter snapshot: The latest network reachability snapshot.
     public func pushNetwork(_ snapshot: NetworkStatusSnapshot) {
 
         currentNetwork = snapshot
@@ -755,12 +1216,18 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Emits an external volume lifecycle event on `onDriveEvent`.
+    ///
+    /// - Parameter event: The drive mount or ejection event.
     public func pushDriveEvent(_ event: MountedDriveEvent) {
 
         onDriveEvent.emit(event)
 
     }
 
+    /// Reconciles `activeOverlays` against `update` and emits it on `onOverlayChanged`.
+    ///
+    /// - Parameter update: The overlay presentation, update, or dismissal event.
     public func pushOverlayUpdate(_ update: OverlaySurfaceUpdate) {
 
         switch update.action {
@@ -774,10 +1241,107 @@ public final class DefaultHostCapabilities:
 
     }
 
-    // MARK: Capability Actions
+    /// Stores `entry` in `latestEntry` and emits it on `onClipboardChanged`.
+    ///
+    /// - Parameter entry: The non-concealed clipboard snapshot.
+    public func pushClipboard(_ entry: ClipboardEntrySnapshot) {
 
+        latestEntry = entry
+        onClipboardChanged.emit(entry)
+
+    }
+
+    /// Stores `app` in `currentApp` and emits it on `onActiveAppChanged`.
+    ///
+    /// - Parameter app: The frontmost application metadata snapshot.
+    public func pushActiveApp(_ app: ActiveAppSnapshot) {
+
+        currentApp = app
+        onActiveAppChanged.emit(app)
+
+    }
+
+    /// Stores `stats` in `currentStats` and emits it on `onStatsChanged`.
+    ///
+    /// - Parameter stats: The latest system utilization sample.
+    public func pushSystemStats(_ stats: SystemStatsSnapshot) {
+
+        currentStats = stats
+        onStatsChanged.emit(stats)
+
+    }
+
+    /// Replaces `upcomingEvents` and emits `events` on `onEventsChanged`.
+    ///
+    /// - Parameter events: The refreshed upcoming calendar event summaries.
+    public func pushCalendarEvents(_ events: [CalendarEventSummary]) {
+
+        upcomingEvents = events
+        onEventsChanged.emit(events)
+
+    }
+
+    /// Stores `focus` in `currentFocus` and emits it on `onFocusChanged`.
+    ///
+    /// - Parameter focus: The latest Focus mode snapshot.
+    public func pushFocus(_ focus: FocusStateSnapshot) {
+
+        currentFocus = focus
+        onFocusChanged.emit(focus)
+
+    }
+
+    /// Stores `audio` in `currentOutput` and emits it on `onAudioDeviceChanged`.
+    ///
+    /// - Parameter audio: The latest default audio output snapshot.
+    public func pushAudioDevice(_ audio: AudioDeviceSnapshot) {
+
+        currentOutput = audio
+        onAudioDeviceChanged.emit(audio)
+
+    }
+
+    /// Emits an incoming URL route invocation on `onURLRoute`.
+    ///
+    /// - Parameter route: The parsed URL route event.
+    public func pushURLRoute(_ route: URLRouteEvent) {
+
+        onURLRoute.emit(route)
+
+    }
+
+    /// Emits a shelf file drop event on `onFileDropped`.
+    ///
+    /// - Parameter event: The file drop payload.
+    public func pushFileDrop(_ event: ShelfFileDropEvent) {
+
+        onFileDropped.emit(event)
+
+    }
+
+    /// Emits an incoming MCP tool invocation on `onMCPToolInvoked`.
+    ///
+    /// - Parameter event: The MCP tool invocation payload.
+    public func pushMCPInvocation(_ event: MCPToolInvocationEvent) {
+
+        onMCPToolInvoked.emit(event)
+
+    }
+
+    // MARK: - Capability Actions
+
+    /// Dispatches a notification action through `onRespondToRequestWithToken`, falling back to `onRespondToRequest`.
+    ///
+    /// - Parameters:
+    ///   - requestID: The bridged request identifier.
+    ///   - instanceToken: The optional per-instance token binding the request.
+    ///   - actionID: The action identifier to perform.
+    ///
+    /// - Throws: Any error thrown by the wired response hook.
     public func respond(to requestID: String, instanceToken: String?, actionID: String) async throws {
 
+        // Prefer the token-aware hook so strict hosts can verify request lineage; drop down to
+        // the legacy 2-arg closure only when a host/test harness has not adopted instance tokens.
         if let onRespondToRequestWithToken {
 
             try await onRespondToRequestWithToken(requestID, instanceToken, actionID)
@@ -790,12 +1354,24 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Dispatches an untokenized notification action by forwarding `nil` for `instanceToken`.
+    ///
+    /// - Parameters:
+    ///   - requestID: The bridged request identifier.
+    ///   - actionID: The action identifier to perform.
+    ///
+    /// - Throws: Any error thrown by the wired response hook.
     public func respond(to requestID: String, actionID: String) async throws {
 
         try await respond(to: requestID, instanceToken: nil, actionID: actionID)
 
     }
 
+    /// Invokes `onRevealFile` to reveal `url` in Finder.
+    ///
+    /// - Parameter url: The file URL to reveal.
+    ///
+    /// - Throws: Any error thrown by `onRevealFile`.
     public func revealFile(at url: URL) async throws {
 
         if let onRevealFile {
@@ -806,6 +1382,11 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Invokes `onMediaCommand` with `command`.
+    ///
+    /// - Parameter command: The media transport action to perform.
+    ///
+    /// - Throws: Any error thrown by `onMediaCommand`.
     public func sendTransportCommand(_ command: MediaTransportCommand) async throws {
 
         if let onMediaCommand {
@@ -816,12 +1397,18 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Invokes `onHaptic` with `style`.
+    ///
+    /// - Parameter style: The haptic feedback pattern to perform.
     public func play(_ style: HapticFeedbackStyle) {
 
         onHaptic?(style)
 
     }
 
+    /// Invokes `onRefreshVPN` to trigger a fresh VPN state query.
+    ///
+    /// - Throws: Any error thrown by `onRefreshVPN`.
     public func refreshVPNStatus() async throws {
 
         if let onRefreshVPN {
@@ -832,6 +1419,13 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Dispatches a volume ejection request through `onEjectDriveWithToken`, falling back to `onEjectDrive`.
+    ///
+    /// - Parameters:
+    ///   - volumeUUID: The UUID of the volume to eject.
+    ///   - connectionToken: The optional mount-epoch token binding the ejection request.
+    ///
+    /// - Throws: Any error thrown by the wired ejection hook.
     public func ejectDrive(volumeUUID: String, connectionToken: String?) async throws {
 
         if let onEjectDriveWithToken {
@@ -846,12 +1440,22 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Dispatches an untokenized volume ejection request by forwarding `nil` for `connectionToken`.
+    ///
+    /// - Parameter volumeUUID: The UUID of the volume to eject.
+    ///
+    /// - Throws: Any error thrown by the wired ejection hook.
     public func ejectDrive(volumeUUID: String) async throws {
 
         try await ejectDrive(volumeUUID: volumeUUID, connectionToken: nil)
 
     }
 
+    /// Records `state` as `activeAssertion` and invokes `onAcquireSleepAssertion`.
+    ///
+    /// - Parameter state: The sleep assertion parameters to acquire.
+    ///
+    /// - Throws: Any error thrown by `onAcquireSleepAssertion`.
     public func acquireAssertion(_ state: SleepAssertionState) async throws {
 
         activeAssertion = state
@@ -863,6 +1467,11 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Clears `activeAssertion` when its identifier matches `assertionID` and invokes `onReleaseSleepAssertion`.
+    ///
+    /// - Parameter assertionID: The identifier of the assertion to release.
+    ///
+    /// - Throws: Any error thrown by `onReleaseSleepAssertion`.
     public func releaseAssertion(id assertionID: String) async throws {
 
         if activeAssertion?.assertionID == assertionID {
@@ -878,8 +1487,17 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Updates `activeOverlays`, emits an overlay presentation update, and invokes `onPresentOverlay`.
+    ///
+    /// - Parameters:
+    ///   - descriptor: The overlay surface descriptor to present.
+    ///   - metadata: Key-value metadata forwarded to the host renderer.
+    ///
+    /// - Throws: Any error thrown by `onPresentOverlay`.
     public func presentOverlay(_ descriptor: OverlaySurfaceDescriptor, metadata: [String: String]) async throws {
 
+        // Optimistically update local overlay state and emit before awaiting the hook so
+        // in-process listeners observe the descriptor immediately even when no IPC hook is wired.
         activeOverlays.removeAll { $0.id == descriptor.id }
         activeOverlays.append(descriptor)
         onOverlayChanged.emit(OverlaySurfaceUpdate(descriptor: descriptor, action: .present, metadata: metadata))
@@ -892,6 +1510,11 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Removes `surfaceID` from `activeOverlays`, emits a dismissal update if present, and invokes `onDismissOverlay`.
+    ///
+    /// - Parameter surfaceID: The identifier of the overlay surface to dismiss.
+    ///
+    /// - Throws: Any error thrown by `onDismissOverlay`.
     public func dismissOverlay(id surfaceID: String) async throws {
 
         let removed = activeOverlays.first { $0.id == surfaceID }
@@ -910,78 +1533,35 @@ public final class DefaultHostCapabilities:
 
     }
 
-    public func pushClipboard(_ entry: ClipboardEntrySnapshot) {
-
-        latestEntry = entry
-        onClipboardChanged.emit(entry)
-
-    }
-
+    /// Invokes `onWriteClipboard` to copy `text` onto the host pasteboard.
+    ///
+    /// - Parameter text: The plain text to write.
+    ///
+    /// - Throws: Any error thrown by `onWriteClipboard`.
     public func writeText(_ text: String) async throws {
 
         if let onWriteClipboard { try await onWriteClipboard(text) }
 
     }
 
-    public func pushActiveApp(_ app: ActiveAppSnapshot) {
-
-        currentApp = app
-        onActiveAppChanged.emit(app)
-
-    }
-
-    public func pushSystemStats(_ stats: SystemStatsSnapshot) {
-
-        currentStats = stats
-        onStatsChanged.emit(stats)
-
-    }
-
-    public func pushCalendarEvents(_ events: [CalendarEventSummary]) {
-
-        upcomingEvents = events
-        onEventsChanged.emit(events)
-
-    }
-
-    public func pushFocus(_ focus: FocusStateSnapshot) {
-
-        currentFocus = focus
-        onFocusChanged.emit(focus)
-
-    }
-
-    public func pushAudioDevice(_ audio: AudioDeviceSnapshot) {
-
-        currentOutput = audio
-        onAudioDeviceChanged.emit(audio)
-
-    }
-
-    public func pushURLRoute(_ route: URLRouteEvent) {
-
-        onURLRoute.emit(route)
-
-    }
-
+    /// Invokes `onRunShortcut` to run a named Apple Shortcut.
+    ///
+    /// - Parameters:
+    ///   - name: The exact name of the Shortcut to execute.
+    ///   - input: An optional text input passed to the Shortcut.
+    ///
+    /// - Throws: Any error thrown by `onRunShortcut`.
     public func runShortcut(named name: String, input: String?) async throws {
 
         if let onRunShortcut { try await onRunShortcut(name, input) }
 
     }
 
-    public func pushFileDrop(_ event: ShelfFileDropEvent) {
-
-        onFileDropped.emit(event)
-
-    }
-
-    public func pushMCPInvocation(_ event: MCPToolInvocationEvent) {
-
-        onMCPToolInvoked.emit(event)
-
-    }
-
+    /// Validates `surface` and invokes `onPublishSurface`.
+    ///
+    /// - Parameter surface: The declarative surface payload to publish.
+    ///
+    /// - Throws: `MacHooError` if `surface` fails validation, or any error thrown by `onPublishSurface`.
     public func publishSurface(_ surface: SurfaceUpsertPayload) async throws {
 
         try surface.validate()
@@ -989,12 +1569,36 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Validates `patch` and invokes `onPatchSurface`.
+    ///
+    /// - Parameter patch: The incremental surface patch payload to apply.
+    ///
+    /// - Throws: `MacHooError` if `patch` fails validation, or any error thrown by `onPatchSurface`.
+    public func patchSurface(_ patch: SurfacePatchPayload) async throws {
+
+        try patch.validate()
+        if let onPatchSurface { try await onPatchSurface(patch) }
+
+    }
+
+    /// Invokes `onDismissSurface` to dismiss matching plugin surfaces.
+    ///
+    /// - Parameters:
+    ///   - surfaceID: A specific surface identifier, or `nil` to match all identifiers.
+    ///   - kind: A specific surface kind, or `nil` to match all kinds.
+    ///
+    /// - Throws: Any error thrown by `onDismissSurface`.
     public func dismissSurface(id surfaceID: String?, kind: MacHooSurfaceKind?) async throws {
 
         if let onDismissSurface { try await onDismissSurface(surfaceID, kind) }
 
     }
 
+    /// Validates `payload` and invokes `onSyncContributions`.
+    ///
+    /// - Parameter payload: The contribution synchronization snapshot.
+    ///
+    /// - Throws: `MacHooError` if `payload` fails validation, or any error thrown by `onSyncContributions`.
     public func syncContributions(_ payload: ContributionSyncPayload) async throws {
 
         try payload.validate()
@@ -1002,6 +1606,11 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Validates `result` and invokes `onSubmitMCPResult`.
+    ///
+    /// - Parameter result: The MCP tool execution result payload.
+    ///
+    /// - Throws: `MacHooError` if `result` fails validation, or any error thrown by `onSubmitMCPResult`.
     public func submitMCPResult(_ result: MCPToolResultPayload) async throws {
 
         try result.validate()

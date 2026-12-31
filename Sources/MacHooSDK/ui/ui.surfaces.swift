@@ -1,15 +1,45 @@
 import Foundation
+import MacHooUI
 
-/// Host presentation slot targeted by a declarative `MacHooViewNode` surface.
+// MARK: - MacHooUI Error Bridge
+
+extension MacHooViewNode {
+
+    /// Validates this declarative node tree and maps validation errors into `MacHooError`.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload(reason:)` if the tree violates `MacHooUIValidationLimits`.
+    public func validate() throws(MacHooError) {
+
+        // MacHooUI stays strictly dependency-free, so SDK callers cross the module boundary here
+        // instead of dragging MacHooError down into the UI AST package.
+        do {
+
+            try validateTree()
+
+        } catch let error {
+
+            throw .invalidWirePayload(reason: error.errorDescription ?? "Invalid MacHooViewNode payload.")
+
+        }
+
+    }
+
+}
+
+// MARK: - Surface Kinds
+
+/// Identifies the host presentation slot targeted by a declarative `MacHooViewNode` surface.
 public enum MacHooSurfaceKind: String, CaseIterable, Sendable, Hashable, Codable {
+
+    // WARNING: Raw strings are wire-serialized across IPC and stored inside ExtensionStoreListing manifests.
 
     /// Full expanded panel rendered inside the open notch or Dynamic Island.
     case expandedPanel
 
-    /// Interactive widget card placed in the host Shelf/Tray (optionally accepting file drops).
+    /// Interactive widget card placed in the host Shelf or Tray, optionally accepting file drops.
     case shelfWidget
 
-    /// Menu bar status item with optional native popover rendered from `MacHooViewNode`.
+    /// Menu bar status item with an optional native popover rendered from `MacHooViewNode`.
     case menuBarExtra
 
     /// Status row or compact card displayed on the host Lock Screen surface.
@@ -23,24 +53,74 @@ public enum MacHooSurfaceKind: String, CaseIterable, Sendable, Hashable, Codable
 
 }
 
-/// Wire payload publishing or live-updating a declarative `MacHooUI` surface in the host.
+// MARK: - Surface Upsert Payload
+
+/// Carries the full declarative tree and slot metadata needed to publish or replace a host surface.
 public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
 
+    // MARK: - Properties
+
+    /// Reverse-DNS identifier of the owning plugin.
     public let pluginID: String
+
+    /// Plugin-scoped identifier uniquely naming this surface within its slot.
     public let surfaceID: String
+
+    /// Host presentation slot where the surface is rendered.
     public let kind: MacHooSurfaceKind
+
+    /// Human-readable surface heading between `1` and `128` characters.
     public let title: String
+
+    /// Optional secondary caption displayed in the surface header.
     public let subtitle: String?
+
+    /// Optional SF Symbol name associated with the surface.
     public let symbolName: String?
+
+    /// Optional compact badge string displayed alongside the surface title.
     public let badgeText: String?
+
+    /// Camera-cutout placement strategy applied when rendering in a Dynamic Island or notched display.
     public let cameraCutoutLayout: CameraCutoutLayout
+
+    /// Optional preferred surface width in points within `40...1200`.
     public let preferredWidth: Double?
+
+    /// Optional preferred surface height in points within `24...900`.
     public let preferredHeight: Double?
+
+    /// Indicates whether the surface registers as a native file drag-and-drop destination.
     public let acceptsFileDrops: Bool
+
+    /// Uniform Type Identifiers accepted when `acceptsFileDrops` is `true`.
     public let acceptedFileTypes: [String]
+
+    /// Declarative root node rendered inside the surface.
     public let node: MacHooViewNode
+
+    /// Arbitrary string metadata forwarded alongside the surface registration.
     public let metadata: [String: String]
 
+    // MARK: - Initialization
+
+    /// Creates a wire payload to publish or live-update a declarative surface.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Reverse-DNS identifier of the owning plugin.
+    ///   - surfaceID: Stable surface identifier scoped to the plugin.
+    ///   - kind: Target host presentation slot.
+    ///   - title: Surface display title.
+    ///   - subtitle: Optional secondary subtitle. Defaults to `nil`.
+    ///   - symbolName: Optional SF Symbol identifier. Defaults to `nil`.
+    ///   - badgeText: Optional badge caption. Defaults to `nil`.
+    ///   - cameraCutoutLayout: Layout policy relative to the camera cutout. Defaults to `.belowCamera`.
+    ///   - preferredWidth: Optional preferred width in points. Defaults to `nil`.
+    ///   - preferredHeight: Optional preferred height in points. Defaults to `nil`.
+    ///   - acceptsFileDrops: Pass `true` to accept dropped files. Defaults to `false`.
+    ///   - acceptedFileTypes: Accepted Uniform Type Identifiers. Defaults to `[]`.
+    ///   - node: Root declarative UI node for the surface.
+    ///   - metadata: Optional string key-value metadata. Defaults to `[:]`.
     public init(
         pluginID: String,
         surfaceID: String,
@@ -75,6 +155,11 @@ public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
 
     }
 
+    // MARK: - Validation
+
+    /// Validates identifiers, title bounds, finite preferred dimensions, and the declarative node tree.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload(reason:)` or `MacHooError.invalidManifest(reason:)` when validation fails.
     public func validate() throws(MacHooError) {
 
         try PluginManifest.validatePluginID(pluginID)
@@ -90,6 +175,8 @@ public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
             throw .invalidWirePayload(reason: "Surface title must be 1...128 characters.")
 
         }
+        // Check !isFinite explicitly: in IEEE 754, NaN < 40 and NaN > 1200 are both false, so NaN
+        // would glide straight into AppKit/CoreAnimation geometry and trigger CALayerInvalidGeometry.
         if let preferredWidth, (!preferredWidth.isFinite || preferredWidth < 40 || preferredWidth > 1_200) {
 
             throw .invalidWirePayload(reason: "Surface preferredWidth must be finite and within 40...1200.")
@@ -106,13 +193,130 @@ public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
 
 }
 
-/// Wire payload removing one or all declarative surfaces owned by a plugin.
+// MARK: - Surface Patch Payload
+
+/// Carries an atomic batch of keyed node replacements targeting an already-published declarative surface.
+public struct SurfacePatchPayload: Sendable, Hashable, Codable {
+
+    // MARK: - Properties
+
+    /// Reverse-DNS identifier of the owning plugin.
+    public let pluginID: String
+
+    /// Identifier of the active surface to patch.
+    public let surfaceID: String
+
+    /// Presentation slot of the active surface.
+    public let kind: MacHooSurfaceKind
+
+    /// Ordered batch of keyed node replacements applied atomically.
+    public let patches: [MacHooNodePatch]
+
+    // MARK: - Initialization
+
+    /// Creates a partial surface patch payload.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Reverse-DNS identifier of the owning plugin.
+    ///   - surfaceID: Identifier of the existing surface to update.
+    ///   - kind: Presentation slot of the existing surface.
+    ///   - patches: Non-empty batch of keyed node patches.
+    public init(
+        pluginID: String,
+        surfaceID: String,
+        kind: MacHooSurfaceKind,
+        patches: [MacHooNodePatch]
+    ) {
+
+        self.pluginID  = pluginID
+        self.surfaceID = surfaceID
+        self.kind      = kind
+        self.patches   = patches
+
+    }
+
+    // MARK: - Validation
+
+    /// Validates plugin and surface identifiers, batch size, target uniqueness, and each replacement subtree.
+    ///
+    /// Target existence and post-merge tree depth/node ceilings are verified by the host when
+    /// calling `MacHooViewNode.applying(patches:)` against the live surface tree.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload(reason:)` or `MacHooError.invalidManifest(reason:)` when validation fails.
+    public func validate() throws(MacHooError) {
+
+        try PluginManifest.validatePluginID(pluginID)
+
+        let cleanID = surfaceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty, cleanID.count <= MacHooUIValidationLimits.maxIdentifierLength else {
+
+            throw .invalidWirePayload(
+                reason: "Surface surfaceID must be 1...\(MacHooUIValidationLimits.maxIdentifierLength) characters."
+            )
+
+        }
+
+        guard !patches.isEmpty, patches.count <= MacHooUIValidationLimits.maxPatchesPerBatch else {
+
+            throw .invalidWirePayload(
+                reason: "Surface patch batch must contain 1...\(MacHooUIValidationLimits.maxPatchesPerBatch) entries."
+            )
+
+        }
+
+        // Wire-boundary validation only checks per-patch structure and duplicate targets; we don't
+        // have the live tree here, so target presence and merged depth limits happen in applying(patches:).
+        var seenTargets = Set<String>()
+        for patch in patches {
+
+            do {
+
+                try patch.validate()
+
+            } catch let error {
+
+                throw .invalidWirePayload(reason: error.errorDescription ?? "Invalid surface patch.")
+
+            }
+
+            guard seenTargets.insert(patch.targetNodeID).inserted else {
+
+                throw .invalidWirePayload(reason: "Duplicate targetNodeID '\(patch.targetNodeID)' in surface patch.")
+
+            }
+
+        }
+
+    }
+
+}
+
+// MARK: - Surface Dismiss Payload
+
+/// Requests removal of a specific surface, all surfaces in one slot, or every surface owned by a plugin.
 public struct SurfaceDismissPayload: Sendable, Hashable, Codable {
 
+    // MARK: - Properties
+
+    /// Reverse-DNS identifier of the owning plugin.
     public let pluginID: String
+
+    /// Identifier of a specific surface to dismiss, or `nil` to match all surfaces in `kind`.
     public let surfaceID: String?
+
+    /// Presentation slot to dismiss, or `nil` to match surfaces across all slots.
     public let kind: MacHooSurfaceKind?
 
+    // MARK: - Initialization
+
+    /// Creates a surface dismissal payload.
+    ///
+    /// Leaving `surfaceID` and `kind` as `nil` dismisses every active surface owned by `pluginID`.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Reverse-DNS identifier of the owning plugin.
+    ///   - surfaceID: Optional specific surface identifier to remove. Defaults to `nil`.
+    ///   - kind: Optional presentation slot scope. Defaults to `nil`.
     public init(pluginID: String, surfaceID: String? = nil, kind: MacHooSurfaceKind? = nil) {
 
         self.pluginID  = pluginID

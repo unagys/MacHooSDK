@@ -4,8 +4,11 @@ import MacHooSDK
 import MacHooSDKTesting
 import Testing
 
+/// Verifies `MacHooSignal` cleanup, hot-swap state transfer, live Unix socket IPC, and camera keepout snapshots.
 @Suite("Capabilities, Hot-Swap & Live Unix Socket IPC")
 struct CapabilitiesAndHotReloadTests {
+
+    // MARK: - Tests
 
     @Test("MacHooSignal delivers in order, supports one-shot, and disconnects automatically")
     @MainActor
@@ -22,7 +25,8 @@ struct CapabilitiesAndHotReloadTests {
         }
         _ = oneShot
 
-        // Unretained temporary subscription disconnects immediately on deinit.
+        // `MacHooSubscription` disconnects in `deinit`, so `_ = oneShot` is load-bearing and
+        // dropping `ephemeral` at scope exit must evict its listener before `emit` ever fires.
         do {
 
             let ephemeral = signal.connect { value in
@@ -32,7 +36,6 @@ struct CapabilitiesAndHotReloadTests {
 
         }
 
-        // Persistent + oneShot remain connected.
         #expect(signal.listenerCount == 2)
 
         signal.emit(1)
@@ -41,6 +44,8 @@ struct CapabilitiesAndHotReloadTests {
         #expect(log == ["p:1", "once:1", "p:2"])
         #expect(signal.listenerCount == 1)
 
+        // Double-disconnect must stay a boring no-op; callers will inevitably trigger it in both
+        // explicit teardown and `deinit`.
         persistent.disconnect()
         persistent.disconnect()
         signal.emit(3)
@@ -79,6 +84,9 @@ struct CapabilitiesAndHotReloadTests {
     @MainActor
     func unixSocketLiveHotSwapRoundTrip() async throws {
 
+        // WARNING: Darwin caps `sockaddr_un.sun_path` at 104 bytes (NUL included).
+        // `FileManager.default.temporaryDirectory` hides a sprawling `/var/folders/...` prefix
+        // that blows straight past the limit, so park under `/tmp` with a truncated UUID.
         let shortID   = String(UUID().uuidString.prefix(8))
         let socketDir = URL(fileURLWithPath: "/tmp", isDirectory: true)
             .appending(path: "mh-\(shortID)", directoryHint: .isDirectory)
@@ -100,7 +108,6 @@ struct CapabilitiesAndHotReloadTests {
         try server.start()
         defer { server.stop() }
 
-        // Generation 1 connects over real Unix domain socket.
         let pluginV1 = StatefulDemoPlugin(versionTag: "ipc-v1")
         let runnerV1 = MacHooOutOfProcessRunner(
             plugin: pluginV1,
@@ -113,7 +120,6 @@ struct CapabilitiesAndHotReloadTests {
 
         try await waitUntil { server.activeActivities.first?.content?.subtitle == "ipc-v1 · count=0" }
 
-        // Host pushes an action over IPC to the out-of-process plugin.
         let sent = server.sendAction(
             PluginAction(pluginID: pluginV1.manifest.id, actionID: "increment", activityID: "counter")
         )
@@ -121,7 +127,6 @@ struct CapabilitiesAndHotReloadTests {
 
         try await waitUntil { server.activeActivities.first?.content?.subtitle == "ipc-v1 · count=1" }
 
-        // Host broadcasts a CapsLock capability event over IPC.
         let capsEvent = try HostEventPayload.encode(
             kind: .capsLockChanged,
             value: CapsLockEvent(isEnabled: true)
@@ -131,13 +136,14 @@ struct CapabilitiesAndHotReloadTests {
         try await waitUntil { pluginV1.lastCapsLock == true }
         try await waitUntil { receivedCapabilities.contains { $0.capabilityAction == "haptic.play" } }
 
-        // Prepare hot-reload: runnerV1 saves state + asks host to hold surface during swap.
+        // `preparingForReload: true` flushes `.reloadNotice(.prepare)` before closing the FD,
+        // arming the server's grace window so EOF holds the surface instead of flickering it out.
         await runnerV1.stop(preparingForReload: true)
 
-        // Activity stays alive during grace window (zero flicker while process swaps!).
         #expect(server.activeActivities.count == 1)
 
-        // Generation 2 starts and restores state seamlessly without restarting server!
+        // Generation 2 binds to the same live socket, consumes `state.json` off disk, and sends
+        // `.reloadNotice(.ready)` to disarm the grace-window reaper before it sweeps the activity.
         let pluginV2 = StatefulDemoPlugin(versionTag: "ipc-v2")
         let runnerV2 = MacHooOutOfProcessRunner(
             plugin: pluginV2,
@@ -164,7 +170,8 @@ struct CapabilitiesAndHotReloadTests {
             cameraCutout: .standardPill
         )
 
-        // Flanking layout leaves top-center camera zone completely black.
+        // Flanking content pushes glyphs to the outer edges so every pixel inside the top-center
+        // keepout rect stays pure black (RGB <= 8 in the 2x rasterized buffer).
         let cleanView = HStack {
             Image(systemName: "capslock.fill").foregroundStyle(.white)
             Spacer()
@@ -187,7 +194,8 @@ struct CapabilitiesAndHotReloadTests {
             ) == true
         )
 
-        // Centered white bar intentionally collides with the camera pill.
+        // Control case: a full-bleed white fill floods the keepout rect and proves the pixel
+        // scanner is not vacuously returning `true` on every render.
         let collidingView = Color.white.frame(width: 240, height: 38)
         let badArtifact   = try MacHooSnapshotRenderer.render(
             collidingView,
@@ -204,6 +212,9 @@ struct CapabilitiesAndHotReloadTests {
 
     }
 
+    // MARK: - Private Helpers
+
+    /// Polls a main-actor predicate until it returns `true` or `timeout` elapses.
     @MainActor
     private func waitUntil(
         timeout: Duration = .seconds(3),
@@ -220,6 +231,8 @@ struct CapabilitiesAndHotReloadTests {
                 return
 
             }
+            // HACK: Cooperative 15 ms polling avoids brittle fixed sleeps while letting
+            // `DispatchSourceRead` socket callbacks drain on the main actor.
             try await Task.sleep(for: .milliseconds(15))
 
         }
@@ -228,6 +241,9 @@ struct CapabilitiesAndHotReloadTests {
 
 }
 
+// MARK: - Fixtures
+
+/// Simulates a stateful `MacHooPlugin` that counts actions, tracks Caps Lock events, and transfers reload state.
 @MainActor
 private final class StatefulDemoPlugin: MacHooPlugin {
 

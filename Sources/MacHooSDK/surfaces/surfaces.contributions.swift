@@ -1,27 +1,68 @@
 import Foundation
 
-/// Validation bounds for plugin surface and automation contributions.
+// MARK: - Contribution Limits
+
+/// Defines per-plugin quota and schema size bounds enforced on host automation and surface contributions.
 public enum MacHooContributionLimits {
 
+    /// Maximum searchable Launcher commands a single plugin may register (`32`).
     public static let maxLauncherItems   = 32
+
+    /// Maximum Action Ring wedges a single plugin may register (`16`).
     public static let maxActionRingItems = 16
+
+    /// Maximum Model Context Protocol (MCP) tools a single plugin may expose (`16`).
     public static let maxMCPTools        = 16
+
+    /// Maximum UTF-8 byte length permitted for an MCP tool's `inputSchemaJSON` (`16 KiB`).
     public static let maxSchemaBytes     = 16_384
 
 }
 
-/// Searchable command item contributed by an extension to the host Launcher.
+// MARK: - Contribution Descriptors
+
+/// Describes a searchable command entry contributed by an extension to the host Launcher.
 public struct LauncherItemContribution: Sendable, Hashable, Codable, Identifiable {
 
+    // MARK: - Properties
+
+    /// Plugin-scoped unique identifier for the command item.
     public let id: String
+
+    /// Primary command title indexed by Launcher search.
     public let title: String
+
+    /// Optional secondary description shown beneath `title`.
     public let subtitle: String?
+
+    /// Additional search keywords matched against user queries.
     public let keywords: [String]
+
+    /// SF Symbol name displayed beside the command.
     public let symbolName: String
+
+    /// Optional trailing badge caption.
     public let badgeText: String?
+
+    /// Action identifier dispatched to the plugin when the user executes this command.
     public let actionID: String
+
+    /// Category used to group the command inside the Launcher.
     public let category: PluginCategory
 
+    // MARK: - Initialization
+
+    /// Creates a Launcher command contribution.
+    ///
+    /// - Parameters:
+    ///   - id: Unique command identifier within the plugin.
+    ///   - title: Primary searchable title.
+    ///   - subtitle: Optional secondary line. Defaults to `nil`.
+    ///   - keywords: Extra search terms. Defaults to `[]`.
+    ///   - symbolName: SF Symbol name. Defaults to `"command"`.
+    ///   - badgeText: Optional badge caption. Defaults to `nil`.
+    ///   - actionID: Action identifier routed back on invocation.
+    ///   - category: Launcher grouping category. Defaults to `.utilities`.
     public init(
         id: String,
         title: String,
@@ -46,16 +87,40 @@ public struct LauncherItemContribution: Sendable, Hashable, Codable, Identifiabl
 
 }
 
-/// Radial wedge item contributed by an extension to the host Action Ring.
+/// Describes a radial wedge item contributed by an extension to the host Action Ring.
 public struct ActionRingItemContribution: Sendable, Hashable, Codable, Identifiable {
 
+    // MARK: - Properties
+
+    /// Plugin-scoped unique identifier for the ring item.
     public let id: String
+
+    /// Short display label rendered for the wedge.
     public let title: String
+
+    /// SF Symbol name rendered inside the wedge.
     public let symbolName: String
+
+    /// Optional 6- or 8-digit hex accent tint for the wedge.
     public let accentHex: String?
+
+    /// Action identifier dispatched to the plugin when selected.
     public let actionID: String
+
+    /// Relative ordering priority used by the host when arranging wedges.
     public let priority: Int
 
+    // MARK: - Initialization
+
+    /// Creates an Action Ring wedge contribution.
+    ///
+    /// - Parameters:
+    ///   - id: Unique wedge identifier within the plugin.
+    ///   - title: Display label for the wedge.
+    ///   - symbolName: SF Symbol name displayed in the wedge.
+    ///   - accentHex: Optional hex tint string. Defaults to `nil`.
+    ///   - actionID: Action identifier routed back on selection.
+    ///   - priority: Ordering priority hint. Defaults to `50`.
     public init(
         id: String,
         title: String,
@@ -76,17 +141,39 @@ public struct ActionRingItemContribution: Sendable, Hashable, Codable, Identifia
 
 }
 
-/// Model Context Protocol (MCP) tool exposed safely by an out-of-process extension.
+/// Describes a Model Context Protocol (MCP) tool exposed safely by an out-of-process extension.
 public struct MCPToolContribution: Sendable, Hashable, Codable, Identifiable {
 
+    // MARK: - Properties
+
+    /// Stable MCP tool name matching `[A-Za-z0-9_.-]{1,64}`.
     public let name: String
+
+    /// Human-readable display title shown in tool lists and confirmation prompts.
     public let title: String
+
+    /// Functional description surfaced to MCP clients and models.
     public let description: String
+
+    /// JSON Schema string describing the tool's object parameters (`"type": "object"`).
     public let inputSchemaJSON: String
+
+    /// Indicates whether the host must prompt the user before invoking the tool.
     public let requiresConfirmation: Bool
 
+    /// Returns `name` as the stable `Identifiable` key.
     public var id: String { name }
 
+    // MARK: - Initialization
+
+    /// Creates an MCP tool contribution.
+    ///
+    /// - Parameters:
+    ///   - name: Unique ASCII tool name within the plugin.
+    ///   - title: Human-readable display title.
+    ///   - description: Description of the tool's behavior and parameters.
+    ///   - inputSchemaJSON: JSON Schema object string. Defaults to `{"type":"object","properties":{}}`.
+    ///   - requiresConfirmation: Pass `true` to require explicit user confirmation before execution. Defaults to `false`.
     public init(
         name: String,
         title: String,
@@ -105,14 +192,37 @@ public struct MCPToolContribution: Sendable, Hashable, Codable, Identifiable {
 
 }
 
-/// Atomic contribution sync payload replacing a plugin's Launcher, Action Ring, and MCP registrations.
+// MARK: - Contribution Sync Payload
+
+/// Carries an atomic snapshot replacing a plugin's Launcher, Action Ring, and MCP tool registrations.
+///
+/// Full-snapshot replacement guarantees crashed or restarted extensions never strand stale commands
+/// or phantom tools inside the host registry.
 public struct ContributionSyncPayload: Sendable, Hashable, Codable {
 
+    // MARK: - Properties
+
+    /// Reverse-DNS identifier of the contributing plugin.
     public let pluginID: String
+
+    /// Complete set of Launcher items currently registered by the plugin.
     public let launcherItems: [LauncherItemContribution]
+
+    /// Complete set of Action Ring wedges currently registered by the plugin.
     public let actionRingItems: [ActionRingItemContribution]
+
+    /// Complete set of MCP tools currently exposed by the plugin.
     public let mcpTools: [MCPToolContribution]
 
+    // MARK: - Initialization
+
+    /// Creates an atomic contribution synchronization payload.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Reverse-DNS identifier of the owning plugin.
+    ///   - launcherItems: Launcher items to register. Defaults to `[]`.
+    ///   - actionRingItems: Action Ring wedges to register. Defaults to `[]`.
+    ///   - mcpTools: MCP tools to expose. Defaults to `[]`.
     public init(
         pluginID: String,
         launcherItems: [LauncherItemContribution] = [],
@@ -127,6 +237,12 @@ public struct ContributionSyncPayload: Sendable, Hashable, Codable {
 
     }
 
+    // MARK: - Validation
+
+    /// Validates quotas, required fields, identifier uniqueness, MCP tool names, and JSON Schema structure.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload(reason:)` or `MacHooError.invalidManifest(reason:)` when any
+    ///   quota, uniqueness, naming, or JSON Schema invariant is violated.
     public func validate() throws(MacHooError) {
 
         try PluginManifest.validatePluginID(pluginID)
@@ -211,6 +327,8 @@ public struct ContributionSyncPayload: Sendable, Hashable, Codable {
                 throw .invalidWirePayload(reason: "Duplicate MCP tool name '\(tool.name)'.")
 
             }
+            // SAFETY: Enforce the 16 KiB UTF-8 cap *before* calling JSONSerialization so a hostile
+            // extension cannot feed a multi-megabyte deeply nested schema bomb into the host parser.
             guard let data = tool.inputSchemaJSON.data(using: .utf8),
                   data.count <= MacHooContributionLimits.maxSchemaBytes,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -227,8 +345,12 @@ public struct ContributionSyncPayload: Sendable, Hashable, Codable {
 
     }
 
+    // MARK: - Private Helpers
+
     private static func isValidToolName(_ name: String) -> Bool {
 
+        // Raw ASCII scalar whitelist ([A-Za-z0-9_.-]) blocks whitespace, control chars, and Unicode
+        // confusables that trip up JSON-RPC clients and MCP tool dispatch tables.
         guard !name.isEmpty, name.count <= 64 else { return false }
         return name.unicodeScalars.allSatisfy { scalar in
             let v = scalar.value
@@ -240,14 +362,34 @@ public struct ContributionSyncPayload: Sendable, Hashable, Codable {
 
 }
 
-/// Host event delivered when the user drops files onto a plugin's Shelf widget or DropZone.
+// MARK: - Host Interaction Events
+
+/// Delivers file paths dropped by the user onto a plugin's Shelf widget or `.dropZone` node.
 public struct ShelfFileDropEvent: Sendable, Hashable, Codable {
 
+    // MARK: - Properties
+
+    /// Identifier of the surface receiving the drop gesture.
     public let surfaceID: String
+
+    /// Identifier of the targeted drop zone node.
     public let dropZoneID: String
+
+    /// Host-issued capability token proving these paths were explicitly leased for this drop gesture.
     public let dropToken: String
+
+    /// Absolute filesystem paths dropped by the user.
     public let filePaths: [String]
 
+    // MARK: - Initialization
+
+    /// Creates a shelf file-drop event.
+    ///
+    /// - Parameters:
+    ///   - surfaceID: Receiving surface identifier.
+    ///   - dropZoneID: Targeted drop zone identifier.
+    ///   - dropToken: Host-generated lease token for the dropped paths.
+    ///   - filePaths: Dropped absolute file paths.
     public init(surfaceID: String, dropZoneID: String, dropToken: String, filePaths: [String]) {
 
         self.surfaceID  = surfaceID
@@ -259,13 +401,28 @@ public struct ShelfFileDropEvent: Sendable, Hashable, Codable {
 
 }
 
-/// Host event delivered when an external deep link targets this plugin (`<scheme>://ext/<plugin-id>/<path>`).
+/// Delivers an external deep link routed to a plugin (`<scheme>://ext/<plugin-id>/<path>`).
 public struct URLRouteEvent: Sendable, Hashable, Codable {
 
+    // MARK: - Properties
+
+    /// Reverse-DNS identifier of the target plugin.
     public let pluginID: String
+
+    /// Route path segment following `<plugin-id>`.
     public let path: String
+
+    /// Decoded query parameters extracted from the incoming URL.
     public let queryItems: [String: String]
 
+    // MARK: - Initialization
+
+    /// Creates a URL deep-link route event.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Reverse-DNS identifier of the target plugin.
+    ///   - path: Subpath routed to the plugin.
+    ///   - queryItems: Key-value query parameters. Defaults to `[:]`.
     public init(pluginID: String, path: String, queryItems: [String: String] = [:]) {
 
         self.pluginID   = pluginID
@@ -276,13 +433,28 @@ public struct URLRouteEvent: Sendable, Hashable, Codable {
 
 }
 
-/// Host event delivered when an authorized MCP client invokes one of the plugin's registered tools.
+/// Delivers a request from an authorized MCP client invoking one of the plugin's registered tools.
 public struct MCPToolInvocationEvent: Sendable, Hashable, Codable {
 
+    // MARK: - Properties
+
+    /// Correlation identifier echoed back in `MCPToolResultPayload`.
     public let invocationID: String
+
+    /// Name of the registered MCP tool being invoked.
     public let toolName: String
+
+    /// JSON object string containing caller-supplied tool arguments.
     public let argumentsJSON: String
 
+    // MARK: - Initialization
+
+    /// Creates an MCP tool invocation event.
+    ///
+    /// - Parameters:
+    ///   - invocationID: Unique correlation ID for matching the tool's response.
+    ///   - toolName: Name of the target registered tool.
+    ///   - argumentsJSON: Serialized JSON arguments object. Defaults to `"{}"`.
     public init(invocationID: String, toolName: String, argumentsJSON: String = "{}") {
 
         self.invocationID  = invocationID
@@ -293,16 +465,42 @@ public struct MCPToolInvocationEvent: Sendable, Hashable, Codable {
 
 }
 
-/// Wire payload returning a plugin's result for a specific `MCPToolInvocationEvent`.
+// MARK: - Tool Result Payload
+
+/// Carries a plugin's response for a specific `MCPToolInvocationEvent`.
 public struct MCPToolResultPayload: Sendable, Hashable, Codable {
 
+    // MARK: - Properties
+
+    /// Reverse-DNS identifier of the responding plugin.
     public let pluginID: String
+
+    /// Correlation identifier matching the originating `MCPToolInvocationEvent`.
     public let invocationID: String
+
+    /// Name of the invoked MCP tool.
     public let toolName: String
+
+    /// Indicates whether the tool execution failed (`true`) or succeeded (`false`).
     public let isError: Bool
+
+    /// Plain-text response content returned to the MCP client.
     public let contentText: String
+
+    /// Optional serialized JSON payload accompanying `contentText` for structured clients.
     public let structuredJSON: String?
 
+    // MARK: - Initialization
+
+    /// Creates an MCP tool result payload.
+    ///
+    /// - Parameters:
+    ///   - pluginID: Reverse-DNS identifier of the responding plugin.
+    ///   - invocationID: Correlation identifier from the triggering invocation event.
+    ///   - toolName: Name of the executed tool.
+    ///   - isError: Pass `true` when returning a tool execution error. Defaults to `false`.
+    ///   - contentText: Human- or model-readable response text.
+    ///   - structuredJSON: Optional structured JSON output string. Defaults to `nil`.
     public init(
         pluginID: String,
         invocationID: String,
@@ -321,6 +519,11 @@ public struct MCPToolResultPayload: Sendable, Hashable, Codable {
 
     }
 
+    // MARK: - Validation
+
+    /// Validates plugin, invocation, and tool identifiers along with response text length.
+    ///
+    /// - Throws: `MacHooError.invalidWirePayload(reason:)` or `MacHooError.invalidManifest(reason:)` when validation fails.
     public func validate() throws(MacHooError) {
 
         try PluginManifest.validatePluginID(pluginID)
@@ -331,6 +534,8 @@ public struct MCPToolResultPayload: Sendable, Hashable, Codable {
             throw .invalidWirePayload(reason: "MCP result requires non-empty invocationID and toolName.")
 
         }
+        // FIXME: String.count counts extended grapheme clusters, not UTF-8 bytes—65,536 multi-byte
+        // emoji blow past 64 KiB on the wire, so upstream IPC framing remains the actual hard byte cap.
         guard contentText.count <= 65_536 else {
 
             throw .invalidWirePayload(reason: "MCP result contentText exceeded 64 KiB.")

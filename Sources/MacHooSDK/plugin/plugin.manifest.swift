@@ -1,45 +1,64 @@
 import Foundation
 
-/// Static metadata describing a `MacHooPlugin`.
+// MARK: - Plugin Manifest
+
+/// Describes static metadata and capability requirements for a `MacHooPlugin`.
 ///
 /// Hosts validate every manifest before registration to guarantee well-formed reverse-DNS
 /// identifiers, semantic version strings, and non-empty display metadata.
 public struct PluginManifest: Sendable, Hashable, Codable, Identifiable {
 
-    /// Reverse-DNS plugin identifier (for example, `"com.example.pomodoro"`).
+    // MARK: - Properties
+
+    /// Identifies the plugin using reverse-DNS notation such as `"com.example.pomodoro"`.
     public let id: String
 
-    /// Display name shown in the host catalog and Settings.
+    /// Displays the plugin name in the host catalog and Settings.
     public let name: String
 
-    /// Semantic version string (`MAJOR.MINOR.PATCH`, with optional prerelease or build suffix).
+    /// Specifies the plugin's semantic version string (`MAJOR.MINOR.PATCH` with optional prerelease or build metadata).
     public let version: String
 
-    /// Concise one-line description of what the plugin does.
+    /// Summarizes what the plugin does in a single line.
     public let summary: String
 
-    /// Optional author or organization name.
+    /// Identifies the optional author or organization name.
     public let author: String?
 
-    /// Optional project homepage or repository URL.
+    /// Links to the optional project homepage or repository URL.
     public let homepageURL: URL?
 
-    /// Category used to group the plugin in host catalogs and Settings.
+    /// Groups the plugin inside host catalogs and Settings.
     public let category: PluginCategory
 
-    /// SF Symbol name representing the plugin when no custom app icon is provided.
+    /// Specifies the SF Symbol name representing the plugin when no custom app icon is provided.
     public let symbolName: String
 
-    /// Minimum `MacHooSDK` semantic version required by this plugin.
+    /// Declares the minimum `MacHooSDK` semantic version required by this plugin.
     public let minimumSDKVersion: String
 
-    /// Permissions declared by the plugin for transparent user disclosure.
+    /// Lists permissions declared by the plugin for transparent user disclosure.
     public let requiredPermissions: Set<PluginPermission>
 
-    /// Search keywords improving discoverability in host catalogs.
+    /// Provides search keywords to improve discoverability in host catalogs.
     public let keywords: [String]
 
+    // MARK: - Initialization
+
     /// Creates a plugin manifest.
+    ///
+    /// - Parameters:
+    ///   - id: Reverse-DNS plugin identifier.
+    ///   - name: Display name shown in catalogs and Settings.
+    ///   - version: Semantic version string following SemVer 2.0.
+    ///   - summary: Concise one-line description of the plugin.
+    ///   - author: Optional author or organization name.
+    ///   - homepageURL: Optional project homepage or repository URL.
+    ///   - category: Functional grouping category for the plugin.
+    ///   - symbolName: Optional SF Symbol override; defaults to `category.defaultSymbolName` when `nil`.
+    ///   - minimumSDKVersion: Minimum `MacHooSDK` semantic version required; defaults to `MacHooSDK.version`.
+    ///   - requiredPermissions: Capabilities declared by the plugin.
+    ///   - keywords: Search keywords associated with the plugin.
     public init(
         id: String,
         name: String,
@@ -68,7 +87,11 @@ public struct PluginManifest: Sendable, Hashable, Codable, Identifiable {
 
     }
 
-    /// Validates the manifest fields and throws `MacHooError.invalidManifest` on malformed metadata.
+    // MARK: - Validation
+
+    /// Validates all manifest fields against identifier, metadata, and semantic version rules.
+    ///
+    /// - Throws: `MacHooError.invalidManifest` when any required field is empty or malformed.
     public func validate() throws(MacHooError) {
 
         try Self.validatePluginID(id)
@@ -107,7 +130,12 @@ public struct PluginManifest: Sendable, Hashable, Codable, Identifiable {
 
     }
 
-    /// Returns `true` when `query` is empty or matches the manifest's searchable metadata.
+    // MARK: - Searching
+
+    /// Evaluates whether a search query is empty or matches the manifest's searchable metadata.
+    ///
+    /// - Parameter query: User-entered search string matched against identifier, name, summary, category, author, and keywords.
+    /// - Returns: `true` when `query` is blank or matches any searchable metadata field.
     public func matches(searchQuery query: String) -> Bool {
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -122,13 +150,25 @@ public struct PluginManifest: Sendable, Hashable, Codable, Identifiable {
             keywords.joined(separator: " ")
         ].joined(separator: " ")
 
+        // Finder-style case- and diacritic-insensitive matching without hand-rolled Unicode folding.
         return searchable.localizedStandardContains(trimmed)
 
     }
 
+    // MARK: - Identifier & Version Rules
+
     /// Validates a reverse-DNS plugin identifier.
+    ///
+    /// Valid identifiers are 1 to 128 characters long, contain at least two dot-separated segments,
+    /// and use only lowercase ASCII letters, digits, and internal hyphens.
+    ///
+    /// - Parameter id: Candidate reverse-DNS identifier to verify.
+    /// - Throws: `MacHooError.invalidManifest` when `id` violates reverse-DNS syntax or length bounds.
     public static func validatePluginID(_ id: String) throws(MacHooError) {
 
+        // SAFETY: pluginID doubles as a UserDefaults key prefix, IPC routing token, and on-disk
+        // path segment. Strict lowercase ASCII + no empty segments shuts down path traversal ("..")
+        // and prevents case-insensitive APFS volumes from colliding two "distinct" plugin IDs.
         guard !id.isEmpty, id.count <= 128 else {
 
             throw .invalidManifest(reason: "Plugin ID must be between 1 and 128 characters.")
@@ -180,8 +220,14 @@ public struct PluginManifest: Sendable, Hashable, Codable, Identifiable {
 
     }
 
+    /// Validates whether a version string conforms to Semantic Versioning 2.0 (`MAJOR.MINOR.PATCH[-prerelease][+build]`).
+    ///
+    /// - Parameter string: Candidate semantic version string.
+    /// - Returns: `true` when `string` satisfies SemVer 2.0 core, prerelease, and build metadata syntax.
     static func isValidSemanticVersion(_ string: String) -> Bool {
 
+        // Split '+' (build metadata) before '-' (prerelease) because SemVer build identifiers
+        // are allowed to contain hyphens (e.g. "1.0.0+exp.sha-5114f85").
         let coreAndBuild = string.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false)
         guard !coreAndBuild.isEmpty else { return false }
 
@@ -206,6 +252,7 @@ public struct PluginManifest: Sendable, Hashable, Codable, Identifiable {
         for part in parts {
 
             guard !part.isEmpty, part.allSatisfy(\.isASCIIDigit) else { return false }
+            // SemVer forbids leading zeros ("01.2.3") so string equality and numeric parsing never disagree.
             if part.count > 1 && part.first == "0" { return false }
 
         }
@@ -216,7 +263,13 @@ public struct PluginManifest: Sendable, Hashable, Codable, Identifiable {
 
 }
 
+// MARK: - Private ASCII Helpers
+
 private extension Character {
+
+    // WARNING: Checking `unicodeScalars.count == 1` is non-negotiable — a Swift Character is an
+    // extended grapheme cluster, so `"a\u{0301}"` ("á") has ASCII `'a'` as its first scalar while
+    // still smuggling combining diacritics straight through a naive `first`-only check.
 
     var isASCIIDigit: Bool {
 

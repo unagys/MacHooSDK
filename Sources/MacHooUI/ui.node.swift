@@ -1,0 +1,843 @@
+import Foundation
+
+// MARK: - Declarative UI AST
+
+/// Represents a serializable native UI abstract syntax tree rendered out of process by the host.
+///
+/// Extensions construct and transmit `MacHooViewNode` values over IPC so the host renders native
+/// glass materials, system typography, hardware-accelerated animations, and camera-cutout geometry
+/// without loading untrusted plugin binaries into the host process.
+public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
+
+    // MARK: - Core Layout & Display Nodes (v1.0 Wire-Compatible)
+
+    // WARNING: Synthesized Codable keys every enum case and associated label directly onto the wire.
+    // Renaming a case or parameter label here silently breaks older out-of-process extensions in the wild.
+
+    /// Arranges child nodes vertically with configurable spacing and horizontal alignment.
+    case vstack(spacing: Double = 8, alignment: MacHooStackAlignment = .leading, children: [MacHooViewNode])
+
+    /// Arranges child nodes horizontally with configurable spacing and vertical alignment.
+    case hstack(spacing: Double = 8, alignment: MacHooStackAlignment = .center, children: [MacHooViewNode])
+
+    /// Overlays child nodes along the z-axis using the specified alignment.
+    case zstack(alignment: MacHooStackAlignment = .center, children: [MacHooViewNode])
+
+    /// Wraps a single child node inside a translucent native glass surface.
+    case glassCard(cornerRadius: Double = 16, padding: Double = 12, accentHex: String? = nil, child: MacHooViewNode)
+
+    /// Positions optional leading and trailing nodes around the camera cutout with center content below it.
+    case cameraKeepoutRow(
+        leading: MacHooViewNode? = nil,
+        centerBelowCamera: MacHooViewNode? = nil,
+        trailing: MacHooViewNode? = nil
+    )
+
+    /// Wraps a child node in a scrollable container along the specified axis.
+    case scroll(axis: MacHooAxis = .vertical, maxHeight: Double? = nil, child: MacHooViewNode)
+
+    /// Renders plain text using host-resolved macOS typography.
+    case text(
+        value: String,
+        style: MacHooFontStyle = .body,
+        weight: MacHooFontWeight = .regular,
+        colorHex: String? = nil,
+        lineLimit: Int? = nil
+    )
+
+    /// Renders an SF Symbol glyph resolved natively by the host.
+    case symbol(name: String, size: Double = 16, weight: MacHooFontWeight = .medium, colorHex: String? = nil)
+
+    /// Renders a compact tinted status pill with optional SF Symbol.
+    case badge(text: String, colorHex: String? = nil, symbolName: String? = nil)
+
+    /// Renders a linear or circular determinate/indeterminate progress indicator.
+    case progress(value: Double? = nil, label: String? = nil, colorHex: String? = nil, circular: Bool = false)
+
+    /// Renders a labeled numeric gauge across a bounded `[min, max]` scale.
+    case gauge(value: Double, min: Double = 0, max: Double = 1, label: String, unit: String? = nil, colorHex: String? = nil)
+
+    /// Plots an ordered series of finite samples as a compact sparkline.
+    case sparkline(samples: [Double], colorHex: String? = nil, height: Double = 28)
+
+    /// Renders an inline base64-encoded raster image capped at `MacHooUIValidationLimits.maxImageBytes`.
+    case image(base64Data: String, width: Double, height: Double, cornerRadius: Double = 8)
+
+    /// Renders a clickable button that dispatches an action callback with optional parameters.
+    case button(
+        id: String,
+        title: String,
+        symbolName: String? = nil,
+        role: MacHooActionRole = .standard,
+        parameters: [String: String] = [:]
+    )
+
+    /// Renders a boolean switch control bound to `key` and `actionID`.
+    case toggle(key: String, title: String, isOn: Bool, actionID: String)
+
+    /// Renders a continuous or stepped numeric slider bound to `key` and `actionID`.
+    case slider(key: String, title: String? = nil, value: Double, min: Double, max: Double, step: Double? = nil, actionID: String)
+
+    /// Renders a menu selection picker bound to `key` and `actionID`.
+    case picker(key: String, title: String, options: [MacHooPickerOption], selectedID: String, actionID: String)
+
+    /// Renders a single-line text input field that dispatches `submitActionID` on commit.
+    case textField(key: String, placeholder: String, value: String, submitActionID: String)
+
+    /// Renders a file drag-and-drop target filtering by Uniform Type Identifiers.
+    case dropZone(id: String, title: String, subtitle: String? = nil, acceptedTypes: [String] = [], actionID: String)
+
+    /// Renders a hairline visual separator.
+    case divider
+
+    /// Inserts flexible layout space with an optional minimum length in points.
+    case spacer(minLength: Double? = nil)
+
+    /// Applies explicit edge insets around a single child node.
+    case padded(top: Double, leading: Double, bottom: Double, trailing: Double, child: MacHooViewNode)
+
+    // MARK: - Identity, Zero-IPC Live, Host Assets & Rich Form Nodes (v1.1)
+
+    /// Wraps a subtree with a tree-wide unique `id` for partial `MacHooNodePatch` updates and preserved view identity.
+    case keyed(id: String, child: MacHooViewNode)
+
+    /// Renders a live counting timer natively in the host with zero per-second IPC traffic.
+    case liveTimer(
+        referenceEpochSeconds: Double,
+        style: MacHooTimerStyle = .timer,
+        countingDown: Bool = false,
+        fontStyle: MacHooFontStyle = .monospacedDigit,
+        color: MacHooColorToken? = nil
+    )
+
+    /// Renders normalized signal levels (`0...1`) as animated vertical bars driven on the host render server.
+    case waveform(levels: [Double], color: MacHooColorToken? = nil, height: Double = 24)
+
+    /// Renders `1...4` concentric activity rings animated smoothly on the host render server.
+    case activityRings(rings: [MacHooRingItem], size: Double = 44, lineWidth: Double = 5)
+
+    /// Renders a macOS application icon resolved natively by the host at exact drawn size.
+    case appIcon(bundleID: String, size: Double = 24, cornerRadius: Double = 6)
+
+    /// Renders a host-resolved file preview strictly scoped to paths leased to the owning plugin.
+    case filePreview(path: String, size: Double = 40, cornerRadius: Double = 8)
+
+    /// Arranges child nodes in a fixed-column responsive grid (`1...6` columns).
+    case grid(columns: Int = 2, spacing: Double = 8, children: [MacHooViewNode])
+
+    /// Renders a segmented picker control for switching modes or tabs inline.
+    case segmented(key: String, options: [MacHooPickerOption], selectedID: String, actionID: String)
+
+    /// Renders a collapsible disclosure container with an optional expansion-change callback.
+    case disclosure(
+        id: String,
+        title: String,
+        symbolName: String? = nil,
+        isExpanded: Bool = false,
+        actionID: String? = nil,
+        child: MacHooViewNode
+    )
+
+    /// Renders a masked secret input field whose value is never echoed on the AST or logged by host inspectors.
+    case secureField(key: String, placeholder: String, submitActionID: String)
+
+    /// Renders a multi-line text input field bounded to `maxHeight`.
+    case textArea(key: String, placeholder: String, value: String, maxHeight: Double = 96, submitActionID: String)
+
+    /// Renders a discrete numeric stepper control with an optional display unit.
+    case stepper(
+        key: String,
+        title: String,
+        value: Double,
+        min: Double,
+        max: Double,
+        step: Double = 1,
+        unit: String? = nil,
+        actionID: String
+    )
+
+    /// Renders a safe inline Markdown subset (emphasis, inline code, links) without raw HTML execution.
+    case markdown(text: String, maxLines: Int? = nil, color: MacHooColorToken? = nil)
+
+    /// Renders a monospaced code or token pill with built-in one-click copy handled natively by the host.
+    case copyableCode(text: String, label: String? = nil, masked: Bool = false)
+
+    // MARK: - Fluent Modifiers
+
+    /// Returns a copy wrapped with uniform padding on all four edges.
+    ///
+    /// - Parameter all: Inset in points applied to top, leading, bottom, and trailing edges.
+    ///
+    /// - Returns: A `.padded(top:leading:bottom:trailing:child:)` node wrapping `self`.
+    public func padded(_ all: Double) -> MacHooViewNode {
+
+        .padded(top: all, leading: all, bottom: all, trailing: all, child: self)
+
+    }
+
+    /// Returns a copy wrapped with explicit horizontal and vertical padding.
+    ///
+    /// - Parameters:
+    ///   - horizontal: Inset in points applied to leading and trailing edges. Defaults to `0`.
+    ///   - vertical: Inset in points applied to top and bottom edges. Defaults to `0`.
+    ///
+    /// - Returns: A `.padded(top:leading:bottom:trailing:child:)` node wrapping `self`.
+    public func padded(horizontal: Double = 0, vertical: Double = 0) -> MacHooViewNode {
+
+        .padded(top: vertical, leading: horizontal, bottom: vertical, trailing: horizontal, child: self)
+
+    }
+
+    /// Returns a copy assigned a stable `id` for partial patching and identity preservation.
+    ///
+    /// - Parameter id: Tree-wide unique identifier targeting this subtree in future patches.
+    ///
+    /// - Returns: A `.keyed(id:child:)` node wrapping `self`.
+    public func keyed(_ id: String) -> MacHooViewNode {
+
+        .keyed(id: id, child: self)
+
+    }
+
+    // MARK: - Validation
+
+    /// Validates depth, total node count, numeric finiteness, semantic tokens, unique keyed IDs,
+    /// and payload size bounds across the entire subtree.
+    ///
+    /// - Throws: `MacHooUIValidationError.invalidPayload(reason:)` when any structural, numeric,
+    ///   identifier, or size invariant is violated.
+    public func validateTree() throws(MacHooUIValidationError) {
+
+        var totalNodes = 0
+        var keyedIDs   = Set<String>()
+        try validateRecursive(depth: 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+    }
+
+    // MARK: - Private Helpers
+
+    private func validateRecursive(
+        depth: Int,
+        totalNodes: inout Int,
+        keyedIDs: inout Set<String>
+    ) throws(MacHooUIValidationError) {
+
+        // Indirect enums heap-box every recursive node; capping depth and total count together stops
+        // both skinny stack-overflow chains and wide allocation-bomb trees before SwiftUI touches them.
+        guard depth <= MacHooUIValidationLimits.maxDepth else {
+
+            throw .invalidPayload(
+                reason: "MacHooViewNode depth exceeded maximum of \(MacHooUIValidationLimits.maxDepth)."
+            )
+
+        }
+
+        totalNodes += 1
+        guard totalNodes <= MacHooUIValidationLimits.maxNodes else {
+
+            throw .invalidPayload(
+                reason: "MacHooViewNode count exceeded maximum of \(MacHooUIValidationLimits.maxNodes)."
+            )
+
+        }
+
+        switch self {
+
+        case .vstack(let spacing, _, let children), .hstack(let spacing, _, let children):
+            try Self.validateFinite(spacing, name: "spacing", range: 0...120)
+            for child in children {
+
+                try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+            }
+
+        case .zstack(_, let children):
+            for child in children {
+
+                try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+            }
+
+        case .glassCard(let cornerRadius, let padding, let accentHex, let child):
+            try Self.validateFinite(cornerRadius, name: "cornerRadius", range: 0...64)
+            try Self.validateFinite(padding, name: "padding", range: 0...64)
+            try Self.validateOptionalHex(accentHex)
+            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+        case .cameraKeepoutRow(let leading, let centerBelowCamera, let trailing):
+            if let leading {
+
+                try leading.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+            }
+            if let centerBelowCamera {
+
+                try centerBelowCamera.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+            }
+            if let trailing {
+
+                try trailing.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+            }
+
+        case .scroll(_, let maxHeight, let child):
+            if let maxHeight {
+
+                try Self.validateFinite(maxHeight, name: "maxHeight", range: 24...1_200)
+
+            }
+            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+        case .text(let value, _, _, let colorHex, let lineLimit):
+            guard value.count <= MacHooUIValidationLimits.maxTextLength else {
+
+                throw .invalidPayload(reason: "Text node exceeded \(MacHooUIValidationLimits.maxTextLength) characters.")
+
+            }
+            try Self.validateOptionalHex(colorHex)
+            if let lineLimit, lineLimit < 1 || lineLimit > 50 {
+
+                throw .invalidPayload(reason: "Text lineLimit must be within 1...50.")
+
+            }
+
+        case .symbol(let name, let size, _, let colorHex):
+            try Self.validateIdentifier(name, field: "symbol name")
+            try Self.validateFinite(size, name: "symbol size", range: 6...128)
+            try Self.validateOptionalHex(colorHex)
+
+        case .badge(let text, let colorHex, let symbolName):
+            guard !text.isEmpty, text.count <= 64 else {
+
+                throw .invalidPayload(reason: "Badge text must be 1...64 characters.")
+
+            }
+            try Self.validateOptionalHex(colorHex)
+            if let symbolName { try Self.validateIdentifier(symbolName, field: "badge symbolName") }
+
+        case .progress(let value, let label, let colorHex, _):
+            if let value { try Self.validateFinite(value, name: "progress", range: 0...1) }
+            if let label, label.count > 128 {
+
+                throw .invalidPayload(reason: "Progress label exceeded 128 characters.")
+
+            }
+            try Self.validateOptionalHex(colorHex)
+
+        case .gauge(let value, let minVal, let maxVal, let label, let unit, let colorHex):
+            try Self.validateNumericBounds(value: value, minVal: minVal, maxVal: maxVal, label: "Gauge")
+            guard !label.isEmpty, label.count <= 128 else {
+
+                throw .invalidPayload(reason: "Gauge label must be 1...128 characters.")
+
+            }
+            if let unit, unit.count > 32 {
+
+                throw .invalidPayload(reason: "Gauge unit exceeded 32 characters.")
+
+            }
+            try Self.validateOptionalHex(colorHex)
+
+        case .sparkline(let samples, let colorHex, let height):
+            guard samples.count <= MacHooUIValidationLimits.maxSparklineSamples else {
+
+                throw .invalidPayload(
+                    reason: "Sparkline exceeded \(MacHooUIValidationLimits.maxSparklineSamples) samples."
+                )
+
+            }
+            for sample in samples {
+
+                guard sample.isFinite else {
+
+                    throw .invalidPayload(reason: "Sparkline sample must be finite.")
+
+                }
+
+            }
+            try Self.validateFinite(height, name: "sparkline height", range: 8...200)
+            try Self.validateOptionalHex(colorHex)
+
+        case .image(let base64Data, let width, let height, let cornerRadius):
+            try Self.validateFinite(width, name: "image width", range: 8...512)
+            try Self.validateFinite(height, name: "image height", range: 8...512)
+            try Self.validateFinite(cornerRadius, name: "image cornerRadius", range: 0...256)
+            // WARNING: Data(base64Encoded:) allocates the decoded buffer before we check maxImageBytes.
+            // Upstream IPC framing must already enforce a hard message-size ceiling before decoding runs.
+            guard let decoded = Data(base64Encoded: base64Data),
+                  !decoded.isEmpty,
+                  decoded.count <= MacHooUIValidationLimits.maxImageBytes
+            else {
+
+                throw .invalidPayload(
+                    reason: "Image base64Data must decode to 1...\(MacHooUIValidationLimits.maxImageBytes) bytes."
+                )
+
+            }
+
+        case .button(let id, let title, let symbolName, _, _):
+            try Self.validateIdentifier(id, field: "button id")
+            guard !title.isEmpty, title.count <= 128 else {
+
+                throw .invalidPayload(reason: "Button title must be 1...128 characters.")
+
+            }
+            if let symbolName { try Self.validateIdentifier(symbolName, field: "button symbolName") }
+
+        case .toggle(let key, let title, _, let actionID):
+            try Self.validateIdentifier(key, field: "toggle key")
+            try Self.validateIdentifier(actionID, field: "toggle actionID")
+            guard !title.isEmpty, title.count <= 128 else {
+
+                throw .invalidPayload(reason: "Toggle title must be 1...128 characters.")
+
+            }
+
+        case .slider(let key, let title, let value, let minVal, let maxVal, let step, let actionID):
+            try Self.validateIdentifier(key, field: "slider key")
+            try Self.validateIdentifier(actionID, field: "slider actionID")
+            try Self.validateNumericBounds(value: value, minVal: minVal, maxVal: maxVal, label: "Slider")
+            if let step {
+
+                let span = maxVal - minVal
+                // Reject subnormal/zero steps so SwiftUI's stepped slider never spins on 0-width increments.
+                guard step.isFinite, step >= MacHooUIValidationLimits.minNumericSpan, step <= span else {
+
+                    throw .invalidPayload(reason: "Slider step must be finite, positive, and <= range span.")
+
+                }
+
+            }
+            if let title, title.count > 128 {
+
+                throw .invalidPayload(reason: "Slider title exceeded 128 characters.")
+
+            }
+
+        case .picker(let key, let title, let options, let selectedID, let actionID):
+            try Self.validateIdentifier(key, field: "picker key")
+            try Self.validateIdentifier(actionID, field: "picker actionID")
+            guard !title.isEmpty, title.count <= 128 else {
+
+                throw .invalidPayload(reason: "Picker title must be 1...128 characters.")
+
+            }
+            try Self.validatePickerOptions(options, selectedID: selectedID, controlName: "Picker")
+
+        case .textField(let key, let placeholder, let value, let submitActionID):
+            try Self.validateIdentifier(key, field: "textField key")
+            try Self.validateIdentifier(submitActionID, field: "textField submitActionID")
+            guard placeholder.count <= 128, value.count <= MacHooUIValidationLimits.maxTextLength else {
+
+                throw .invalidPayload(reason: "TextField placeholder or value exceeded limits.")
+
+            }
+
+        case .dropZone(let id, let title, let subtitle, let acceptedTypes, let actionID):
+            try Self.validateIdentifier(id, field: "dropZone id")
+            try Self.validateIdentifier(actionID, field: "dropZone actionID")
+            guard !title.isEmpty, title.count <= 128 else {
+
+                throw .invalidPayload(reason: "DropZone title must be 1...128 characters.")
+
+            }
+            if let subtitle, subtitle.count > 256 {
+
+                throw .invalidPayload(reason: "DropZone subtitle exceeded 256 characters.")
+
+            }
+            guard acceptedTypes.count <= 32 else {
+
+                throw .invalidPayload(reason: "DropZone acceptedTypes exceeded 32 entries.")
+
+            }
+
+        case .divider:
+            break
+
+        case .spacer(let minLength):
+            if let minLength { try Self.validateFinite(minLength, name: "spacer minLength", range: 0...400) }
+
+        case .padded(let top, let leading, let bottom, let trailing, let child):
+            try Self.validateFinite(top, name: "padding top", range: 0...128)
+            try Self.validateFinite(leading, name: "padding leading", range: 0...128)
+            try Self.validateFinite(bottom, name: "padding bottom", range: 0...128)
+            try Self.validateFinite(trailing, name: "padding trailing", range: 0...128)
+            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+        case .keyed(let id, let child):
+            try Self.validateIdentifier(id, field: "keyed node id")
+            guard keyedIDs.insert(id).inserted else {
+
+                throw .invalidPayload(reason: "Duplicate keyed node id '\(id)' in tree.")
+
+            }
+            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+        case .liveTimer(let referenceEpochSeconds, _, _, _, let color):
+            // Bound to 2000-01-01...2200-01-01 UTC: prevents Date formatter overflow and catches the
+            // inevitable plugin passing JS milliseconds (1.7e12) instead of Unix seconds.
+            try Self.validateFinite(
+                referenceEpochSeconds,
+                name: "liveTimer referenceEpochSeconds",
+                range: 946_684_800...7_258_118_400
+            )
+            try color?.validate()
+
+        case .waveform(let levels, let color, let height):
+            guard !levels.isEmpty, levels.count <= MacHooUIValidationLimits.maxWaveformBars else {
+
+                throw .invalidPayload(
+                    reason: "Waveform levels must contain 1...\(MacHooUIValidationLimits.maxWaveformBars) bars."
+                )
+
+            }
+            for level in levels {
+
+                try Self.validateFinite(level, name: "waveform level", range: 0...1)
+
+            }
+            try Self.validateFinite(height, name: "waveform height", range: 8...120)
+            try color?.validate()
+
+        case .activityRings(let rings, let size, let lineWidth):
+            guard !rings.isEmpty, rings.count <= MacHooUIValidationLimits.maxActivityRings else {
+
+                throw .invalidPayload(
+                    reason: "ActivityRings must contain 1...\(MacHooUIValidationLimits.maxActivityRings) rings."
+                )
+
+            }
+            try Self.validateFinite(size, name: "activityRings size", range: 16...160)
+            try Self.validateFinite(lineWidth, name: "activityRings lineWidth", range: 2...16)
+            for ring in rings {
+
+                try Self.validateFinite(ring.value, name: "ring value", range: 0...1)
+                try ring.color.validate()
+                if let label = ring.label, label.count > 64 {
+
+                    throw .invalidPayload(reason: "Ring label exceeded 64 characters.")
+
+                }
+
+            }
+
+        case .appIcon(let bundleID, let size, let cornerRadius):
+            try Self.validateBundleIdentifier(bundleID)
+            try Self.validateFinite(size, name: "appIcon size", range: 12...96)
+            try Self.validateFinite(cornerRadius, name: "appIcon cornerRadius", range: 0...48)
+
+        case .filePreview(let path, let size, let cornerRadius):
+            // SAFETY: Lexical traversal checks only block cheap path-injection bugs (NUL bytes, "..").
+            // Symlinks still bypass lexical checks, so the host enforces leased-path scoping on open.
+            let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  trimmed.hasPrefix("/"),
+                  trimmed.count <= 1_024,
+                  !trimmed.contains("\0"),
+                  !trimmed.split(separator: "/").contains("..")
+            else {
+
+                throw .invalidPayload(reason: "filePreview path must be an absolute path without traversal segments.")
+
+            }
+            try Self.validateFinite(size, name: "filePreview size", range: 16...128)
+            try Self.validateFinite(cornerRadius, name: "filePreview cornerRadius", range: 0...48)
+
+        case .grid(let columns, let spacing, let children):
+            guard columns >= 1, columns <= MacHooUIValidationLimits.maxGridColumns else {
+
+                throw .invalidPayload(
+                    reason: "Grid columns must be within 1...\(MacHooUIValidationLimits.maxGridColumns)."
+                )
+
+            }
+            try Self.validateFinite(spacing, name: "grid spacing", range: 0...64)
+            for child in children {
+
+                try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+            }
+
+        case .segmented(let key, let options, let selectedID, let actionID):
+            try Self.validateIdentifier(key, field: "segmented key")
+            try Self.validateIdentifier(actionID, field: "segmented actionID")
+            try Self.validatePickerOptions(options, selectedID: selectedID, controlName: "Segmented")
+
+        case .disclosure(let id, let title, let symbolName, _, let actionID, let child):
+            try Self.validateIdentifier(id, field: "disclosure id")
+            guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.count <= 128 else {
+
+                throw .invalidPayload(reason: "Disclosure title must be 1...128 characters.")
+
+            }
+            if let symbolName { try Self.validateIdentifier(symbolName, field: "disclosure symbolName") }
+            if let actionID { try Self.validateIdentifier(actionID, field: "disclosure actionID") }
+            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+
+        case .secureField(let key, let placeholder, let submitActionID):
+            try Self.validateIdentifier(key, field: "secureField key")
+            try Self.validateIdentifier(submitActionID, field: "secureField submitActionID")
+            guard placeholder.count <= 128 else {
+
+                throw .invalidPayload(reason: "SecureField placeholder exceeded 128 characters.")
+
+            }
+
+        case .textArea(let key, let placeholder, let value, let maxHeight, let submitActionID):
+            try Self.validateIdentifier(key, field: "textArea key")
+            try Self.validateIdentifier(submitActionID, field: "textArea submitActionID")
+            // Multi-line inputs borrow the Markdown ceiling (2 KiB) rather than single-line maxTextLength.
+            guard placeholder.count <= 128, value.count <= MacHooUIValidationLimits.maxMarkdownLength else {
+
+                throw .invalidPayload(reason: "TextArea placeholder or value exceeded limits.")
+
+            }
+            try Self.validateFinite(maxHeight, name: "textArea maxHeight", range: 40...360)
+
+        case .stepper(let key, let title, let value, let minVal, let maxVal, let step, let unit, let actionID):
+            try Self.validateIdentifier(key, field: "stepper key")
+            try Self.validateIdentifier(actionID, field: "stepper actionID")
+            guard !title.isEmpty, title.count <= 128 else {
+
+                throw .invalidPayload(reason: "Stepper title must be 1...128 characters.")
+
+            }
+            try Self.validateNumericBounds(value: value, minVal: minVal, maxVal: maxVal, label: "Stepper")
+            let span = maxVal - minVal
+            guard step.isFinite, step >= MacHooUIValidationLimits.minNumericSpan, step <= span else {
+
+                throw .invalidPayload(reason: "Stepper step must be finite, positive, and <= range span.")
+
+            }
+            if let unit, unit.count > 24 {
+
+                throw .invalidPayload(reason: "Stepper unit exceeded 24 characters.")
+
+            }
+
+        case .markdown(let text, let maxLines, let color):
+            guard text.count <= MacHooUIValidationLimits.maxMarkdownLength else {
+
+                throw .invalidPayload(
+                    reason: "Markdown text exceeded \(MacHooUIValidationLimits.maxMarkdownLength) characters."
+                )
+
+            }
+            if let maxLines, maxLines < 1 || maxLines > 100 {
+
+                throw .invalidPayload(reason: "Markdown maxLines must be within 1...100.")
+
+            }
+            try color?.validate()
+
+        case .copyableCode(let text, let label, _):
+            guard !text.isEmpty, text.count <= 512 else {
+
+                throw .invalidPayload(reason: "CopyableCode text must be 1...512 characters.")
+
+            }
+            if let label, label.count > 64 {
+
+                throw .invalidPayload(reason: "CopyableCode label exceeded 64 characters.")
+
+            }
+
+        }
+
+    }
+
+    // MARK: - Internal Validators
+
+    /// Validates that a floating-point value is finite and lies within `range`.
+    ///
+    /// - Parameters:
+    ///   - value: Candidate numeric value.
+    ///   - name: Field name reported in the thrown validation error.
+    ///   - range: Inclusive permitted interval.
+    ///
+    /// - Throws: `MacHooUIValidationError.invalidPayload(reason:)` if `value` is `NaN`, infinite, or out of range.
+    static func validateFinite(
+        _ value: Double,
+        name: String,
+        range: ClosedRange<Double>
+    ) throws(MacHooUIValidationError) {
+
+        guard value.isFinite, range.contains(value) else {
+
+            throw .invalidPayload(
+                reason: "\(name) must be finite and within \(range.lowerBound)...\(range.upperBound)."
+            )
+
+        }
+
+    }
+
+    /// Validates finite control values and strictly ordered `[minVal, maxVal]` numeric bounds.
+    ///
+    /// - Parameters:
+    ///   - value: Current finite reading (intentionally not rejected when transiently outside `[minVal, maxVal]`).
+    ///   - minVal: Lower bound within `MacHooUIValidationLimits.minNumericValue...MacHooUIValidationLimits.maxNumericValue`.
+    ///   - maxVal: Upper bound strictly exceeding `minVal` by at least `MacHooUIValidationLimits.minNumericSpan`.
+    ///   - label: Control name reported in the thrown validation error.
+    ///
+    /// - Throws: `MacHooUIValidationError.invalidPayload(reason:)` if any bound is non-finite, inverted, or degenerate.
+    static func validateNumericBounds(
+        value: Double,
+        minVal: Double,
+        maxVal: Double,
+        label: String
+    ) throws(MacHooUIValidationError) {
+
+        // `value` only needs to be finite—host widgets clamp transient out-of-range telemetry instead
+        // of nuking the whole surface. Checking `(maxVal - minVal).isFinite` guards against IEEE 754
+        // overflow if limits ever widen past 1e9, and minNumericSpan stops division-by-near-zero ticks.
+        guard value.isFinite,
+              minVal.isFinite,
+              maxVal.isFinite,
+              minVal >= MacHooUIValidationLimits.minNumericValue,
+              maxVal <= MacHooUIValidationLimits.maxNumericValue,
+              maxVal > minVal,
+              (maxVal - minVal).isFinite,
+              (maxVal - minVal) >= MacHooUIValidationLimits.minNumericSpan
+        else {
+
+            throw .invalidPayload(reason: "\(label) requires finite bounds with max > min.")
+
+        }
+
+    }
+
+    /// Validates picker or segmented control options for bounded count, unique identifiers, and a valid selection.
+    ///
+    /// - Parameters:
+    ///   - options: Candidate option entries.
+    ///   - selectedID: Currently selected option identifier that must exist in `options`.
+    ///   - controlName: Control display name used in validation errors.
+    ///
+    /// - Throws: `MacHooUIValidationError.invalidPayload(reason:)` if options are empty, duplicated, oversized,
+    ///   or `selectedID` does not match any entry.
+    static func validatePickerOptions(
+        _ options: [MacHooPickerOption],
+        selectedID: String,
+        controlName: String
+    ) throws(MacHooUIValidationError) {
+
+        guard !options.isEmpty, options.count <= MacHooUIValidationLimits.maxPickerOptions else {
+
+            throw .invalidPayload(
+                reason: "\(controlName) options must contain 1...\(MacHooUIValidationLimits.maxPickerOptions) entries."
+            )
+
+        }
+        var seenIDs = Set<String>()
+        for option in options {
+
+            try validateIdentifier(option.id, field: "\(controlName) option id")
+            guard !option.label.isEmpty, option.label.count <= 128 else {
+
+                throw .invalidPayload(reason: "\(controlName) option label must be 1...128 characters.")
+
+            }
+            guard seenIDs.insert(option.id).inserted else {
+
+                throw .invalidPayload(reason: "Duplicate \(controlName) option id '\(option.id)'.")
+
+            }
+
+        }
+        guard seenIDs.contains(selectedID) else {
+
+            throw .invalidPayload(reason: "\(controlName) selectedID '\(selectedID)' does not match any option.")
+
+        }
+
+    }
+
+    /// Validates that an identifier is non-empty, single-line, NUL-free, and within `MacHooUIValidationLimits.maxIdentifierLength`.
+    ///
+    /// - Parameters:
+    ///   - value: Candidate identifier string.
+    ///   - field: Field name reported in the thrown validation error.
+    ///
+    /// - Throws: `MacHooUIValidationError.invalidPayload(reason:)` if `value` is blank, oversized, or contains control delimiters.
+    static func validateIdentifier(_ value: String, field: String) throws(MacHooUIValidationError) {
+
+        // SAFETY: Reject NUL, LF, and CR so crafted IDs cannot truncate C-API bridges or forge extra
+        // lines into structured IPC logs.
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.count <= MacHooUIValidationLimits.maxIdentifierLength,
+              !value.contains("\0"),
+              !value.contains("\n"),
+              !value.contains("\r")
+        else {
+
+            throw .invalidPayload(reason: "\(field) must be a non-empty single-line identifier.")
+
+        }
+
+    }
+
+    /// Validates that a macOS bundle identifier is dot-separated ASCII alphanumeric text with hyphens or underscores.
+    ///
+    /// - Parameter bundleID: Candidate reverse-DNS application bundle identifier.
+    ///
+    /// - Throws: `MacHooUIValidationError.invalidPayload(reason:)` if `bundleID` is malformed or contains non-ASCII scalars.
+    static func validateBundleIdentifier(_ bundleID: String) throws(MacHooUIValidationError) {
+
+        // Raw ASCII scalar bounds instead of Character.isLetter: Swift's Unicode-aware checks gladly
+        // accept Cyrillic homoglyphs and fullwidth characters that spoof real bundle IDs or choke LaunchServices.
+        guard !bundleID.isEmpty,
+              bundleID.count <= 128,
+              bundleID.contains("."),
+              !bundleID.hasPrefix("."),
+              !bundleID.hasSuffix("."),
+              !bundleID.contains(".."),
+              bundleID.unicodeScalars.allSatisfy({ scalar in
+                  let v = scalar.value
+                  return (v >= 97 && v <= 122) || (v >= 65 && v <= 90) || (v >= 48 && v <= 57)
+                      || v == 46 || v == 45 || v == 95
+              })
+        else {
+
+            throw .invalidPayload(reason: "Invalid appIcon bundleID '\(bundleID)'.")
+
+        }
+
+    }
+
+    /// Validates an optional hexadecimal color string when non-`nil`.
+    ///
+    /// - Parameter hex: Optional 6- or 8-digit hex string with or without a leading `"#"`.
+    ///
+    /// - Throws: `MacHooUIValidationError.invalidPayload(reason:)` if a non-`nil` value is not valid RGB or RGBA hex.
+    static func validateOptionalHex(_ hex: String?) throws(MacHooUIValidationError) {
+
+        guard let hex else { return }
+        try validateHexColor(hex)
+
+    }
+
+    /// Validates a 6-digit RGB or 8-digit RGBA hexadecimal color literal, with or without a leading `"#"`.
+    ///
+    /// - Parameter hex: Candidate hexadecimal color string.
+    ///
+    /// - Throws: `MacHooUIValidationError.invalidPayload(reason:)` if `hex` is not 6 or 8 hexadecimal digits.
+    static func validateHexColor(_ hex: String) throws(MacHooUIValidationError) {
+
+        // Strictly 6 (RRGGBB) or 8 (RRGGBBAA) digits—no 3- or 4-char CSS shorthand so every host
+        // decoder parses exact channel nibbles without inventing expansion rules.
+        let stripped = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+        guard stripped.count == 6 || stripped.count == 8,
+              stripped.allSatisfy({ $0.isHexDigit })
+        else {
+
+            throw .invalidPayload(reason: "Invalid hex color '\(hex)'.")
+
+        }
+
+    }
+
+}

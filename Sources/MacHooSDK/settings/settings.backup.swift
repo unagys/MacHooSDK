@@ -1,31 +1,48 @@
 import Foundation
 
-/// Declares portable preference keys stored in `PluginStorage` so hosts can back up and restore
-/// plugin settings without hardcoding plugin internals.
+// MARK: - Plugin Backup Schema
+
+/// Declares portable preference keys stored in `PluginStorage` for host backup and restore.
+///
+/// Hosts inspect this schema to export and import plugin settings without hardcoding plugin internals.
 public struct PluginBackupSchema: Sendable, Hashable, Codable {
 
-    /// Boolean preference keys.
+    // MARK: - Key Declarations
+
+    /// Lists boolean preference keys included in backups.
     public let boolKeys: [String]
 
-    /// Integer preference keys.
+    /// Lists integer preference keys included in backups.
     public let intKeys: [String]
 
-    /// Floating-point preference keys.
+    /// Lists floating-point preference keys included in backups.
     public let doubleKeys: [String]
 
-    /// String preference keys.
+    /// Lists string preference keys included in backups.
     public let stringKeys: [String]
 
-    /// String-array preference keys.
+    /// Lists string-array preference keys included in backups.
     public let stringListKeys: [String]
 
-    /// Binary or JSON blob preference keys.
+    /// Lists binary or JSON blob preference keys included in backups.
     public let blobKeys: [String]
 
-    /// Empty schema for plugins with no portable preferences.
+    // MARK: - Presets
+
+    /// Provides an empty schema for plugins with no portable preferences.
     public static let empty = PluginBackupSchema()
 
+    // MARK: - Initialization
+
     /// Creates a backup schema declaration.
+    ///
+    /// - Parameters:
+    ///   - boolKeys: Boolean preference keys.
+    ///   - intKeys: Integer preference keys.
+    ///   - doubleKeys: Floating-point preference keys.
+    ///   - stringKeys: String preference keys.
+    ///   - stringListKeys: String-array preference keys.
+    ///   - blobKeys: Binary or JSON blob preference keys.
     public init(
         boolKeys: [String] = [],
         intKeys: [String] = [],
@@ -44,14 +61,16 @@ public struct PluginBackupSchema: Sendable, Hashable, Codable {
 
     }
 
-    /// Union of every declared preference key across all value categories.
+    // MARK: - Derived Properties
+
+    /// Returns the union of every declared preference key across all value categories.
     public var allKeys: Set<String> {
 
         Set(boolKeys + intKeys + doubleKeys + stringKeys + stringListKeys + blobKeys)
 
     }
 
-    /// `true` when no keys are declared.
+    /// Indicates whether the schema declares zero portable preference keys.
     public var isEmpty: Bool {
 
         allKeys.isEmpty

@@ -2,9 +2,13 @@ import Darwin
 import Foundation
 import MacHooSDK
 
+/// Dispatches `machoo-dev` command-line subcommands for hot-reload, packaging, signing, and testing.
 @main
 struct MacHooCLI {
 
+    // MARK: - Entry Point
+
+    /// Parses process arguments and executes the requested CLI subcommand.
     static func main() {
 
         let args = Array(CommandLine.arguments.dropFirst())
@@ -41,6 +45,7 @@ struct MacHooCLI {
             default:
                 fputs("Unknown command '\(command)'.\n", stderr)
                 printUsage()
+                // BSD `EX_USAGE` from <sysexits.h>; distinguishes bad CLI invocation from runtime failure.
                 exit(64)
             }
 
@@ -52,6 +57,8 @@ struct MacHooCLI {
         }
 
     }
+
+    // MARK: - Subcommands
 
     private static func runDev(_ args: [String]) throws {
 
@@ -86,6 +93,7 @@ struct MacHooCLI {
             case "--once":
                 runOnce = true
             case "--":
+                // Stop parsing CLI flags so child options (e.g. `--socket` or `--once`) pass through verbatim.
                 featureArgs = Array(args[(index + 1)...])
                 index = args.count
                 continue
@@ -125,6 +133,10 @@ struct MacHooCLI {
 
         }
 
+        // SAFETY: `lstat` refuses to chase symlinks when checking socket ownership (`st_uid == geteuid()`).
+        // WARNING: An orphaned stale socket left behind after a host `SIGKILL` still looks like
+        // `S_IFSOCK` owned by us — this deliberately avoids dialing `connect()` so status probes
+        // never disturb a live server's accept loop.
         var info = stat()
         let exists = lstat(socketURL.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFSOCK
         let owned  = exists && info.st_uid == geteuid()
@@ -158,6 +170,8 @@ struct MacHooCLI {
         try FileManager.default.createDirectory(at: sourcesDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: testsDir, withIntermediateDirectories: true)
 
+        // Scaffold defaults to `.flankCamera` so freshly generated plugins clear the top-center
+        // camera cutout out of the box.
         let moduleSource = """
         import Foundation
         import MacHooSDK
@@ -327,6 +341,10 @@ struct MacHooCLI {
         if let outputPath {
 
             let url = URL(fileURLWithPath: outputPath)
+            // FIXME: `Data.write(options: .atomic)` creates the temp file with the process umask
+            // (typically 0644) before `setAttributes` tightens it to 0600, leaving a brief TOCTOU
+            // window with a world-readable Ed25519 private key on disk. Use `open(O_CREAT, 0600)`
+            // directly when hardening CLI key generation.
             try data.write(to: url, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             print("Generated Ed25519 keypair '\(pair.keyID)' -> \(outputPath) (mode 0600)")
@@ -370,6 +388,8 @@ struct MacHooCLI {
 
             let data = try Data(contentsOf: URL(fileURLWithPath: keyFilePath))
             let pair = try JSONDecoder().decode(ExtensionPublisherKeyPair.self, from: data)
+            // Explicit CLI flags win over `--key-file` fields so callers can override `keyID`
+            // during key rotation without editing the JSON file.
             if keyID.isEmpty { keyID = pair.keyID }
             if privateKey.isEmpty { privateKey = pair.privateKeyBase64 }
 
@@ -451,11 +471,15 @@ struct MacHooCLI {
         process.waitUntilExit()
         if process.terminationStatus != 0 {
 
+            // Forward SwiftPM's exact non-zero exit code so CI scripts don't flatten signal deaths
+            // or build failures into a generic status 1.
             exit(process.terminationStatus)
 
         }
 
     }
+
+    // MARK: - Usage
 
     private static func printUsage() {
 

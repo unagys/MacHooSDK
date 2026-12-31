@@ -4,6 +4,9 @@ import MacHooSDKTesting
 import SwiftUI
 import Testing
 
+// MARK: - Fixtures
+
+/// Records lifecycle calls, routed actions, and controlled activation failures for `MacHooRegistry` tests.
 @MainActor
 private final class SpyPlugin: MacHooPlugin {
 
@@ -100,8 +103,12 @@ private final class SpyPlugin: MacHooPlugin {
 
 }
 
+/// Represents a sentinel error thrown by `SpyPlugin` during simulated activation failures.
 private struct SampleActivationFailure: Error, Equatable {}
 
+// MARK: - Tests
+
+/// Verifies `MacHooRegistry` registration, lifecycle transitions, rollback, action routing, and teardown ordering.
 @Suite("MacHooRegistry Lifecycle")
 @MainActor
 struct MacHooRegistryTests {
@@ -126,7 +133,8 @@ struct MacHooRegistryTests {
         #expect(registry.allShortcuts().count == 1)
         #expect(registry.allSettingsPages().count == 1)
 
-        // Repeated enable on an active plugin must not invoke activate twice.
+        // Idempotency guard: enabling an active plugin must not re-run `activate(in:)` and
+        // duplicate subscriptions or published host state.
         try await registry.enable(pluginID: plugin.manifest.id)
         #expect(plugin.activateCount == 1)
 
@@ -135,7 +143,7 @@ struct MacHooRegistryTests {
         #expect(plugin.deactivateCount == 1)
         #expect(registry.activities(for: plugin.manifest.id).isEmpty)
 
-        // Repeated disable on an inactive plugin must not invoke deactivate twice.
+        // Same contract in reverse: disabling an idle plugin must not double-fire `deactivate()`.
         try await registry.disable(pluginID: plugin.manifest.id)
         #expect(plugin.deactivateCount == 1)
 
@@ -166,6 +174,8 @@ struct MacHooRegistryTests {
     @Test("Failed activation rolls back partially published activities and marks plugin failed")
     func failedActivationRollback() async throws {
 
+        // Publish an activity before throwing so rollback actually has orphaned state to scrub;
+        // leaving zombie activities behind after a failed `activate(in:)` is how ghost pills happen.
         let registry                = MacHooRegistry()
         let plugin                  = SpyPlugin(id: "com.example.flaky")
         plugin.shouldFailActivation = true
@@ -180,6 +190,7 @@ struct MacHooRegistryTests {
         #expect(registry.state(for: plugin.manifest.id) == .failed)
         #expect(registry.activities(for: plugin.manifest.id).isEmpty)
 
+        // A `.failed` plugin is not permanently bricked; retrying once the fault clears must recover.
         plugin.shouldFailActivation = false
         try await registry.enable(pluginID: plugin.manifest.id)
         #expect(registry.state(for: plugin.manifest.id) == .active)
@@ -231,6 +242,8 @@ struct MacHooRegistryTests {
         try registry.register(beta)
         try registry.register(gamma)
 
+        // `gamma` stays registered-only; `tearDownAll()` must reverse-deactivate active plugins
+        // (`beta` before `alpha`) without calling `deactivate()` on one that never activated.
         try await registry.enable(pluginID: alpha.manifest.id)
         try await registry.enable(pluginID: beta.manifest.id)
 
@@ -246,6 +259,7 @@ struct MacHooRegistryTests {
     @Test("Concurrent enable calls coalesce into a single activate invocation")
     func concurrentEnableCoalesces() async throws {
 
+        /// Yields during `activate(in:)` to exercise concurrent `enable(pluginID:)` coalescing.
         @MainActor
         final class SlowPlugin: MacHooPlugin {
 
@@ -261,6 +275,8 @@ struct MacHooRegistryTests {
             func activate(in context: any MacHooHostContext) async throws {
 
                 activateCount += 1
+                // HACK: Force a `@MainActor` suspension point so the second `enable(pluginID:)`
+                // actually lands while `activationTask` is in flight instead of hitting `.active`.
                 await Task.yield()
                 try context.publish(
                     NotchActivity(

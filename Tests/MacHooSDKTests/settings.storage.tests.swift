@@ -2,6 +2,9 @@ import Foundation
 import MacHooSDK
 import Testing
 
+// MARK: - Fixtures
+
+/// Represents a `Codable` preference payload used to test typed `PluginStorage` serialization.
 private struct UserPreferencePayload: Codable, Equatable, Sendable {
 
     let focusMinutes: Int
@@ -10,6 +13,9 @@ private struct UserPreferencePayload: Codable, Equatable, Sendable {
 
 }
 
+// MARK: - Tests
+
+/// Verifies `PluginStorage` namespace isolation, typed `Codable` persistence, and error handling.
 @Suite("PluginStorage Isolation & Typed Persistence")
 struct PluginStorageTests {
 
@@ -39,6 +45,7 @@ struct PluginStorageTests {
         #expect(try beta.value(forKey: "count", as: Int.self) == nil)
         #expect(beta.allKeys() == ["label"])
 
+        // Clearing `alpha` must drop only its own bucket inside the shared vault.
         alpha.removeAll()
         #expect(alpha.allKeys().isEmpty)
         #expect(try beta.value(forKey: "label", as: String.self) == "beta-only")
@@ -48,6 +55,8 @@ struct PluginStorageTests {
     @Test("UserDefaultsPluginStorage enforces strict key prefixes and leaves unrelated keys untouched")
     func userDefaultsStorageIsolation() throws {
 
+        // Ephemeral per-run suite prevents parallel tests from colliding and keeps `cfprefsd` from
+        // leaking stale plist state across runs once `removePersistentDomain` runs in `defer`.
         let suiteName = "dev.machoo.tests.\(UUID().uuidString)"
         let defaults  = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -65,6 +74,8 @@ struct PluginStorageTests {
         #expect(alpha.allKeys() == ["minutes"])
         #expect(beta.allKeys() == ["minutes"])
 
+        // SAFETY: `removeAll()` must sweep only `"dev.machoo.plugin.<pluginID>."` keys; wiping the
+        // whole domain would nuke sibling plugins and unrelated host preferences.
         alpha.removeAll()
         #expect(alpha.allKeys().isEmpty)
         #expect(try beta.value(forKey: "minutes", as: Int.self) == 45)
@@ -81,6 +92,8 @@ struct PluginStorageTests {
             try storage.set("value", forKey: "  ")
         }
 
+        // Corrupt raw bytes must surface as a typed `MacHooError` instead of leaking raw
+        // `Foundation.DecodingError` internals across the SDK boundary.
         try storage.setData(Data("not-json".utf8), forKey: "corrupt")
         #expect(throws: MacHooError.self) {
             _ = try storage.value(forKey: "corrupt", as: Int.self)
