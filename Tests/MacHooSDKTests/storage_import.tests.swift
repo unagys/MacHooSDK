@@ -1012,6 +1012,44 @@ struct StorageLegacyImportTests {
 
     }
 
+    @Test("A preference reset cannot export, replace or remove the local migration receipt")
+    func resetNeverResurrectsLegacyPreferences() throws {
+
+        let dir = try makeDisposableDirectory()
+        defer { removeDisposableDirectory(dir) }
+
+        let pluginID = "com.example.reset"
+        let source   = InMemoryPluginStorage(pluginID: pluginID)
+        try source.set(false, forKey: "enabled")
+        try source.set("legacy", forKey: "mode")
+        let schema = PluginBackupSchema(boolKeys: ["enabled"], stringKeys: ["mode"])
+        let plan   = PluginStorageLegacyImportPlan(schema: schema, source: .storage(source))
+        let target = try FilePluginStorage(pluginID: pluginID, directory: dir)
+        let receipt = try target.importLegacyStorage(using: plan).receipt
+
+        let reserved = PluginBackupSchema(blobKeys: [FilePluginStorage.legacyImportReceiptKey])
+        let empty    = try PluginStorageBackup(pluginID: pluginID, schemaVersion: 0, entries: [:])
+        #expect(throws: FilePluginStorageError.self) { try target.exportBackup(schema: reserved) }
+        #expect(throws: FilePluginStorageError.self) {
+
+            try target.restoreBackup(empty, schema: reserved, mode: .replaceSchemaKeys)
+
+        }
+        try #require(try target.legacyImportReceipt() == receipt)
+
+        // Reset the appearance preference without touching the user's disabled state or local history.
+        try target.set("local", forKey: "history")
+        try target.restoreBackup(empty, schema: schema, disabledKeys: ["enabled"], mode: .replaceSchemaKeys)
+        let reopened = try FilePluginStorage(pluginID: pluginID, directory: dir)
+        #expect(try reopened.importLegacyStorage(using: plan).outcome == .alreadyImported)
+        #expect(try reopened.legacyImportReceipt() == receipt)
+        #expect(try reopened.readValue(forKey: "enabled", as: Bool.self) == false)
+        #expect(try reopened.readData(forKey: "mode") == nil)
+        #expect(try reopened.readValue(forKey: "history", as: String.self) == "local")
+        #expect(try source.value(forKey: "mode", as: String.self) == "legacy")
+
+    }
+
     // MARK: - Rollback Scenarios
 
     @Test("Protects current entries across legacy rollback/re-upgrade, lower importVersion rollback, and future schema/format rejection")

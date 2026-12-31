@@ -104,6 +104,25 @@ The import receipt (`PluginStorageLegacyImportReceipt`) is persisted inside the 
 - **Opaque raw bytes without schema validation:** Without `PluginBackupSchema` or `validateEntry`, `PluginStorage` entries are opaque `Data` blobs. Size and count bounds are still enforced by `FilePluginStorageLimits`, but semantic JSON/type corruption is only detected when a schema or entry validator is supplied.
 - **Receipt storage overhead and `removeAll()`:** Because the receipt lives inside `storage.json` with no duplicate store, it consumes 1 key slot and a small bounded JSON entry under `FilePluginStorageLimits`, and appears in `allKeys()` (it is automatically excluded from `exportBackup(schema:)` and preserved by `restoreBackup`). Calling `removeAll()` / `removeAllThrowing()` clears all entries in `storage.json`, including the receipt; while legacy `UserDefaults` data remains on disk, callers implementing "reset to defaults" should overwrite explicit defaults or remove only domain keys inside a transaction rather than calling `removeAll()`.
 
+## Resetting preferences
+
+The import receipt is local to an installation. A backup schema that explicitly includes its reserved
+key fails validation before export or restore. A full store erase also clears local migration history.
+For a preference reset, replace only the selected schema keys with an empty backup at the current version.
+Exclude any activation or permission choices the reset must preserve.
+
+```swift
+let defaults = try PluginStorageBackup(
+    pluginID: storage.pluginID, schemaVersion: storage.schemaVersion(), entries: [:]
+)
+try storage.restoreBackup(
+    defaults, schema: settingsSchema, disabledKeys: ["enabled"], mode: .replaceSchemaKeys
+)
+```
+
+The next launch reads the original receipt and leaves those removed preferences at their defaults.
+If another process upgrades the schema between the read and the reset, the restore fails atomically.
+
 ## Removal Criteria
 
 Legacy `UserDefaults` import for an extension (and eventually the legacy import helper itself) may be retired only after **all** of the following hold:

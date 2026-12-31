@@ -1081,6 +1081,14 @@ internal enum PersistenceValidation {
 
             for key in keys {
 
+                // A portable backup must never replace the local record of evaluated legacy keys.
+                guard key != FilePluginStorage.legacyImportReceiptKey else {
+
+                    throw FilePluginStorageError.invalidBackupSchema(
+                        reason: "The local legacy import receipt is reserved and cannot be a backup key."
+                    )
+
+                }
                 do {
 
                     try validateKey(key, limits: limits)
