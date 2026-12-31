@@ -3,8 +3,7 @@ import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Visual tokens mirroring MacNook's iPadOS 26/27 Settings system (`__IPadTheme` & `__SettingsLayout`)
-/// so every `MacHoo-Features` Settings surface blends seamlessly with MacNook's native Preferences window.
+/// iPad Settings detail metrics measured at 2x in Camera, Sounds, and Display & Brightness.
 public enum MacHooSettingsTheme {
 
     private static func rgb(_ hex: Int) -> NSColor {
@@ -36,44 +35,45 @@ public enum MacHooSettingsTheme {
     }
 
     public static let canvasNSColor: NSColor = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? rgb(0x1C1C1E) : rgb(0xF2F2F7)
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? rgb(0x0D0D0F) : rgb(0xF2F2F7)
     }
 
-    public static let canvas      = pair(0xF2F2F7, 0x1C1C1E)
-    public static let card        = pair(0xFFFFFF, 0x2C2C2E)
+    public static let canvas      = Color(nsColor: canvasNSColor)
+    public static let card        = pair(0xFFFFFF, 0x1C1C1E)
     public static let tertiary    = pair(0xE5E5EA, 0x3A3A3C)
-    public static let separator   = pair(0x3C3C43, 0xFFFFFF, lightAlpha: 0.18, darkAlpha: 0.12)
+    public static let separator   = pair(0x3C3C43, 0xFFFFFF, lightAlpha: 0.18, darkAlpha: 0.075)
     public static let selection   = pair(0x000000, 0xFFFFFF, lightAlpha: 0.08, darkAlpha: 0.14)
     public static let hover       = pair(0x000000, 0xFFFFFF, lightAlpha: 0.04, darkAlpha: 0.06)
     public static let fieldFill   = pair(0x000000, 0xFFFFFF, lightAlpha: 0.055, darkAlpha: 0.09)
     public static let pillFill    = pair(0x000000, 0xFFFFFF, lightAlpha: 0.065, darkAlpha: 0.11)
     public static let rim         = pair(0x000000, 0xFFFFFF).opacity(0.10)
     public static let glass       = pair(0xFFFFFF, 0x2C2C30, lightAlpha: 0.85, darkAlpha: 0.85)
-    public static let sliderTrack = pair(0xE5E5EA, 0x444446)
+    public static let sliderTrack = pair(0xE5E5EA, 0x2E2D30)
     public static let label       = pair(0x000000, 0xFFFFFF)
-    public static let secondary   = pair(0x3C3C43, 0xEBEBF5).opacity(0.60)
-    public static let chevron     = pair(0x3C3C43, 0xEBEBF5).opacity(0.30)
+    public static let secondary   = pair(0x3C3C43, 0x8F8E95, lightAlpha: 0.60)
+    public static let chevron     = pair(0x3C3C43, 0x515055, lightAlpha: 0.30)
     public static let blue        = pair(0x0088FF, 0x0091FF)
-    public static let actionLabel = pair(0x0064CC, 0x6BB5FF)
+    public static let actionLabel = pair(0x0064CC, 0x0091FF)
     public static let actionFill  = Color(nsColor: rgb(0x006BD6))
     public static let removeLabel = pair(0xBC1C22, 0xFFACAE)
-    public static let green       = pair(0x34C759, 0x30D158)
+    public static let green       = pair(0x34C759, 0x20C744)
     public static let red         = pair(0xFF383C, 0xFF4245)
     public static let orange      = pair(0xFF8D28, 0xFF9230)
 
-    public static let cardRadius: CGFloat        = 14
-    public static let cardMargin: CGFloat        = 16
-    public static let rowMinHeight: CGFloat      = 38
-    public static let iconSize: CGFloat          = 22
-    public static let toolbarHeight: CGFloat     = 48
-    public static let toolbarButtonSize: CGFloat = 32
+    public static let cardRadius: CGFloat        = 26
+    public static let cardMargin: CGFloat        = 20
+    public static let rowMinHeight: CGFloat      = 53
+    public static let iconSize: CGFloat          = 28
+    public static let toolbarHeight: CGFloat     = 60
+    public static let toolbarButtonSize: CGFloat = 44
     public static let cardShape                  = RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
 
-    public static let titleFont    = Font.system(size: 15, weight: .semibold)
-    public static let rowFont      = Font.system(size: 13)
-    public static let headerFont   = Font.system(size: 13, weight: .semibold)
-    public static let subtitleFont = Font.system(size: 11.5)
-    public static let footerFont   = Font.system(size: 11)
+    public static let titleFont    = Font.system(size: 17, weight: .semibold)
+    public static let rowFont      = Font.system(size: 17)
+    public static let headerFont   = Font.system(size: 17, weight: .semibold)
+    public static let subtitleFont = Font.system(size: 13)
+    public static let footerFont   = Font.system(size: 13)
+    static let switch_off         = pair(0x787880, 0x515055, lightAlpha: 0.18)
 
 }
 
@@ -469,12 +469,46 @@ public struct MacHooInfoTip: View {
 
 // MARK: - Page Container, Grouped Cards & Liquid Tab Bar
 
-/// Root container matching MacNook's `__IPadSettingsFormStyle`: `#1C1C1E` / `#F2F2F7` canvas,
-/// `680 pt` max column, `16 pt` section rhythm, and mandatory scroll-position-aware edge fades.
+private struct MacHooChoiceList {
+
+    let title: String
+    let footer: String?
+    let labels: [String]
+    let selected: Int?
+    let choose: (Int) -> Void
+
+}
+
+@MainActor
+private final class MacHooSettingsNavigation: ObservableObject {
+
+    @Published var list: MacHooChoiceList?
+
+}
+
+private enum MacHooNavigationKey: EnvironmentKey {
+
+    static let defaultValue: MacHooSettingsNavigation? = nil
+
+}
+
+private extension EnvironmentValues {
+
+    var settings_navigation: MacHooSettingsNavigation? {
+
+        get { self[MacHooNavigationKey.self] }
+        set { self[MacHooNavigationKey.self] = newValue }
+
+    }
+
+}
+
 public struct MacHooSettingsPageContainer<Content: View>: View {
 
     private let topInset: CGFloat
-    @ViewBuilder private var content: Content
+    private let content: Content
+    @StateObject private var navigation = MacHooSettingsNavigation()
+    @Environment(\.accessibilityReduceMotion) private var reduce_motion
 
     public init(topInset: CGFloat = 0, @ViewBuilder content: () -> Content) {
 
@@ -485,31 +519,151 @@ public struct MacHooSettingsPageContainer<Content: View>: View {
 
     public var body: some View {
 
-        ScrollView {
+        // Keep the parent mounted so Back restores the inspector and scroll position.
+        page { content.environment(\.settings_navigation, navigation) }
+            .padding(.top, topInset)
+            .disabled(navigation.list != nil)
+            .accessibilityHidden(navigation.list != nil)
+            .overlay {
 
-            VStack(alignment: .leading, spacing: 16) {
+                if let list = navigation.list {
 
-                content
+                    choice_page(list)
+                        .transition(reduce_motion ? .opacity : .move(edge: .trailing))
+
+                }
 
             }
-            .font(MacHooSettingsTheme.rowFont)
-            .foregroundStyle(MacHooSettingsTheme.label)
-            .frame(minWidth: 0, maxWidth: 680, alignment: .leading)
-            .padding(.horizontal, MacHooSettingsTheme.cardMargin)
-            .padding(.top, 10)
-            .padding(.bottom, 24)
-            .frame(maxWidth: .infinity)
+            .clipped()
+            .animation(
+                reduce_motion ? .linear(duration: 0.14) : .smooth(duration: 0.28),
+                value: navigation.list != nil
+            )
+
+    }
+
+    private func page<Rows: View>(@ViewBuilder rows: () -> Rows) -> some View {
+
+        ScrollView {
+
+            VStack(alignment: .leading, spacing: 30, content: rows)
+                .font(MacHooSettingsTheme.rowFont)
+                .foregroundStyle(MacHooSettingsTheme.label)
+                .frame(minWidth: 0, maxWidth: 660, alignment: .leading)
+                .padding(.horizontal, MacHooSettingsTheme.cardMargin)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity)
 
         }
         .modifier(MacHooScrollEdgeFadeModifier(fadeHeight: 14, overlayColor: MacHooSettingsTheme.canvas))
-        .padding(.top, topInset)
         .background(MacHooSettingsTheme.canvas)
+
+    }
+
+    private func choice_page(_ list: MacHooChoiceList) -> some View {
+
+        VStack(spacing: 0) {
+
+            Text(list.title)
+                .font(MacHooSettingsTheme.titleFont)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, minHeight: MacHooSettingsTheme.toolbarHeight)
+                .overlay(alignment: .leading) {
+
+                    Button {
+                        navigation.list = nil
+                    } label: {
+                        Image(systemName: "chevron.backward")
+                            .font(MacHooSettingsTheme.titleFont)
+                            .frame(width: 44, height: 44)
+                            .background(MacHooSettingsTheme.pillFill, in: Circle())
+                            .macHooLiquidGlass(in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Back")
+                    .keyboardShortcut(.cancelAction)
+                    .padding(.leading, topInset > 0 ? 80 : 12)
+
+                }
+
+            page {
+
+                MacHooSettingsCard(footer: list.footer) {
+
+                    ForEach(list.labels.indices, id: \.self) { index in
+
+                        Button {
+                            navigation.list = nil
+                            list.choose(index)
+                        } label: {
+                            HStack {
+
+                                Text(list.labels[index])
+                                Spacer()
+                                if list.selected == index {
+
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(MacHooSettingsTheme.blue)
+                                        .accessibilityHidden(true)
+
+                                }
+
+                            }
+                        }
+                        .buttonStyle(MacHooListButtonStyle())
+                        .accessibilityAddTraits(list.selected == index ? .isSelected : [])
+
+                    }
+
+                }
+
+            }
+
+        }
+        .foregroundStyle(MacHooSettingsTheme.label)
+        .background(MacHooSettingsTheme.canvas)
+        .accessibilityAddTraits(.isModal)
 
     }
 
 }
 
-/// Inset-grouped iPadOS Settings card matching `__IPadSettingsFormStyle.section_card` & `__SettingHeader`.
+private struct MacHooListButtonStyle: ButtonStyle {
+
+    func makeBody(configuration: Configuration) -> some View {
+
+        configuration.label
+            .font(MacHooSettingsTheme.rowFont)
+            .padding(.horizontal, MacHooSettingsTheme.cardMargin)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, minHeight: MacHooSettingsTheme.rowMinHeight, alignment: .leading)
+            .contentShape(Rectangle())
+            .background(configuration.isPressed ? MacHooSettingsTheme.selection : Color.clear)
+            .padding(.horizontal, -MacHooSettingsTheme.cardMargin)
+            .padding(.vertical, -11)
+
+    }
+
+}
+
+private struct MacHooDisclosureChevron: View {
+
+    var body: some View {
+
+        Image(systemName: "chevron.forward")
+            .resizable()
+            .fontWeight(.semibold)
+            .frame(width: 7, height: 12)
+            .padding(.trailing, 1)
+            .foregroundStyle(MacHooSettingsTheme.chevron)
+            .accessibilityHidden(true)
+
+    }
+
+}
+
 public struct MacHooSettingsCard<Content: View>: View {
 
     private let title: String?
@@ -552,7 +706,7 @@ public struct MacHooSettingsCard<Content: View>: View {
                     }
 
                 }
-                .padding(.bottom, 6)
+                .padding(.bottom, 8)
                 .padding(.horizontal, MacHooSettingsTheme.cardMargin)
                 .accessibilityElement(children: .contain)
 
@@ -574,10 +728,6 @@ public struct MacHooSettingsCard<Content: View>: View {
             }
             .background(MacHooSettingsTheme.card, in: MacHooSettingsTheme.cardShape)
             .clipShape(MacHooSettingsTheme.cardShape)
-            .overlay {
-                MacHooSettingsTheme.cardShape
-                    .strokeBorder(MacHooSettingsTheme.rim.opacity(0.6), lineWidth: 0.5)
-            }
 
             if let footer {
 
@@ -585,7 +735,7 @@ public struct MacHooSettingsCard<Content: View>: View {
                     .font(MacHooSettingsTheme.footerFont)
                     .foregroundStyle(MacHooSettingsTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 6)
+                    .padding(.top, 8)
                     .padding(.horizontal, MacHooSettingsTheme.cardMargin)
 
             }
@@ -618,7 +768,7 @@ private struct MacHooSeparatedCardRows<Content: View>: View {
 
                         row
                             .padding(.horizontal, MacHooSettingsTheme.cardMargin)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, 11)
                             .frame(
                                 minWidth: 0,
                                 maxWidth: .infinity,
@@ -629,8 +779,8 @@ private struct MacHooSeparatedCardRows<Content: View>: View {
                                 if !first {
 
                                     MacHooSettingsTheme.separator
-                                        .frame(height: 0.5)
-                                        .padding(.leading, bothIcons ? 48 : MacHooSettingsTheme.cardMargin)
+                                        .frame(height: 1)
+                                        .padding(.leading, bothIcons ? 60 : MacHooSettingsTheme.cardMargin)
                                         .padding(.trailing, MacHooSettingsTheme.cardMargin)
                                         .allowsHitTesting(false)
 
@@ -649,7 +799,8 @@ private struct MacHooSeparatedCardRows<Content: View>: View {
 
                 content
                     .padding(.horizontal, MacHooSettingsTheme.cardMargin)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 11)
+                    .frame(minHeight: MacHooSettingsTheme.rowMinHeight)
 
             }
 
@@ -693,10 +844,10 @@ public struct MacHooSettingsTabBar<Tab: Hashable & CaseIterable & RawRepresentab
                     }
                 } label: {
                     Text(tab.rawValue)
-                        .font(.system(size: 13, weight: active ? .semibold : .medium))
+                        .font(.system(size: 15, weight: active ? .semibold : .medium))
                         .foregroundStyle(active ? MacHooSettingsTheme.label : MacHooSettingsTheme.secondary)
                         .padding(.horizontal, 16)
-                        .frame(height: 28)
+                        .frame(height: 34)
                         .background(
                             active ? MacHooSettingsTheme.tertiary : Color.clear,
                             in: capsule
@@ -758,7 +909,7 @@ public struct MacHooSettingsRow<Accessory: View>: View {
 
         HStack(alignment: .center, spacing: 12) {
 
-            HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .center, spacing: 12) {
 
                 if let iconImage {
 
@@ -767,7 +918,7 @@ public struct MacHooSettingsRow<Accessory: View>: View {
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
                         .frame(width: MacHooSettingsTheme.iconSize, height: MacHooSettingsTheme.iconSize)
-                        .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .accessibilityHidden(true)
 
                 }
@@ -813,7 +964,7 @@ public struct MacHooSettingsRow<Accessory: View>: View {
 
 }
 
-/// App row matching MacNook's `__SettingsAppRow`: renders the real macOS app icon (`22×22 pt`, `5.5 pt` continuous clip,
+/// App row matching MacNook's `__SettingsAppRow`: renders the real macOS app icon (`28×28 pt`, `7 pt` continuous clip,
 /// pre-rendered at `32×32 @2x` from `NSWorkspace`) and clean human app name without raw bundle IDs.
 public struct MacHooSettingsAppRow<Accessory: View>: View {
 
@@ -852,7 +1003,63 @@ public struct MacHooSettingsAppRow<Accessory: View>: View {
 
 }
 
-/// Switch row matching MacNook's `__SettingToggle` / `__IPadSettingsToggleStyle` (green `#30D158` / `#34C759` switch).
+/// A 37 x 24 pt thumb has 22 pt of travel inside the 63 x 28 pt track.
+public struct MacHooSettingsSwitchStyle: ToggleStyle {
+
+    @Environment(\.accessibilityReduceMotion) private var reduce_motion
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.layoutDirection) private var direction
+    @GestureState private var drag: CGFloat?
+
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+
+        let sign: CGFloat = direction == .rightToLeft ? -1 : 1
+        let origin: CGFloat = configuration.isOn ? 11 : -11
+        let position = min(11, max(-11, origin + (drag ?? 0) * sign))
+        let pressed = drag != nil && !reduce_motion
+
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            Capsule()
+                .fill(configuration.isOn ? MacHooSettingsTheme.green : MacHooSettingsTheme.switch_off)
+                .frame(width: 63, height: 28)
+                .overlay {
+
+                    Capsule()
+                        .fill(.white)
+                        .frame(width: 37, height: 24)
+                        .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+                        .scaleEffect(x: pressed ? 1.12 : 1, y: pressed ? 1.06 : 1)
+                        .offset(x: position * sign)
+
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 3)
+                .updating($drag) { value, offset, _ in
+                    offset = value.translation.width
+                }
+                .onEnded { value in
+                    guard enabled else { return }
+                    configuration.isOn = origin + value.translation.width * sign > 0
+                }
+        )
+        .opacity(enabled ? 1 : 0.45)
+        .animation(reduce_motion ? nil : .spring(response: 0.30, dampingFraction: 0.75), value: configuration.isOn)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+                .toggleStyle(.switch)
+        }
+
+    }
+
+}
+
 public struct MacHooSettingsToggleRow: View {
 
     private let title: String
@@ -875,9 +1082,7 @@ public struct MacHooSettingsToggleRow: View {
 
             Toggle(title, isOn: $isOn)
                 .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.regular)
-                .tint(MacHooSettingsTheme.green)
+                .toggleStyle(MacHooSettingsSwitchStyle())
                 .accessibilityLabel(title)
 
         }
@@ -886,8 +1091,10 @@ public struct MacHooSettingsToggleRow: View {
 
 }
 
-/// Borderless menu picker matching MacNook's `__SettingPicker` / `__GlassPicker` trigger typography.
+/// Grouped settings push a checkmarked list. Standalone rows retain the native menu.
 public struct MacHooSettingsPickerRow<Value: Hashable>: View {
+
+    @Environment(\.settings_navigation) private var navigation
 
     private let title: String
     private let info: String?
@@ -915,6 +1122,44 @@ public struct MacHooSettingsPickerRow<Value: Hashable>: View {
     }
 
     public var body: some View {
+
+        if let navigation {
+
+            Button {
+                let values  = choices
+                let binding = $selection
+                navigation.list = MacHooChoiceList(
+                    title: title, footer: info, labels: values.map(label), selected: values.firstIndex(of: selection)
+                ) { index in
+                    binding.wrappedValue = values[index]
+                }
+            } label: {
+                MacHooSettingsRow(title, note: note) {
+
+                    HStack(spacing: 8) {
+
+                        Text(label(selection))
+                            .foregroundStyle(MacHooSettingsTheme.secondary)
+                            .multilineTextAlignment(.trailing)
+                        MacHooDisclosureChevron()
+
+                    }
+
+                }
+            }
+            .buttonStyle(MacHooListButtonStyle())
+            .accessibilityLabel(title)
+            .accessibilityValue(label(selection))
+
+        } else {
+
+            standalone_menu
+
+        }
+
+    }
+
+    private var standalone_menu: some View {
 
         MacHooSettingsRow(title, info: info, note: note) {
 
@@ -1027,12 +1272,7 @@ public struct MacHooSettingsActionRow: View {
                 }
                 if disclosure {
 
-                    Image(systemName: "chevron.right")
-                        .resizable()
-                        .fontWeight(.semibold)
-                        .frame(width: 6, height: 10)
-                        .foregroundStyle(MacHooSettingsTheme.chevron)
-                        .accessibilityHidden(true)
+                    MacHooDisclosureChevron()
 
                 }
 
@@ -1052,7 +1292,7 @@ public struct MacHooSettingsActionRow: View {
             }
 
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MacHooListButtonStyle())
         .opacity(enabled ? 1 : 0.45)
         .onHover { hoverModel.hovered = $0 }
 
@@ -1082,7 +1322,7 @@ public struct MacHooSettingsRemoveButton: View {
         Button(role: .destructive, action: action) {
 
             Image(systemName: symbol)
-                .font(.system(size: 14, weight: .regular))
+                .font(.system(size: 18, weight: .regular))
                 .foregroundStyle(hoverModel.hovered ? MacHooSettingsTheme.removeLabel : MacHooSettingsTheme.secondary)
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
@@ -1168,10 +1408,10 @@ public struct MacHooSettingsPillButton: View {
                 }
 
             Text(title)
-                .font(.system(size: compact ? 12 : 12.5, weight: .semibold))
+                .font(.system(size: compact ? 14 : 16, weight: .semibold))
                 .foregroundStyle(ink)
-                .padding(.horizontal, compact ? 10 : 12)
-                .frame(minHeight: compact ? 24 : 28)
+                .padding(.horizontal, compact ? 12 : 16)
+                .frame(minHeight: compact ? 30 : 44)
                 .background(baseFill, in: shape)
                 .overlay {
                     if !prominent {
@@ -1437,15 +1677,7 @@ public struct MacHooSettingsVisualPicker<Value: Hashable, Preview: View>: View {
 
 }
 
-@MainActor
-private final class MacHooSliderDragModel: ObservableObject {
-
-    @Published var active = false
-
-}
-
-/// Slider row matching MacNook's `__SettingsSliderItem` & `__IPadSlider`
-/// (`4 pt` capsule track, `#0091FF` fill, white `24 × 15 pt` capsule thumb, endpoint dots, keyboard & VoiceOver support).
+/// The thumb is 37 x 24 pt on a 6 pt track, matching Display & Brightness.
 public struct MacHooSettingsSliderRow: View {
 
     private let title: String
@@ -1459,7 +1691,7 @@ public struct MacHooSettingsSliderRow: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled
-    @StateObject private var dragModel = MacHooSliderDragModel()
+    @GestureState private var grab_offset: CGFloat?
 
     public init(
         _ title: String,
@@ -1529,8 +1761,9 @@ public struct MacHooSettingsSliderRow: View {
                 GeometryReader { proxy in
 
                     let width  = proxy.size.width
-                    let travel = max(width - 24, 0)
-                    let x      = travel * fraction + 12
+                    let radius: CGFloat = 18.5
+                    let travel = max(width - 2 * radius, 0)
+                    let x      = travel * fraction + radius
 
                     ZStack(alignment: .leading) {
 
@@ -1539,44 +1772,38 @@ public struct MacHooSettingsSliderRow: View {
                             .overlay(alignment: .leading) {
                                 Rectangle().fill(MacHooSettingsTheme.blue).frame(width: x)
                             }
-                            .frame(height: 4)
+                            .frame(height: 6)
                             .clipShape(Capsule())
-
-                        ForEach([0.0, 1.0], id: \.self) { stop in
-
-                            Circle()
-                                .fill(MacHooSettingsTheme.secondary.opacity(0.32))
-                                .frame(width: 2.5, height: 2.5)
-                                .offset(x: 10.75 + travel * stop, y: 6.5)
-
-                        }
 
                         Capsule()
                             .fill(.white)
-                            .shadow(color: .black.opacity(0.22), radius: 3, y: 1)
-                            .frame(width: 24, height: 15)
-                            .scaleEffect(dragModel.active && !reduceMotion ? 1.12 : 1.0)
-                            .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: dragModel.active)
-                            .offset(x: x - 12)
+                            .shadow(color: .black.opacity(0.22), radius: 4, y: 1.5)
+                            .frame(width: 37, height: 24)
+                            .scaleEffect(grab_offset != nil && !reduceMotion ? 1.1 : 1)
+                            .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: grab_offset != nil)
+                            .offset(x: x - radius)
 
                     }
                     .frame(width: width, height: proxy.size.height, alignment: .leading)
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 0)
+                            .updating($grab_offset) { drag, offset, _ in
+                                guard offset == nil, enabled else { return }
+                                let delta = drag.startLocation.x - x
+                                offset = abs(delta) <= radius ? delta : 0
+                            }
                             .onChanged { drag in
                                 guard enabled, travel > 0 else { return }
-                                if !dragModel.active { dragModel.active = true }
-                                let nextFraction = min(max((drag.location.x - 12) / travel, 0.0), 1.0)
+                                let start = drag.startLocation.x - x
+                                let offset = grab_offset ?? (abs(start) <= radius ? start : 0)
+                                let nextFraction = min(max((drag.location.x - offset - radius) / travel, 0.0), 1.0)
                                 value = range.lowerBound + span * nextFraction
-                            }
-                            .onEnded { _ in
-                                dragModel.active = false
                             }
                     )
 
                 }
-                .frame(height: 26)
+                .frame(height: 30)
                 .accessibilityRepresentation {
                     Slider(value: $value, in: range) {
                         Text(title)
@@ -1601,8 +1828,8 @@ public struct MacHooSettingsSliderRow: View {
 
 // MARK: - iPadOS 27.2 Modal Form Sheet & Borderless Sheet Text Field (Matches `__SettingsGlassSheet`)
 
-/// Modal form sheet matching MacNook's `__SettingsGlassSheet` (circular glass Cancel top-left, centered `15 pt` title,
-/// prominent Liquid Glass Save pill top-right, `#1C1C1E`/`#F2F2F7` canvas, inset grouped card content).
+/// Modal form sheet matching MacNook's `__SettingsGlassSheet` (circular glass Cancel top-left, centered `17 pt` title,
+/// prominent Liquid Glass Save pill top-right, and inset grouped card content).
 public struct MacHooSettingsGlassSheet<Content: View>: View {
 
     private let title: String
@@ -1645,7 +1872,8 @@ public struct MacHooSettingsGlassSheet<Content: View>: View {
                     .font(MacHooSettingsTheme.titleFont)
                     .foregroundStyle(MacHooSettingsTheme.label)
                     .lineLimit(1)
-                    .padding(.horizontal, 112)
+                    .padding(.horizontal, 92)
+                    .minimumScaleFactor(0.82)
                     .accessibilityAddTraits(.isHeader)
 
                 HStack {
