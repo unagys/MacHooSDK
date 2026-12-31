@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1
+
+- Added explicit typed `PluginPermission` cases for every declarative interactive host surface: `.expandedPanel`, `.lockScreenWidget`, `.settingsForm`, and `.floatingPopover`, ensuring `.machooext` manifests can request exact per-surface host grants cleanly under default-deny hosts.
+
 ## 1.0.0
 
 - **Phase 1 — `MacHooUI` Declarative Native View Tree:** Added bounded, serializable `MacHooViewNode` AST and SwiftUI-style `@MacHooUIBuilder` DSL (`MacHooVStack`, `MacHooHStack`, `MacHooZStack`, `MacHooGlassCard`, `MacHooCameraRow`, `MacHooText`, `MacHooSymbol`, `MacHooBadge`, `MacHooProgress`, `MacHooGauge`, `MacHooSparkline`, `MacHooButton`, `MacHooToggle`, `MacHooSlider`, `MacHooPicker`, `MacHooTextField`, `MacHooDropZone`) plus `SurfaceUpsertPayload` / `SurfaceDismissPayload` for zero-relaunch live UI hot-reload.

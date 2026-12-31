@@ -182,7 +182,7 @@ struct UISurfacesStoreTests {
             version: "1.2.0",
             summary: "Signed bundle test.",
             category: .utilities,
-            requiredPermissions: [.ipc, .shelfWidget]
+            requiredPermissions: [.ipc, .expandedPanel, .shelfWidget, .menuBarExtra, .lockScreenWidget, .settingsForm, .floatingPopover]
         )
         _ = try ExtensionBundleTool.pack(plugin: manifest, executableURL: binURL, destinationBundleURL: bundleURL)
 

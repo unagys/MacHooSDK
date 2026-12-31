@@ -99,11 +99,23 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
     /// Present standalone overlay or floating window surfaces.
     case overlay
 
+    /// Publish declarative MacHooUI content to the host Expanded Panel.
+    case expandedPanel
+
     /// Publish interactive widgets or drop targets to the host Shelf/Tray.
     case shelfWidget
 
     /// Contribute a status item or popover to the macOS Menu Bar.
     case menuBarExtra
+
+    /// Publish declarative widgets on the host Lock Screen.
+    case lockScreenWidget
+
+    /// Publish live declarative forms inside host Settings.
+    case settingsForm
+
+    /// Present non-activating floating popover panels via the host.
+    case floatingPopover
 
     /// Contribute searchable commands or results to the host Launcher.
     case launcher
@@ -148,9 +160,13 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
         case .ipc:           "Local Process IPC"
         case .systemEvents:  "System Events"
         case .transfer:      "File Transfers"
-        case .overlay:       "Overlay Surfaces"
-        case .shelfWidget:   "Shelf Widgets"
-        case .menuBarExtra:  "Menu Bar Extras"
+        case .overlay:          "Overlay Surfaces"
+        case .expandedPanel:    "Expanded Panels"
+        case .shelfWidget:      "Shelf Widgets"
+        case .menuBarExtra:     "Menu Bar Extras"
+        case .lockScreenWidget: "Lock Screen Widgets"
+        case .settingsForm:     "Settings Forms"
+        case .floatingPopover:  "Floating Popovers"
         case .launcher:      "Launcher Commands"
         case .actionRing:    "Action Ring"
         case .mcpTools:      "MCP Tools"
