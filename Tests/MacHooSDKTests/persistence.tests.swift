@@ -211,6 +211,23 @@ struct FilePluginStoragePersistenceTests {
 
     // MARK: - Transactions & Rollback
 
+    @Test("Nested same-directory access fails promptly and leaves the enclosing transaction intact")
+    func nestedTransaction() throws {
+
+        let dir = try makeDisposableDirectory()
+        defer { removeDisposableDirectory(dir) }
+        let owner = try FilePluginStorage(pluginID: "com.example.owner", directory: dir)
+        let peer = try FilePluginStorage(pluginID: owner.pluginID, directory: dir)
+        try owner.transaction { tx in
+
+            #expect(throws: FilePluginStorageError.self) { try peer.readAllKeys() }
+            try tx.set("ok", forKey: "status")
+
+        }
+        #expect(try peer.readValue(forKey: "status", as: String.self) == "ok")
+
+    }
+
     @Test("Rolls back staged transaction mutations on thrown error, cancellation, or limit violation")
     func transactionCommitAndRollback() throws {
 
@@ -651,7 +668,9 @@ struct FilePluginStoragePersistenceTests {
         #expect(try storage.readData(forKey: "v2_started") == nil)
 
         // Simulate a stale crash-abandoned temp file alongside the committed v0 store.
-        let staleTemp = storage.directoryURL.appending(path: ".\(FilePluginStorage.storeFileName).crashed.tmp")
+        let staleTemp = storage.directoryURL.appending(path: ".\(FilePluginStorage.storeFileName).\(UUID()).tmp")
+        let unrelated = storage.directoryURL.appending(path: ".\(FilePluginStorage.storeFileName).notes.tmp")
+        try Data("other plugin file".utf8).write(to: unrelated)
         try Data("partial-crash-garbage".utf8).write(to: staleTemp)
 
         // Run valid v1 + v2 migrations and count exact executions.
@@ -692,6 +711,7 @@ struct FilePluginStoragePersistenceTests {
         #expect(try storage.readData(forKey: "old_label") == nil)
         // Stale temp file must have been swept cleanly on commit.
         #expect(FileManager.default.fileExists(atPath: staleTemp.path) == false)
+        #expect(try Data(contentsOf: unrelated) == Data("other plugin file".utf8))
 
         let revisionAfterMigration = try storage.verifyIntegrity().revision
 
@@ -787,6 +807,59 @@ struct FilePluginStoragePersistenceTests {
     }
 
     // MARK: - Schema-Filtered Backup, Restore & Disabled Keys
+
+    @Test("Restoration rejects incompatible versions before deleting any key")
+    func restoreRequiresMatchingSchema() throws {
+
+        let dir = try makeDisposableDirectory()
+        defer { removeDisposableDirectory(dir) }
+        let store = try FilePluginStorage(pluginID: "com.example.version", directory: dir)
+        try store.migrate(using: [.init(targetVersion: 2) { tx in
+
+            try tx.set("keep", forKey: "mode")
+
+        }])
+        let schema = PluginBackupSchema(stringKeys: ["mode"])
+        let before = try Data(contentsOf: store.storeFileURL)
+        for version in [0, 1, 3] {
+
+            let backup = try PluginStorageBackup(pluginID: store.pluginID, schemaVersion: version, entries: [:])
+            #expect(throws: FilePluginStorageError.backupSchemaMismatch(expected: 2, found: version)) {
+
+                try store.restoreBackup(backup, schema: schema, mode: .replaceSchemaKeys)
+
+            }
+            #expect(try Data(contentsOf: store.storeFileURL) == before)
+
+        }
+        #expect(throws: FilePluginStorageError.unsupportedSchemaVersion(found: 2, maxSupported: 0)) {
+
+            try store.migrate(using: [])
+
+        }
+
+    }
+
+    @Test("An existing storage handle never redirects writes after its directory is moved")
+    func movedDirectory() throws {
+
+        let root = try makeDisposableDirectory()
+        defer { removeDisposableDirectory(root) }
+        let path = root.appending(path: "original")
+        let moved = root.appending(path: "archive")
+        let store = try FilePluginStorage(pluginID: "com.example.directory", directory: path)
+        try store.set("previous", forKey: "choice")
+        try FileManager.default.moveItem(at: path, to: moved)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)
+        let movedError = FilePluginStorageError.invalidDirectory(reason: "Storage moved. Reopen the extension directory.")
+        #expect(throws: movedError) { try store.setData(Data([1]), forKey: "choice") }
+        let wrapped = MacHooError.storageCodingFailed(key: "choice", underlyingDescription: movedError.localizedDescription)
+        #expect(throws: wrapped) { try store.set("wrong", forKey: "choice") }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: path.path).isEmpty)
+        let original = try FilePluginStorage(pluginID: store.pluginID, directory: moved)
+        #expect(try original.readValue(forKey: "choice", as: String.self) == "previous")
+
+    }
 
     @Test("Filters backup and restore by PluginBackupSchema and disabled keys while preserving local state")
     func schemaFilteredBackupRestoreAndDisabledKeys() throws {

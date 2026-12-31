@@ -97,6 +97,7 @@ public final class SettingsForm<State: Sendable> {
     public let onChange = MacHooSignal<SettingsFormChange<State>>()
 
     private let storage: any PluginStorage
+    private var baseline: [String: Data]
     private let formTag: String
     private var processedFingerprints: Set<ActionFingerprint> = []
     private var fingerprintOrder: [ActionFingerprint]         = []
@@ -135,7 +136,8 @@ public final class SettingsForm<State: Sendable> {
         self.storage  = storage
         self.formTag  = Self.makeFormTag(pluginID: resolvedPluginID, surfaceID: schema.surfaceID)
 
-        let hydrated    = Self.hydrate(schema: schema, storage: storage)
+        let hydrated    = try Self.hydrate(schema: schema, storage: storage)
+        self.baseline   = hydrated.raw
         self.values     = hydrated.state
         self.loadIssues = hydrated.issues
 
@@ -516,7 +518,18 @@ public final class SettingsForm<State: Sendable> {
     @discardableResult
     public func reloadFromStorage() -> [SettingsFormLoadIssue] {
 
-        let hydrated = Self.hydrate(schema: schema, storage: storage)
+        let hydrated: (state: State, issues: [SettingsFormLoadIssue], raw: [String: Data])
+        do {
+
+            hydrated = try Self.hydrate(schema: schema, storage: storage)
+
+        } catch {
+
+            loadIssues = [.init(key: nil, kind: .storageUnavailable(error.localizedDescription))]
+            return loadIssues
+
+        }
+        baseline = hydrated.raw
         let diffs    = collectFieldChanges(from: values, to: hydrated.state, entries: schema.indexedFields)
         loadIssues   = hydrated.issues
 
@@ -710,7 +723,7 @@ public final class SettingsForm<State: Sendable> {
         for entry in targetEntries {
 
             let storageKey = schema.storageKey(for: entry.field.key)
-            let previous   = storage.data(forKey: storageKey)
+            let previous   = storage is FilePluginStorage ? baseline[storageKey] : storage.data(forKey: storageKey)
             if clearStorageForTargets {
 
                 if previous != nil {
@@ -743,26 +756,62 @@ public final class SettingsForm<State: Sendable> {
 
         }
 
-        // Write-ahead persistence: `self.values`, `self.revision`, and `onChange` remain on the prior
-        // committed snapshot until every key persists cleanly. Any failure rolls back earlier writes.
-        var appliedWrites: [(storageKey: String, previous: Data?)] = []
-        appliedWrites.reserveCapacity(writes.count)
-
-        for write in writes {
+        if let disk = storage as? FilePluginStorage {
 
             do {
 
-                try storage.setData(write.next, forKey: write.storageKey)
-                appliedWrites.append((storageKey: write.storageKey, previous: write.previous))
+                try disk.transaction { transaction in
+
+                    // Check this form's dependencies under the writer lock. Other namespaces may change freely.
+                    for field in schema.indexedFields {
+
+                        let key = schema.storageKey(for: field.field.key)
+                        guard try transaction.data(forKey: key) == baseline[key] else {
+
+                            throw SettingsFormError.persistenceFailed(
+                                key: field.field.key, reason: "Settings changed in another editor. Reload before saving."
+                            )
+
+                        }
+
+                    }
+                    for write in writes { try transaction.setData(write.next, forKey: write.storageKey) }
+
+                }
+
+            } catch let error as SettingsFormError {
+
+                throw error
 
             } catch {
 
-                for prior in appliedWrites.reversed() {
+                throw .persistenceFailed(key: nil, reason: error.localizedDescription)
 
-                    try? storage.setData(prior.previous, forKey: prior.storageKey)
+            }
+            for write in writes { baseline[write.storageKey] = write.next }
+
+        } else {
+
+            // Legacy stores only support individual writes. Report failed compensation instead of hiding it.
+            for (index, write) in writes.enumerated() {
+
+                do {
+
+                    try storage.setData(write.next, forKey: write.storageKey)
+
+                } catch {
+
+                    var failed = false
+                    for prior in writes.prefix(index).reversed() {
+
+                        do { try storage.setData(prior.previous, forKey: prior.storageKey) }
+                        catch { failed = true }
+
+                    }
+                    let reason = failed ? "Rollback incomplete. Reload settings before retrying." : error.localizedDescription
+                    throw .persistenceFailed(key: write.fieldKey, reason: reason)
 
                 }
-                throw .persistenceFailed(key: write.fieldKey, reason: error.localizedDescription)
 
             }
 
@@ -1022,15 +1071,28 @@ public final class SettingsForm<State: Sendable> {
     private static func hydrate(
         schema: SettingsFormSchema<State>,
         storage: any PluginStorage
-    ) -> (state: State, issues: [SettingsFormLoadIssue]) {
+    ) throws -> (state: State, issues: [SettingsFormLoadIssue], raw: [String: Data]) {
 
         var state  = schema.defaults
         var issues: [SettingsFormLoadIssue] = []
+        var rawValues: [String: Data] = [:]
+        let snapshot = try (storage as? FilePluginStorage)?.readTransaction { $0 }
 
         for entry in schema.indexedFields {
 
             let storageKey = schema.storageKey(for: entry.field.key)
-            guard let raw = storage.data(forKey: storageKey) else { continue }
+            let bytes: Data?
+            if let snapshot {
+
+                bytes = try snapshot.data(forKey: storageKey)
+                rawValues[storageKey] = bytes
+
+            } else {
+
+                bytes = storage.data(forKey: storageKey)
+
+            }
+            guard let raw = bytes else { continue }
             if let issueKind = entry.field.decodeIntoState(raw, &state) {
 
                 // Restore this single field back to its default and surface the diagnostic cleanly.
@@ -1048,7 +1110,7 @@ public final class SettingsForm<State: Sendable> {
 
         }
 
-        return (state, issues)
+        return (state, issues, rawValues)
 
     }
 

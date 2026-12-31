@@ -178,7 +178,8 @@ final class TimerPlugin: MacHooPlugin {
 
 - Mutations from `apply(_:)`, `commit(_:)`, and `reset(_:)` validate field-level rules and optional cross-field `validateState` predicates on an isolated candidate copy before touching `PluginStorage`.
 - `SettingsForm` writes to `PluginStorage` **before** updating `values`, advancing `revision`, or notifying `onChange` observers. Code inspecting `form.values` while `PluginStorage.setData(_:forKey:)` is executing still observes the prior committed state.
-- For multi-key commits and resets, prior raw bytes are snapshotted before writing. If any key write fails, earlier writes in the batch are rolled back in reverse order, `values` and `revision` remain unchanged, and no `onChange` event is emitted.
+- With [FilePluginStorage](persistence.md), a form loads one coherent snapshot. One transaction writes every changed key or clears a reset scope. The writer compares the stored fields against the last loaded snapshot and rejects a stale editor. Call `reloadFromStorage()` before retrying. Unrelated keys can change independently. A failed reload retains the last known values and returns a `storageUnavailable` issue.
+- Legacy stores use individual writes. If a write fails, the form attempts to restore earlier values in reverse order. A failed rollback is reported. The in-memory values and revision only advance after success.
 
 ### Action Guards & Conditional Visibility
 
@@ -205,5 +206,5 @@ Each emitted control carries a deterministic, surface-scoped, revision-tagged id
 - **Opaque color picker in current host renderers:** `MacHooViewNode.colorPicker` validates both 6-digit `#RRGGBB` and 8-digit `#RRGGBBAA`, and `SettingsField.color(..., allowsAlpha: true)` supports alpha persistence, but current host color-picker leaves configure `supportsOpacity: false` and emit 6-digit `#RRGGBB`. Supporting opacity interactively requires adding an optional `supportsOpacity: Bool` parameter to `.colorPicker`.
 - **Secrets belong in `capabilities.secrets`, not `PluginStorage`:** `MacHooViewNode.secureField` is intentionally not bound to `SettingsForm` because `PluginStorage` is designed for non-secret preferences rather than Keychain credentials.
 - **No inline file/folder picker, multi-select list, or disabled control state:** file selection remains an explicit action invoking `capabilities.fileDialog`, and `MacHooViewNode` interactive leaves currently support conditional omission rather than a native `isEnabled: Bool` disabled appearance.
-- **Single-key `PluginStorage` protocol:** multi-key commits and resets currently emulate atomicity via snapshot-and-rollback over per-key `setData(_:forKey:)`. Adopting a native transactional batch storage API will replace emulated rollback once available.
+- Choose `FilePluginStorage` for atomic multi-key commits. Process termination can interrupt a legacy store between individual writes.
 - **AST size limits:** emitted forms are validated eagerly against `MacHooUIValidationLimits` (`maxDepth = 12`, `maxNodes = 128`). Forms with very large field counts should split preferences across multiple `settingsForm` surfaces or collapsible sections.

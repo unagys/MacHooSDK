@@ -51,7 +51,7 @@ let snapshot = try storage.readTransaction { snap in
 }
 ```
 
-- **Serialization:** Every operation acquires an in-process canonical-directory mutex first and a kernel BSD `flock(2)` lock on `.storage.lock` second (`LOCK_SH` for read-only operations, `LOCK_EX` for mutations). This serializes concurrent calls across multiple `FilePluginStorage` instances in the same process and across separate OS processes without deadlock.
+- A directory mutex and a BSD `flock(2)` lock serialize cooperating writers. Use the supplied transaction or snapshot for every access within a callback. Nested calls to a file store on the same thread fail with `lockFailed`. Avoid synchronous dispatch to other threads from a transaction. The transaction must finish before another writer can proceed.
 - **Atomic commit & rollback:** Mutations stage in memory inside `FilePluginStorageTransaction`. If the closure throws any error (including `CancellationError`), violates a size/count bound, or hits an I/O failure during commit, staged changes are discarded and the previous committed `storage.json` remains intact.
 - **Crash safety:** Commits write to a unique sibling `.tmp` file opened with `O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC` at `0600`, flush with `F_FULLFSYNC` (falling back to `fsync`), verify the target is not a symlink, replace `storage.json` via atomic `rename(2)`, and `fsync` the parent directory. No-op transactions skip disk writes and keep `revision` unchanged.
 
@@ -116,6 +116,11 @@ let report = try targetStorage.restoreBackup(
 - **Schema allow-list:** Only keys declared in `PluginBackupSchema` (and not listed in `disabledKeys`) are exported or restored. Values are validated against their declared category (`boolKeys`, `intKeys`, `doubleKeys`, `stringKeys`, `stringListKeys`, `blobKeys`).
 - **Disabled & local keys preserved:** Keys omitted from `schema` (machine-local caches, tokens, ephemeral state) and keys in `disabledKeys` are excluded from export, skipped on restore (`report.skippedKeys`), and preserved untouched in storage even under `.replaceSchemaKeys`.
 - **Integrity & namespace checks:** `PluginStorageBackup` carries its own canonical SHA-256 digest verified by `verifyIntegrity()` and rejects cross-namespace restores (`namespaceMismatch`).
+
+Restore requires the same schema version on both sides, including for a replacement. To import older data,
+restore into a disposable store at its original schema, run the extension's migrations there, validate the
+result and export the upgraded snapshot before applying it to the active store. A plan with no steps supports
+schema zero only. Reopen a storage handle whenever its directory moves.
 
 ## Limitations
 

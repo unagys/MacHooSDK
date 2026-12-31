@@ -511,6 +511,9 @@ public struct SettingsFormLoadIssue: Sendable, Hashable {
         /// Combined hydrated state violated the schema's cross-field validator, reverting the form to defaults.
         case crossFieldValidationFailed(String)
 
+        /// No coherent snapshot was available. Existing in-memory values remain unchanged.
+        case storageUnavailable(String)
+
     }
 
     /// Schema field key affected, or `nil` for a form-wide cross-field validation fallback.
@@ -616,7 +619,7 @@ public enum SettingsFormError: Error, Sendable, Hashable, LocalizedError {
     /// A programmatic commit or reset violated field-level or cross-field validation rules.
     case validationFailed(key: String?, reason: String)
 
-    /// Backing `PluginStorage` failed while committing; prior storage entries were rolled back.
+    /// The storage backend refused a write or a competing editor changed this form.
     case persistenceFailed(key: String?, reason: String)
 
     /// Generated `MacHooViewNode` or `SurfaceUpsertPayload` exceeded wire validation limits.

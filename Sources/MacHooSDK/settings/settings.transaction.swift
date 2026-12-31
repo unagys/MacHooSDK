@@ -160,6 +160,9 @@ public enum FilePluginStorageError: Error, Sendable, Hashable, LocalizedError {
     /// Indicates that a backup payload failed format, namespace, or SHA-256 checksum verification.
     case corruptedBackup(reason: String)
 
+    /// The export and destination use different preference schemas.
+    case backupSchemaMismatch(expected: Int, found: Int)
+
     /// Indicates that a backed-up value failed type validation for its declared `PluginBackupSchema` category.
     case backupValueTypeMismatch(key: String, expectedType: String)
 
@@ -211,6 +214,8 @@ public enum FilePluginStorageError: Error, Sendable, Hashable, LocalizedError {
             return "Invalid backup schema: \(reason)"
         case .corruptedBackup(let reason):
             return "Backup payload failed integrity verification: \(reason)"
+        case .backupSchemaMismatch(let expected, let found):
+            return "Backup schema \(found) must be migrated to the destination schema \(expected) before restore."
         case .backupValueTypeMismatch(let key, let expectedType):
             return "Backup value for key '\(key)' did not match expected type \(expectedType)."
         case .lockFailed(let reason):

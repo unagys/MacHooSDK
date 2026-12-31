@@ -42,6 +42,8 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
     public let limits: FilePluginStorageLimits
 
     private let canonicalDirectoryPath: String
+    private let directoryHandle: FileHandle
+    private var directoryFD: Int32 { directoryHandle.fileDescriptor }
     private let storeFilePath: String
     private let lockFilePath: String
 
@@ -73,7 +75,7 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
         try PersistenceValidation.validateNamespace(pluginID)
         try limits.validate()
 
-        let canonicalPath = try Self.validateAndPrepareDirectory(directory)
+        let (canonicalPath, handle) = try Self.validateAndPrepareDirectory(directory)
         let storePath     = canonicalPath + "/" + Self.storeFileName
         let lockPath      = canonicalPath + "/" + Self.lockFileName
 
@@ -83,6 +85,7 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
         self.pluginID               = pluginID
         self.limits                 = limits
         self.canonicalDirectoryPath = canonicalPath
+        self.directoryHandle        = handle
         self.directoryURL           = URL(fileURLWithPath: canonicalPath, isDirectory: true)
         self.storeFilePath          = storePath
         self.storeFileURL           = URL(fileURLWithPath: storePath, isDirectory: false)
@@ -433,7 +436,7 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
 
             let state = try loadLockedState()
 
-            if !migrations.isEmpty, state.schemaVersion > maxSupportedVersion {
+            if state.schemaVersion > maxSupportedVersion {
 
                 throw FilePluginStorageError.unsupportedSchemaVersion(
                     found: state.schemaVersion,
@@ -597,6 +600,13 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
                 limits: limits
             )
 
+            guard state.schemaVersion == backup.schemaVersion else {
+
+                throw FilePluginStorageError.backupSchemaMismatch(
+                    expected: state.schemaVersion, found: backup.schemaVersion
+                )
+
+            }
             var removedKeys = Set<String>()
 
             if mode == .replaceSchemaKeys {
@@ -649,10 +659,19 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
         _ body: () throws -> Result
     ) throws -> Result {
 
-        // Lock ordering is strictly in-process canonical-directory mutex FIRST, cross-process
-        // kernel flock(2) SECOND. Keeping this invariant universal eliminates cross-thread deadlocks.
+        // A synchronous callback must use its transaction. Reentering through a sibling store can deadlock.
+        let thread = Thread.current.threadDictionary
+        let key = "MacHooSDK.FilePluginStorage.transaction"
+        guard thread[key] == nil else {
+
+            throw FilePluginStorageError.lockFailed(reason: "Use the active transaction for nested access.")
+
+        }
+        thread[key] = true
+        defer { thread.removeObject(forKey: key) }
         return try directoryLock.lock.withLock {
 
+            try verifyDirectoryIdentity()
             let lockFD = try openLockDescriptor(exclusive: exclusive)
             defer {
                 if lockFD >= 0 {
@@ -683,19 +702,34 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
 
     }
 
+    private func verifyDirectoryIdentity() throws {
+
+        var opened  = stat()
+        var current = stat()
+        guard Darwin.fstat(directoryFD, &opened) == 0,
+              Darwin.lstat(canonicalDirectoryPath, &current) == 0,
+              opened.st_dev == current.st_dev, opened.st_ino == current.st_ino else {
+
+            throw FilePluginStorageError.invalidDirectory(reason: "Storage moved. Reopen the extension directory.")
+
+        }
+
+    }
+
     private func openLockDescriptor(exclusive: Bool) throws -> Int32 {
 
         let fd: Int32
+        let flags = O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC
         if exclusive {
 
             fd = retryOnEINTR {
-                Darwin.open(lockFilePath, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+                Darwin.openat(directoryFD, Self.lockFileName, O_RDWR | O_CREAT | flags, mode_t(0o600))
             }
 
         } else {
 
             let readFD = retryOnEINTR {
-                Darwin.open(lockFilePath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+                Darwin.openat(directoryFD, Self.lockFileName, O_RDONLY | flags)
             }
             if readFD >= 0 {
 
@@ -704,7 +738,7 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
             } else if errno == ENOENT {
 
                 let createFD = retryOnEINTR {
-                    Darwin.open(lockFilePath, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+                    Darwin.openat(directoryFD, Self.lockFileName, O_RDWR | O_CREAT | flags, mode_t(0o600))
                 }
                 if createFD < 0 && (errno == EACCES || errno == EROFS) {
 
@@ -744,11 +778,11 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
 
         }
 
-        guard (info.st_mode & S_IFMT) == S_IFREG else {
+        guard (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1 else {
 
             _ = Darwin.close(fd)
             throw FilePluginStorageError.invalidDirectory(
-                reason: "Lock path '\(Self.lockFileName)' is not a regular file."
+                reason: "Lock path '\(Self.lockFileName)' must be a private regular file."
             )
 
         }
@@ -769,7 +803,7 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
     private func loadLockedState() throws -> LoadedStoreState {
 
         let fd = retryOnEINTR {
-            Darwin.open(storeFilePath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            Darwin.openat(directoryFD, Self.storeFileName, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         }
 
         if fd < 0 {
@@ -1099,9 +1133,10 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
         // SAFETY: Stage in the same directory with O_CREAT | O_EXCL | O_NOFOLLOW at 0600 so the
         // file never appears world-readable, cannot follow a pre-planted symlink, and stays on the
         // same filesystem mount so rename(2) is atomic.
-        let tempPath = canonicalDirectoryPath + "/" + Self.tempFilePrefix + UUID().uuidString + Self.tempFileSuffix
+        let tempPath = Self.tempFilePrefix + UUID().uuidString + Self.tempFileSuffix
+        let flags    = O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC
         let fd       = retryOnEINTR {
-            Darwin.open(tempPath, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+            Darwin.openat(directoryFD, tempPath, flags, mode_t(0o600))
         }
 
         guard fd >= 0 else {
@@ -1124,7 +1159,7 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
             }
             if !committed {
 
-                _ = Darwin.unlink(tempPath)
+                _ = Darwin.unlinkat(directoryFD, tempPath, 0)
 
             }
         }
@@ -1145,9 +1180,10 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
         }
 
         // Refuse to replace a target that was swapped to a symlink or directory.
+        try verifyDirectoryIdentity()
         try Self.rejectUnsafeFileNode(at: storeFilePath, allowMissing: true)
 
-        if Darwin.rename(tempPath, storeFilePath) != 0 {
+        if Darwin.renameat(directoryFD, tempPath, directoryFD, Self.storeFileName) != 0 {
 
             throw FilePluginStorageError.ioFailure(
                 operation: "renameStore",
@@ -1233,30 +1269,35 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
 
         // Post-rename directory fsync improves crash durability without falsely reporting a
         // rollback failure after rename(2) has already atomically committed the new store inode.
-        let dirFD = retryOnEINTR {
-            Darwin.open(canonicalDirectoryPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        }
-        guard dirFD >= 0 else { return }
-        defer { _ = Darwin.close(dirFD) }
-
-        _ = retryOnEINTR { Darwin.fsync(dirFD) }
+        _ = retryOnEINTR { Darwin.fsync(directoryFD) }
 
     }
 
     private func sweepStaleTempFilesLocked() {
 
         // Safe exclusively while holding LOCK_EX: no other writer can own a live staging temp file.
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: canonicalDirectoryPath) else {
+        let fd = Darwin.openat(directoryFD, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        guard let stream = Darwin.fdopendir(fd) else {
+
+            _ = Darwin.close(fd)
             return
+
         }
+        defer { Darwin.closedir(stream) }
 
-        for name in names where name.hasPrefix(Self.tempFilePrefix) && name.hasSuffix(Self.tempFileSuffix) {
+        while let item = Darwin.readdir(stream) {
 
-            let candidatePath = canonicalDirectoryPath + "/" + name
-            var info          = stat()
-            if Darwin.lstat(candidatePath, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG {
+            let count = Int(item.pointee.d_namlen)
+            guard count == Self.tempFilePrefix.utf8.count + 36 + Self.tempFileSuffix.utf8.count else { continue }
+            let name = withUnsafeBytes(of: &item.pointee.d_name) { String(decoding: $0.prefix(count), as: UTF8.self) }
+            guard name.hasPrefix(Self.tempFilePrefix), name.hasSuffix(Self.tempFileSuffix) else { continue }
+            let token = name.dropFirst(Self.tempFilePrefix.count).dropLast(Self.tempFileSuffix.count)
+            guard token.count == 36, UUID(uuidString: String(token)) != nil else { continue }
+            var info = stat()
+            if Darwin.fstatat(directoryFD, name, &info, AT_SYMLINK_NOFOLLOW) == 0, (info.st_mode & S_IFMT) == S_IFREG {
 
-                _ = Darwin.unlink(candidatePath)
+                _ = Darwin.unlinkat(directoryFD, name, 0)
 
             }
 
@@ -1266,7 +1307,7 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
 
     // MARK: - Private Directory Validation
 
-    private static func validateAndPrepareDirectory(_ directory: URL) throws -> String {
+    private static func validateAndPrepareDirectory(_ directory: URL) throws -> (String, FileHandle) {
 
         guard directory.isFileURL else {
 
@@ -1385,7 +1426,7 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
             )
 
         }
-        defer { _ = Darwin.close(dirFD) }
+        let handle = FileHandle(fileDescriptor: dirFD, closeOnDealloc: true)
 
         // Resolve canonical path via F_GETPATH so aliases such as /var vs /private/var map to the
         // exact same in-process lock key in ProcessLockTable.
@@ -1407,7 +1448,7 @@ public final class FilePluginStorage: PluginStorage, @unchecked Sendable {
 
         }
 
-        return canonicalPath
+        return (canonicalPath, handle)
 
     }
 

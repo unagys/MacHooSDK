@@ -489,6 +489,51 @@ private struct EmittedASTIndex {
 @Suite("Automatic Native Settings Forms")
 struct SettingsFormTests {
 
+    @Test("A native store commits a multi-field form once and rejects obsolete editors without dropping sibling data")
+    @MainActor
+    func fileBackedCommitAndConflictingEditors() throws {
+
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let id = "dev.machoo.test.editor"
+        let schema = try ExampleFocusPlugin.makeSchema()
+        let store = try FilePluginStorage(pluginID: id, directory: dir)
+        let peer = try FilePluginStorage(pluginID: id, directory: dir)
+        let a = try SettingsForm(schema: schema, storage: store)
+        let b = try SettingsForm(schema: schema, storage: peer)
+        var changes = 0
+        let token = a.onChange.connect { _ in changes += 1 }
+        defer { token.disconnect() }
+        try a.commit { state in
+
+            state.enabled = false
+            state.sessionLabel = "Session A"
+            state.focusMinutes = 50
+
+        }
+        #expect(try store.verifyIntegrity().revision == 1)
+        #expect(changes == 1)
+        #expect(throws: SettingsFormError.self) { try b.commit { $0.sessionLabel = "Session B" } }
+        #expect(b.values == FocusPreferences())
+        #expect(try peer.verifyIntegrity().revision == 1)
+        #expect(b.reloadFromStorage().isEmpty)
+        #expect(b.values == a.values)
+        try peer.set("preserve", forKey: "unrelated")
+        try a.reset()
+        #expect(changes == 2)
+        #expect(try store.verifyIntegrity().revision == 3)
+        #expect(try peer.readAllKeys() == ["unrelated"])
+        #expect(try peer.readValue(forKey: "unrelated", as: String.self) == "preserve")
+        let broken = Data("truncated".utf8)
+        try broken.write(to: store.storeFileURL)
+        let prior = b.values
+        #expect(!b.reloadFromStorage().isEmpty)
+        #expect(b.values == prior)
+        #expect(throws: SettingsFormError.self) { try b.reset() }
+        #expect(try Data(contentsOf: store.storeFileURL) == broken)
+
+    }
+
     @Test("Compilable example plugin emits valid settingsForm AST, completes full action round-trip, and exports backupSchema")
     @MainActor
     func examplePluginRoundTripAndBackupSchema() async throws {
