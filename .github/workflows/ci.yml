@@ -19,10 +19,12 @@ jobs:
       - name: Run test suite
         id: tests
         run: swift test
-      - name: Identify a failing test in isolation
+      - name: Diagnose the native controls crash in isolation
         if: failure() && steps.tests.outcome == 'failure'
-        timeout-minutes: 3
-        run: swift test --skip-build --no-parallel --filter MacHooSDKTests
+        timeout-minutes: 5
+        env:
+          SWIFT_BACKTRACE: enable=yes,interactive=no,threads=crashed
+        run: swift test --sanitize=address --filter simulatorControlsIntegrateEndToEndWithFileBackedSettingsForm
       - name: Report only the failing SDK test stack
         if: failure() && steps.tests.outcome == 'failure'
         shell: python3 {0}
