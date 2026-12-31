@@ -1171,12 +1171,8 @@ public final class MacHooOutOfProcessRunner {
 
             } catch {}
         case .weather:
-            do {
-
-                let value = try event.decode(WeatherSnapshot?.self)
-                capabilities.pushWeather(value)
-
-            } catch {}
+            // A malformed replacement must not leave the prior location available after a host change.
+            capabilities.pushWeather(try? event.decode(WeatherSnapshot?.self))
         case .vpnChanged:
             do {
 

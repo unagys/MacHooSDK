@@ -54,7 +54,7 @@ The local server leaves decisions unknown when no provider is configured.
 | `services.workspace.activeApp` / `services.frontmostApp` | `MacHooActiveApp` | `.activeApp` | Frontmost activation transitions (`ActiveAppTransition`), `entered(bundleID:)`, `left(bundleID:)`, full-screen toggles |
 | `services.workspace.clipboard` / `services.pasteboard` | `MacHooClipboard` | `.clipboard` | Non-concealed updates, `textChanges`, redacted `ClipboardMetadata`, bounded `copy(_:)` (`<= 64 KiB`) |
 | `services.workspace.focus` / `services.focusMode` | `MacHooFocus` | `.focus` | Focus activation/deactivation crossings and name filters |
-| `services.workspace.weather` / `services.weatherConditions` | `MacHooWeather` | `.weather` | Cached weather, Celsius/Fahrenheit, temperature threshold crossings |
+| `services.workspace.weather` / `services.weatherConditions` | `MacHooWeather` | `.weather` | Cached conditions, [optional forecasts](weather.md), Celsius/Fahrenheit, temperature threshold crossings |
 | `services.workspace.calendar` / `services.schedule` | `MacHooCalendar` | `.calendar` | Upcoming/ongoing queries, lookahead window, validated `nextMeeting(at:)`, `nextEventChanged` |
 | `services.workspace` | `MacHooWorkspace` | Per action (`.openURL`, `.windowControl`, `.runShortcuts`, `.haptics`, `.audioCue`, `.notifications`, `.transfer`) | `openURL`, `openApplication`, `activeWindowFrame`, `snapWindow`, `runShortcut`, `playHaptic`, `playSoundCue`, `postNotification`, `revealFile` |
 

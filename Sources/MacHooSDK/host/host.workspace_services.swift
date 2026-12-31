@@ -660,6 +660,17 @@ public struct MacHooWeather {
     /// Returns the latest weather snapshot, or `nil` when unavailable, inactive, or unauthorized.
     public var current: WeatherSnapshot? { state.current }
 
+    /// Projects the last received forecast, including its expiry, from the existing weather stream.
+    public var forecast: MacHooState<WeatherForecast?> { state.map { $0?.forecast } }
+
+    /// Returns details that have not expired at the requested instant. No timer or refresh is scheduled.
+    public func freshForecast(at date: Date = Date()) -> WeatherForecast? {
+
+        guard let details = current?.forecast, !details.isExpired(asOf: date) else { return nil }
+        return details
+
+    }
+
     /// Returns the observed weather location display name, or `nil`.
     public var locationName: String? { current?.locationName }
 
