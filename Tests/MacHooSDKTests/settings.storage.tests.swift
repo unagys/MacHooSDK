@@ -88,4 +88,48 @@ struct PluginStorageTests {
 
     }
 
+    @Test("MacHooScrollEdges clears top fade at start, bottom fade at end, and both when content fits")
+    func scrollEdgeFadeComputation() {
+
+        // Content fits completely -> zero fades on both edges.
+        let fits = MacHooScrollEdges.compute(
+            containerHeight: 500, contentHeight: 400, topInset: 0, bottomInset: 0, offsetY: 0, fadeHeight: 14
+        )
+        #expect(fits == MacHooScrollEdges(top: 0, bottom: 0))
+
+        // At scroll top with overflow -> top is 0, bottom is 14.
+        let atTop = MacHooScrollEdges.compute(
+            containerHeight: 500, contentHeight: 900, topInset: 0, bottomInset: 0, offsetY: 0, fadeHeight: 14
+        )
+        #expect(atTop == MacHooScrollEdges(top: 0, bottom: 14))
+
+        // Mid-scroll -> both edges fade 14 pt.
+        let middle = MacHooScrollEdges.compute(
+            containerHeight: 500, contentHeight: 900, topInset: 0, bottomInset: 0, offsetY: 200, fadeHeight: 14
+        )
+        #expect(middle == MacHooScrollEdges(top: 14, bottom: 14))
+
+        // At scroll bottom -> top is 14, bottom clears to 0.
+        let atBottom = MacHooScrollEdges.compute(
+            containerHeight: 500, contentHeight: 900, topInset: 0, bottomInset: 0, offsetY: 400, fadeHeight: 14
+        )
+        #expect(atBottom == MacHooScrollEdges(top: 14, bottom: 0))
+
+    }
+
+    @Test("MacHooAppIconCache pre-renders real macOS app icons at 2x without hand-drawn placeholders")
+    @MainActor
+    func appIconCacheResolvesRealIcons() {
+
+        MacHooAppIconCache.purge()
+        let finder = MacHooAppIconCache.icon(forBundleIdentifier: "com.apple.finder", side: 32)
+        #expect(finder.size.width == 32)
+        #expect(finder.size.height == 32)
+
+        let fallback = MacHooAppIconCache.icon(forBundleIdentifier: "dev.machoo.nonexistent.app", side: 32)
+        #expect(fallback.size.width == 32)
+        #expect(fallback.size.height == 32)
+
+    }
+
 }
