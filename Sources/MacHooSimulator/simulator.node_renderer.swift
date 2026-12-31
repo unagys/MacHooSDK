@@ -1031,15 +1031,7 @@ internal final class SimulatorDisclosureController: ObservableObject {
 
 }
 
-internal protocol SimulatorInspectableDisclosure {
-
-    @MainActor var inspectableBody: Any { get }
-
-}
-
-internal struct SimulatorDisclosureView<Content: View>: View, SimulatorInspectableDisclosure {
-
-    @MainActor var inspectableBody: Any { body }
+private struct SimulatorDisclosureView<Content: View>: View {
 
     let disclosureID: String
     let title: String

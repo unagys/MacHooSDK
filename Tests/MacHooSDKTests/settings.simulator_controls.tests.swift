@@ -6,32 +6,22 @@ import MacHooUI
 import SwiftUI
 import Testing
 
-// MARK: - SwiftUI Binding Inspection Helper
+// MARK: - Mounted Disclosure
 
-/// Walks a SwiftUI view value via reflection to locate an embedded `Binding<Bool>`, stepping
-/// into `SimulatorDisclosureView.body` when present so the test inspects the real `DisclosureGroup`.
-@MainActor
-private func findDisclosureBinding(in value: Any, depth: Int = 0) -> Binding<Bool>? {
+/// A disclosure style receives the actual mounted binding, even across recursive type erasure.
+private struct DisclosureProbe: DisclosureGroupStyle {
 
-    guard depth < 64 else { return nil }
-    if let direct = value as? Binding<Bool> { return direct }
-    if let disclosure = value as? any SimulatorInspectableDisclosure {
+    let capture: @MainActor (Binding<Bool>) -> Void
 
-        return findDisclosureBinding(in: disclosure.inspectableBody, depth: depth + 1)
+    func makeBody(configuration: Configuration) -> some View {
 
-    }
-
-    let mirror = Mirror(reflecting: value)
-    for child in mirror.children {
-
-        if let found = findDisclosureBinding(in: child.value, depth: depth + 1) {
-
-            return found
-
+        let _ = capture(configuration.$isExpanded)
+        VStack {
+            configuration.label
+            if configuration.isExpanded { configuration.content }
         }
 
     }
-    return nil
 
 }
 
@@ -62,17 +52,35 @@ struct SettingsSimulatorControlsTests {
                 dispatchedActions.append((actionID, params))
             }
         )
-        let binding = try #require(
-            findDisclosureBinding(in: renderer.body),
-            "Expected DisclosureGroup isExpanded binding in MacHooNodeRendererView."
+        _ = NSApplication.shared
+        var mounted: Binding<Bool>?
+        let host = NSHostingView(rootView: renderer.disclosureGroupStyle(DisclosureProbe { mounted = $0 }))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 140),
+            styleMask: .borderless, backing: .buffered, defer: false
         )
+        window.isReleasedWhenClosed = false
+        defer {
 
+            window.contentView = nil
+            window.close()
+
+        }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let collapsed = host.fittingSize.height
+        let binding = try #require(mounted)
         #expect(binding.wrappedValue == false)
         binding.wrappedValue = true
+        host.layoutSubtreeIfNeeded()
         #expect(binding.wrappedValue == true, "Expected nil-actionID disclosure binding to toggle locally to true.")
+        #expect(host.fittingSize.height > collapsed)
         binding.wrappedValue = false
+        host.layoutSubtreeIfNeeded()
         #expect(binding.wrappedValue == false)
+        #expect(host.fittingSize.height == collapsed)
         #expect(dispatchedActions.isEmpty)
+        #expect(!window.isVisible)
 
     }
 
