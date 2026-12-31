@@ -307,8 +307,22 @@ public struct SystemControlLevels: Sendable, Hashable, Codable {
 
 }
 
-/// Host capability mediating volume, display brightness, and keyboard backlight changes through
-/// the host's native system HUD owner so plugins never duplicate system HUD banners.
+/// Host-owned screen capture / OCR / eyedropper modes mediated by `SystemControlCapability`.
+public enum SystemCaptureMode: String, CaseIterable, Sendable, Hashable, Codable, Identifiable {
+
+    case area
+    case screen
+    case pin
+    case text
+    case code
+    case color
+
+    public var id: String { rawValue }
+
+}
+
+/// Host capability mediating volume, display brightness, keyboard backlight, hardware mute, and
+/// native screen capture tools through the host's own HUD/Capture owners.
 @MainActor
 public protocol SystemControlCapability: AnyObject {
 
@@ -317,5 +331,14 @@ public protocol SystemControlCapability: AnyObject {
 
     func setLevel(_ kind: SystemControlKind, value: Double) async throws
     func step(_ kind: SystemControlKind, delta: Int) async throws
+    func toggleMute() async throws
+    func triggerCapture(_ mode: SystemCaptureMode) async throws
+
+}
+
+public extension SystemControlCapability {
+
+    func toggleMute() async throws {}
+    func triggerCapture(_ mode: SystemCaptureMode) async throws {}
 
 }

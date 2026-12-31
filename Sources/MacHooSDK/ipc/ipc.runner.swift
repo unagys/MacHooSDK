@@ -151,6 +151,20 @@ public final class MacHooOutOfProcessRunner {
                 ]
             )
         }
+        capabilities.onToggleMute = { [weak self] in
+            try self?.sendCapabilityRequest(
+                pluginID: pluginID,
+                action: "system_control.toggle_mute",
+                arguments: [:]
+            )
+        }
+        capabilities.onTriggerCapture = { [weak self] mode in
+            try self?.sendCapabilityRequest(
+                pluginID: pluginID,
+                action: "system_control.capture",
+                arguments: ["mode": mode.rawValue]
+            )
+        }
 
         let bridgeContext = IPCPluginContext(
             pluginID: manifest.id,

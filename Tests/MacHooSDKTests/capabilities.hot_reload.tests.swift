@@ -233,10 +233,14 @@ struct CapabilitiesAndHotReloadTests {
 
         try await runner.capabilities.systemControls.setLevel(.volume, value: 0.72)
         try await runner.capabilities.systemControls.step(.brightness, delta: 2)
+        try await runner.capabilities.systemControls.toggleMute()
+        try await runner.capabilities.systemControls.triggerCapture(.area)
 
         try await waitUntil {
             received.contains { $0.capabilityAction == "system_control.set_level" && $0.arguments["kind"] == "volume" }
             && received.contains { $0.capabilityAction == "system_control.step" && $0.arguments["kind"] == "brightness" }
+            && received.contains { $0.capabilityAction == "system_control.toggle_mute" }
+            && received.contains { $0.capabilityAction == "system_control.capture" && $0.arguments["mode"] == "area" }
         }
 
         let setReq  = try #require(received.first { $0.capabilityAction == "system_control.set_level" })
@@ -254,10 +258,12 @@ struct CapabilitiesAndHotReloadTests {
         #expect(plugin.latestLevels?.brightness == 0.64)
         #expect(plugin.latestLevels?.keyboardBrightness == 0.50)
 
-        // Verify MockHostCapabilities records continuous/stepped system controls as well.
+        // Verify MockHostCapabilities records continuous/stepped/mute/capture system controls as well.
         let mock = MockHostCapabilities()
         try await mock.systemControls.setLevel(.keyboardBrightness, value: 1.4)
         try await mock.systemControls.step(.volume, delta: -1)
+        try await mock.systemControls.toggleMute()
+        try await mock.systemControls.triggerCapture(.text)
         mock.simulateSystemControlLevels(SystemControlLevels(volume: 0.4, brightness: 0.5, keyboardBrightness: 1.0))
 
         #expect(mock.setSystemControlLevels.count == 1)
@@ -266,6 +272,8 @@ struct CapabilitiesAndHotReloadTests {
         #expect(mock.steppedSystemControls.count == 1)
         #expect(mock.steppedSystemControls.first?.kind == .volume)
         #expect(mock.steppedSystemControls.first?.delta == -1)
+        #expect(mock.toggleMuteCount == 1)
+        #expect(mock.triggeredCaptures == [.text])
         #expect(mock.systemControls.currentLevels.volume == 0.4)
 
     }

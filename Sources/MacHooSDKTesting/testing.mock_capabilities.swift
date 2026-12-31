@@ -50,6 +50,12 @@ public final class MockHostCapabilities: HostCapabilities {
     /// Recorded discrete system control steps `(kind, delta)`.
     public private(set) var steppedSystemControls: [(kind: SystemControlKind, delta: Int)] = []
 
+    /// Number of `systemControls.toggleMute()` calls recorded.
+    public private(set) var toggleMuteCount = 0
+
+    /// Recorded native capture triggers via `systemControls.triggerCapture(_:)`.
+    public private(set) var triggeredCaptures: [SystemCaptureMode] = []
+
     public var system: any SystemEventsCapability { backing }
     public var notifications: any NotificationBridgeCapability { backing }
     public var transfer: any TransferCapability { backing }
@@ -102,6 +108,12 @@ public final class MockHostCapabilities: HostCapabilities {
         }
         backing.onStepSystemControl = { [weak self] kind, delta in
             self?.steppedSystemControls.append((kind: kind, delta: delta))
+        }
+        backing.onToggleMute = { [weak self] in
+            self?.toggleMuteCount += 1
+        }
+        backing.onTriggerCapture = { [weak self] mode in
+            self?.triggeredCaptures.append(mode)
         }
 
     }
@@ -200,6 +212,8 @@ public final class MockHostCapabilities: HostCapabilities {
         dismissedOverlayIDs.removeAll()
         setSystemControlLevels.removeAll()
         steppedSystemControls.removeAll()
+        toggleMuteCount = 0
+        triggeredCaptures.removeAll()
 
     }
 

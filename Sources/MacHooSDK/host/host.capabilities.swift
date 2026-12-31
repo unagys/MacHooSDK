@@ -607,6 +607,8 @@ public final class DefaultHostCapabilities:
     public let onLevelsChanged            = MacHooSignal<SystemControlLevels>()
     public var onSetSystemControlLevel: (@MainActor (SystemControlKind, Double) async throws -> Void)?
     public var onStepSystemControl: (@MainActor (SystemControlKind, Int) async throws -> Void)?
+    public var onToggleMute: (@MainActor () async throws -> Void)?
+    public var onTriggerCapture: (@MainActor (SystemCaptureMode) async throws -> Void)?
 
     public init() {}
 
@@ -865,6 +867,26 @@ public final class DefaultHostCapabilities:
         if let onStepSystemControl {
 
             try await onStepSystemControl(kind, delta)
+
+        }
+
+    }
+
+    public func toggleMute() async throws {
+
+        if let onToggleMute {
+
+            try await onToggleMute()
+
+        }
+
+    }
+
+    public func triggerCapture(_ mode: SystemCaptureMode) async throws {
+
+        if let onTriggerCapture {
+
+            try await onTriggerCapture(mode)
 
         }
 
