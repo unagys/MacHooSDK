@@ -486,7 +486,6 @@ enum MacHooProjectCommands {
 
         }
 
-        let files = FileManager.default
         let parent = destinationBundleURL.deletingLastPathComponent()
         let root = project.rootURL.resolvingSymlinksInPath().standardizedFileURL
         let inputs = [project.licenseURL, project.readmeURL, outputOverride == nil ? parent : nil]
@@ -500,21 +499,12 @@ enum MacHooProjectCommands {
             }
 
         }
-        try files.createDirectory(at: parent, withIntermediateDirectories: true)
-        let staging = parent.appending(path: ".machoo-pack-\(UUID().uuidString)", directoryHint: .isDirectory)
-        guard mkdir(staging.path, 0o700) == 0 else {
-
-            throw MacHooError.invalidManifest(reason: "Cannot create a private staging directory at \(parent.path).")
-
-        }
-        defer { try? files.removeItem(at: staging) }
-        let candidate = staging.appending(path: destinationBundleURL.lastPathComponent, directoryHint: .isDirectory)
         let manifest = d.manifest.makePluginManifest()
         let bundled  = try ExtensionBundleTool.pack(
             plugin: manifest,
             executableURL: binaryURL,
             arguments: d.package.launchArguments,
-            destinationBundleURL: candidate,
+            destinationBundleURL: destinationBundleURL,
             backupSchema: d.bundle.backupSchema,
             licenseURL: project.licenseURL,
             readmeURL: project.readmeURL,
@@ -522,47 +512,8 @@ enum MacHooProjectCommands {
             maxMemoryMB: d.bundle.maxMemoryMB
         )
 
-        _ = try ExtensionBundleTool.validateBundle(at: candidate)
-        try publishBundle(candidate, at: destinationBundleURL, pluginID: manifest.id)
         print("Packed \(bundled.plugin.id) v\(bundled.plugin.version) -> \(destinationBundleURL.path)")
         print("SHA-256: \(bundled.executableSHA256)")
-
-    }
-
-    /// Atomically replace only a prior build of this project with no extra files.
-    private static func publishBundle(_ candidate: URL, at destination: URL, pluginID: String) throws {
-
-        let files = FileManager.default
-        var info = stat()
-        let exists = lstat(destination.path, &info) == 0
-        if exists {
-
-            let prior = try ExtensionBundleTool.validateBundle(at: destination)
-            let expected = [ExtensionBundleTool.manifestFileName, "bin", prior.licenseFile, prior.readmeFile]
-            let filesAtRoot = try files.contentsOfDirectory(atPath: destination.path)
-            let binaries = try files.contentsOfDirectory(atPath: destination.appending(path: "bin").path)
-            let docs = [prior.licenseFile, prior.readmeFile].compactMap { $0 }
-            guard prior.plugin.id == pluginID, Set(filesAtRoot) == Set(expected.compactMap { $0 }),
-                binaries == [prior.executable], docs.allSatisfy({ name in
-
-                    var file = stat()
-                    return lstat(destination.appending(path: name).path, &file) == 0 && file.st_mode & S_IFMT == S_IFREG
-
-                })
-            else {
-
-                throw MacHooError.invalidManifest(reason: "Output contains unrelated files. Choose another --output.")
-
-            }
-
-        }
-        // Staging shares the destination filesystem. A failed swap leaves the previous bundle untouched.
-        let flags = UInt32(exists ? RENAME_SWAP : RENAME_EXCL)
-        guard renamex_np(candidate.path, destination.path, flags) == 0 else {
-
-            throw MacHooError.invalidManifest(reason: "Cannot publish bundle: \(String(cString: strerror(errno))).")
-
-        }
 
     }
 
@@ -631,6 +582,7 @@ enum MacHooProjectCommands {
         var projectPath: String?
         var explicitSocketPath: String?
         var simBinaryOverride: String?
+        var productOverride: String?
         var scenario: String?
         var inspectFlag = (mode == .inspect)
         var watchOverride: String?
@@ -649,6 +601,12 @@ enum MacHooProjectCommands {
                 index += 1
                 guard index < args.count else { throw MacHooError.invalidWirePayload(reason: "Missing value for \(arg).") }
                 projectPath = args[index]
+            case "--product":
+                index += 1
+                guard index < args.count, !args[index].isEmpty, !args[index].contains("/"),
+                    ![".", ".."].contains(args[index]), !args[index].hasPrefix("-")
+                else { throw MacHooError.invalidWirePayload(reason: "Expected a SwiftPM executable product.") }
+                productOverride = args[index]
             case "--socket":
                 index += 1
                 guard index < args.count else { throw MacHooError.invalidWirePayload(reason: "Missing value for --socket.") }
@@ -703,8 +661,18 @@ enum MacHooProjectCommands {
 
         }
 
-        let project = try ResolvedMacHooProject.resolve(explicitPath: projectPath)
-        let resolvedScenario = scenario ?? project.descriptor.preview?.scenario
+        // An explicit SwiftPM executable needs no generated project descriptor. It uses the same
+        // socket, activation and teardown owner as a generated project.
+        let project = try productOverride == nil ? ResolvedMacHooProject.resolve(explicitPath: projectPath) : nil
+        let root = project?.rootURL ?? URL(
+            fileURLWithPath: projectPath ?? FileManager.default.currentDirectoryPath, isDirectory: true
+        )
+        guard let product = productOverride ?? project?.descriptor.package.executableProduct else {
+
+            throw MacHooError.invalidWirePayload(reason: "Missing executable product.")
+
+        }
+        let resolvedScenario = scenario ?? project?.descriptor.preview?.scenario
         if let resolvedScenario, !MacHooProjectDescriptor.isValidScenarioID(resolvedScenario) {
 
             throw MacHooError.invalidManifest(
@@ -721,7 +689,7 @@ enum MacHooProjectCommands {
         let isolation = try IsolatedSocketAllocation.allocate(explicitSocketPath: explicitSocketPath)
         defer { isolation.cleanup() }
 
-        if mode == .inspect {
+        if mode == .inspect, let project {
 
             try printStaticInspection(project: project, asJSON: false)
 
@@ -732,9 +700,7 @@ enum MacHooProjectCommands {
             if !skipBuild {
 
                 try runSwiftBuild(
-                    packagePath: project.rootURL,
-                    product: project.descriptor.package.executableProduct,
-                    extraArgs: []
+                    packagePath: root, product: product, extraArgs: []
                 )
 
             }
@@ -745,7 +711,7 @@ enum MacHooProjectCommands {
                 scenario: resolvedScenario
             )
             print("SELF-CHECK OK (\(mode.name))")
-            print("  Project  : \(project.descriptor.manifest.id)")
+            print("  Project  : \(project?.descriptor.manifest.id ?? product)")
             print("  Socket   : \(isolation.socketURL.path) (isolated)")
             if let resolvedScenario { print("  Scenario : \(resolvedScenario)") }
             print("  Inspect  : \(inspectFlag ? "enabled" : "off")")
@@ -764,13 +730,13 @@ enum MacHooProjectCommands {
         )
         defer { simSession.stop() }
 
-        let watchDir = watchOverride.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? project.watchDirectoryURL
-        let launchArgs = project.descriptor.package.launchArguments + featureArgs
+        let watchDir = watchOverride.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? project?.watchDirectoryURL ?? root
+        let launchArgs = (project?.descriptor.package.launchArguments ?? []) + featureArgs
 
         let orchestrator = HotReloadOrchestrator(
             config: .init(
-                packagePath: project.rootURL,
-                product: project.descriptor.package.executableProduct,
+                packagePath: root,
+                product: product,
                 featureArgs: launchArgs,
                 socketURL: isolation.socketURL,
                 watchDirectory: watchDir,
@@ -946,6 +912,12 @@ enum MacHooProjectCommands {
             guard let value = environment[name], !value.isEmpty,
                 !overrides.contains(where: { $0 == flag || $0.hasPrefix(flag + "=") }) else { continue }
             result += [flag, value]
+
+        }
+        if let raw = environment["MACHOO_BUILD_JOBS"], let jobs = Int(raw), jobs > 0,
+            !overrides.contains(where: { $0 == "--jobs" || $0.hasPrefix("--jobs=") || $0.hasPrefix("-j") }) {
+
+            result += ["--jobs", String(jobs)]
 
         }
         return result
@@ -1275,6 +1247,16 @@ struct IsolatedSocketAllocation {
         if let explicitSocketPath, !explicitSocketPath.isEmpty {
 
             let url = URL(fileURLWithPath: explicitSocketPath).standardizedFileURL
+            if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+
+                let host = caches.appending(path: "dev.machoo/host.sock")
+                guard url.resolvingSymlinksInPath().path != host.resolvingSymlinksInPath().path else {
+
+                    throw MacHooError.ipcTransportFailed(reason: "The default host socket is reserved for dev.")
+
+                }
+
+            }
             var info = stat()
             guard lstat(url.path, &info) != 0, errno == ENOENT else {
 

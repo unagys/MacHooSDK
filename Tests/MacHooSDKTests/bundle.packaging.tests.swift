@@ -54,6 +54,27 @@ struct ExtensionBundleAndExtendedCapabilitiesTests {
         #expect(validated.arguments == ["--feature", "demo"])
         #expect(validated.backupSchema.boolKeys == ["enabled"])
 
+        let note = bundleURL.appending(path: "local.txt")
+        try Data("local".utf8).write(to: note)
+        #expect(throws: MacHooError.self) {
+
+            try ExtensionBundleTool.pack(plugin: manifest, executableURL: fakeBinary, destinationBundleURL: bundleURL)
+
+        }
+        #expect((try? Data(contentsOf: note)) == Data("local".utf8))
+        #expect((try? ExtensionBundleTool.validateBundle(at: bundleURL)) == packed)
+        try FileManager.default.removeItem(at: note)
+        let linkedDoc = tempDir.appending(path: "link.md")
+        try FileManager.default.createSymbolicLink(at: linkedDoc, withDestinationURL: readmeURL)
+        #expect(throws: MacHooError.self) {
+
+            try ExtensionBundleTool.pack(
+                plugin: manifest, executableURL: fakeBinary, destinationBundleURL: bundleURL, readmeURL: linkedDoc
+            )
+
+        }
+        #expect((try? ExtensionBundleTool.validateBundle(at: bundleURL)) == packed)
+
         // SAFETY: Mutate the installed binary in place while leaving extension.json untouched.
         // `validateBundle(at:)` must re-hash the `lstat`-checked regular file on disk and fail
         // closed, because trusting a manifest's self-reported SHA-256 is pure security theater.
