@@ -102,6 +102,9 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
     /// Adjust host-owned system controls (volume, display brightness, keyboard backlight) and trigger native HUDs.
     case systemControls
 
+    /// Play host-mediated trackpad haptic feedback.
+    case haptics
+
     public var id: String { rawValue }
 
     /// Short display label for permission disclosure UI.
@@ -120,6 +123,7 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
         case .transfer:       "File Transfers"
         case .overlay:        "Overlay Surfaces"
         case .systemControls: "System Controls"
+        case .haptics:        "Haptics"
         }
 
     }

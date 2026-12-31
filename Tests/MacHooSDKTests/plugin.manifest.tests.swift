@@ -150,4 +150,26 @@ struct PluginManifestTests {
 
     }
 
+    @Test("Haptics and System Controls permissions encode cleanly for out-of-process bundles")
+    func hapticsAndSystemControlsPermissionsRoundTrip() throws {
+
+        #expect(PluginPermission(rawValue: "haptics") == .haptics)
+        #expect(PluginPermission.haptics.displayName == "Haptics")
+        #expect(PluginPermission(rawValue: "systemControls") == .systemControls)
+
+        let manifest = PluginManifest(
+            id: "dev.machoo.test.tactile",
+            name: "Tactile",
+            version: "1.0.0",
+            summary: "Tactile controls.",
+            requiredPermissions: [.ipc, .systemControls, .haptics, .mediaControl, .overlay, .systemEvents]
+        )
+
+        let encoded = try JSONEncoder().encode(manifest)
+        let decoded = try JSONDecoder().decode(PluginManifest.self, from: encoded)
+        #expect(decoded.requiredPermissions.contains(.haptics))
+        #expect(decoded.requiredPermissions.contains(.systemControls))
+
+    }
+
 }
