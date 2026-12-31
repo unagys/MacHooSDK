@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // MARK: - Plugin Reload Envelope
@@ -12,6 +13,9 @@ public struct PluginReloadEnvelope: Sendable, Hashable, Codable {
 
     /// Records the monotonically increasing reload generation assigned by the host or dev runner.
     public let generation: UInt64
+
+    /// Optional supervisor lifetime. A restart or new installation receives a distinct identifier.
+    public let epoch: UUID?
 
     /// Records the timestamp when the reload snapshot was captured.
     public let capturedAt: Date
@@ -31,12 +35,14 @@ public struct PluginReloadEnvelope: Sendable, Hashable, Codable {
     public init(
         pluginID: String,
         generation: UInt64,
+        epoch: UUID? = nil,
         capturedAt: Date = Date(),
         payload: Data
     ) {
 
         self.pluginID   = pluginID
         self.generation = generation
+        self.epoch      = epoch
         self.capturedAt = capturedAt
         self.payload    = payload
 
@@ -93,6 +99,31 @@ public struct PluginHotSwapResult: Sendable, Hashable {
 /// Provides an atomic file-based handoff store for preserving plugin state across out-of-process hot reloads.
 public enum PluginReloadStateStore {
 
+    // Legacy JSON encoders can escape every slash in a base64 string.
+    private static let maxFileBytes = 8 * ((ReloadStatePayload.maxStateBytes + 2) / 3) + 4_096
+
+    /// Identifies exactly the snapshot that was validated before activation.
+    struct Pending {
+
+        let envelope: PluginReloadEnvelope
+        let url: URL
+        let device: dev_t
+        let inode: ino_t
+
+        func consume() throws {
+
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_dev == device, info.st_ino == inode else {
+
+                throw MacHooError.reloadStateInvalid(reason: "The handoff changed during activation.")
+
+            }
+            guard unlink(url.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+
+        }
+
+    }
+
     // MARK: - Persistence
 
     /// Writes `envelope` atomically to `url` with user-only (`0600`) file permissions.
@@ -103,10 +134,10 @@ public enum PluginReloadStateStore {
     /// - Throws: Encoding or filesystem errors if creating the directory, encoding JSON, or swapping files fails.
     public static func write(_ envelope: PluginReloadEnvelope, to url: URL) throws {
 
-        // SAFETY: Stage inside a 0o700 sibling directory and tighten the temporary file to 0o600
-        // before swapping into place. Plain Data.write(options: .atomic) honors the process umask
-        // (usually 0644), which briefly exposes plugin state on disk before chmod runs; keeping the
-        // temp file next to `url` also guarantees rename/replace stays on the same filesystem.
+        guard url.isFileURL, envelope.payload.count <= ReloadStatePayload.maxStateBytes,
+            envelope.pluginID.utf8.count <= 512
+        else { throw MacHooError.reloadStateInvalid(reason: "Invalid handoff URL, identifier or payload size.") }
+        try PluginManifest.validatePluginID(envelope.pluginID)
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(
             at: directory,
@@ -116,19 +147,24 @@ public enum PluginReloadStateStore {
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.withoutEscapingSlashes]
         let data = try encoder.encode(envelope)
 
         let temporary = directory.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        try data.write(to: temporary, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+        // SAFETY: Set the mode at creation. A post-write chmod leaves a window with umask-based permissions.
+        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
 
-        if FileManager.default.fileExists(atPath: url.path) {
+            try file.write(contentsOf: data)
+            try file.close()
+            guard rename(temporary.path, url.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
 
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
+        } catch {
 
-        } else {
-
-            try FileManager.default.moveItem(at: temporary, to: url)
+            _ = unlink(temporary.path)
+            throw error
 
         }
 
@@ -148,13 +184,33 @@ public enum PluginReloadStateStore {
         consume: Bool = true
     ) throws -> PluginReloadEnvelope? {
 
-        guard FileManager.default.fileExists(atPath: url.path) else {
+        guard let pending = try load(from: url, expectedPluginID: expectedPluginID) else { return nil }
+        if consume { try pending.consume() }
+        return pending.envelope
 
-            return nil
+    }
+
+    static func load(from url: URL, expectedPluginID: String) throws -> Pending? {
+
+        guard url.isFileURL else { throw MacHooError.reloadStateInvalid(reason: "Expected a local handoff file.") }
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+
+            if errno == ENOENT { return nil }
+            throw MacHooError.reloadStateInvalid(reason: "Cannot open the reload state file.")
 
         }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+            info.st_uid == geteuid(), info.st_nlink == 1, info.st_size > 0, info.st_size <= maxFileBytes,
+            let data = try file.read(upToCount: maxFileBytes + 1), data.count == info.st_size
+        else {
 
-        let data    = try Data(contentsOf: url)
+            throw MacHooError.reloadStateInvalid(reason: "Expected a bounded, owned regular file.")
+
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
 
@@ -179,13 +235,12 @@ public enum PluginReloadStateStore {
 
         }
 
-        if consume {
+        guard envelope.payload.count <= ReloadStatePayload.maxStateBytes else {
 
-            try? FileManager.default.removeItem(at: url)
+            throw MacHooError.reloadStateInvalid(reason: "Reload state exceeded 64 KiB.")
 
         }
-
-        return envelope
+        return Pending(envelope: envelope, url: url, device: info.st_dev, inode: info.st_ino)
 
     }
 

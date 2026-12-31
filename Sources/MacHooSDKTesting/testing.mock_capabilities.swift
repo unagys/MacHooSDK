@@ -11,6 +11,15 @@ public final class MockHostCapabilities: HostCapabilities {
     /// Underlying `DefaultHostCapabilities` container wired to record every capability invocation.
     public let backing = DefaultHostCapabilities()
 
+    public var permissionReport: MacHooPermissionReport? { backing.permissionReport }
+
+    /// Simulates a grant update or partial revocation, clearing any removed capability snapshots.
+    public func simulatePermissions(_ granted: Set<PluginPermission>) {
+
+        backing.pushPermissions(granted)
+
+    }
+
     /// Stores `(requestID, actionID)` pairs recorded from `notifications.respond(...)`.
     public private(set) var notificationResponses: [(requestID: String, actionID: String)] = []
 
