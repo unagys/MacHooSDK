@@ -17,7 +17,38 @@ jobs:
       - name: Build all targets
         run: swift build
       - name: Run test suite
+        id: tests
         run: swift test
+      - name: Identify a failing test in isolation
+        if: failure() && steps.tests.outcome == 'failure'
+        timeout-minutes: 3
+        run: swift test --skip-build --no-parallel --filter MacHooSDKTests
+      - name: Report only the failing SDK test stack
+        if: failure() && steps.tests.outcome == 'failure'
+        shell: python3 {0}
+        run: |
+          import json
+          from pathlib import Path
+
+          reports = Path.home() / "Library/Logs/DiagnosticReports"
+          for path in sorted(reports.glob("*.ips"), reverse=True):
+              if not path.name.startswith(("MacHooSDKPackageTests", "xctest", "swiftpm-testing-helper")):
+                  continue
+              try:
+                  report = json.loads(path.read_text().partition("\n")[2])
+              except (OSError, ValueError):
+                  continue
+              images = report.get("usedImages", [])
+              if not any("MacHooSDKPackageTests" in image.get("path", "") for image in images):
+                  continue
+              for thread in report.get("threads", []):
+                  if not thread.get("triggered"):
+                      continue
+                  for frame in thread.get("frames", [])[:40]:
+                      index = frame.get("imageIndex", -1)
+                      if 0 <= index < len(images):
+                          print(images[index].get("name"), frame.get("symbol", "<unknown>"), frame.get("imageOffset"))
+              break
       - name: Build CLI and Simulator executables
         run: |
           swift build --product machoo-dev
