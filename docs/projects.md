@@ -89,6 +89,10 @@ The descriptor stores exact metadata preserved across `build`, `dev`, `preview`,
 - `package`: `packageName`, `libraryTarget`, `executableProduct`, `testTarget`, `watchDirectory`, and `launchArguments`.
 - `manifest`: exact `PluginManifest` metadata (`id`, `name`, `version`, `summary`, `author`, `homepageURL`, `category`, `symbolName`, `minimumSDKVersion`, `requiredPermissions`, `keywords`, `activationPolicy`).
 - `bundle`: `bundleName`, `outputDirectory`, `backupSchema`, `idleTimeoutSeconds`, `maxMemoryMB`, `licenseFile`, and `readmeFile`.
+
+Project packing validates a staged bundle before atomically publishing it. An existing destination
+must be a valid build of the same extension with no extra files. Choose a new `--output` to preserve
+an edited, signed, damaged or unrelated directory. A failed build leaves the existing bundle intact.
 - `preview`: default `scenario` and `surfaceKind`.
 
 ## Isolated Preview, Inspector, and Scenarios

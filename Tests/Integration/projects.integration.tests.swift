@@ -164,6 +164,38 @@ struct MacHooProjectIntegrationTests {
         #expect(manifest.licenseFile == "LICENSE.txt")
         #expect(manifest.readmeFile == "README.md")
 
+        func repack(_ destination: URL) throws -> Int32 {
+
+            try env.runCLI(
+                useAlias: true,
+                arguments: ["pack", "--no-build", "--output", destination.path, "--", "--build-system", "native"],
+                workingDirectory: settingsDir
+            ).status
+
+        }
+
+        let unrelated = workspace.appending(path: "work.machooext", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: unrelated, withIntermediateDirectories: false)
+        let sentinel = unrelated.appending(path: "user.txt")
+        try Data("preserve".utf8).write(to: sentinel)
+        #expect(try repack(unrelated) != 0)
+        #expect((try? Data(contentsOf: sentinel)) == Data("preserve".utf8))
+        #expect(try repack(bundleURL) == 0)
+        let extra = bundleURL.appending(path: "local-notes.txt")
+        try Data("local".utf8).write(to: extra)
+        #expect(try repack(bundleURL) != 0)
+        #expect((try? Data(contentsOf: extra)) == Data("local".utf8))
+        try FileManager.default.removeItem(at: extra)
+
+        let license = settingsDir.appending(path: "LICENSE.txt")
+        let savedLicense = settingsDir.appending(path: "LICENSE.saved")
+        try FileManager.default.moveItem(at: license, to: savedLicense)
+        try FileManager.default.createSymbolicLink(at: license, withDestinationURL: savedLicense)
+        #expect(try repack(bundleURL) != 0)
+        #expect((try? ExtensionBundleTool.validateBundle(at: bundleURL)) == manifest)
+        try FileManager.default.removeItem(at: license)
+        try FileManager.default.moveItem(at: savedLicense, to: license)
+
         // Tamper with the packed executable and verify no-flag `validate` fails closed.
         let binaryInBundle = bundleURL.appending(path: "bin/\(manifest.executable)")
         try Data("#!/bin/sh\necho tampered\n".utf8).write(to: binaryInBundle)
