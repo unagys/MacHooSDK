@@ -12,6 +12,7 @@ let package = Package(
         .library(name: "MacHooSDK", targets: ["MacHooSDK"]),
         .library(name: "MacHooSDKTesting", targets: ["MacHooSDKTesting"]),
         .library(name: "MacHooSimulator", targets: ["MacHooSimulator"]),
+        .executable(name: "machoo", targets: ["MacHooCLI"]),
         .executable(name: "machoo-dev", targets: ["MacHooCLI"]),
         .executable(name: "machoo-sim", targets: ["MacHooSimulatorApp"])
     ],
@@ -19,8 +20,9 @@ let package = Package(
         .target(name: "MacHooUI"),
         .target(name: "MacHooSDK", dependencies: ["MacHooUI"]),
         .target(name: "MacHooSDKTesting", dependencies: ["MacHooSDK"]),
-        .target(name: "MacHooSimulator", dependencies: ["MacHooSDK"]),
-        .executableTarget(name: "MacHooCLI", dependencies: ["MacHooSDK"]),
+        .target(name: "MacHooScenarios", dependencies: ["MacHooSDK"]),
+        .target(name: "MacHooSimulator", dependencies: ["MacHooSDK", "MacHooScenarios"]),
+        .executableTarget(name: "MacHooCLI", dependencies: ["MacHooSDK", "MacHooScenarios"]),
         .executableTarget(name: "MacHooSimulatorApp", dependencies: ["MacHooSDK", "MacHooSimulator"]),
         .target(
             name: "PomodoroPlugin",
@@ -36,6 +38,13 @@ let package = Package(
         .testTarget(
             name: "MacHooSDKTests",
             dependencies: ["MacHooUI", "MacHooSDK", "MacHooSDKTesting", "MacHooSimulator", "PomodoroPlugin", "HelloActivityPlugin"]
+        ),
+        .testTarget(
+            name: "MacHooProjectIntegrationTests",
+            dependencies: ["MacHooSDK", "MacHooSDKTesting"],
+            path: "Tests/Integration",
+            // The Python harness builds its own nested SwiftPM executable as an IPC peer.
+            exclude: ["Reload", "reload.py"]
         )
     ]
 )
