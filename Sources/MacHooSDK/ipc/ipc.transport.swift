@@ -31,6 +31,12 @@ public struct ConnectedIPCPlugin: Sendable, Hashable, Identifiable {
     /// The launch generation negotiated on this socket, when supported.
     public let launchGeneration: UInt64?
 
+    /// Client protocol version accepted during handshake.
+    public let protocolVersion: MacHooProtocolVersion
+
+    /// The last host decision, or nil if no decision has been provided for this connection.
+    public let grantedPermissions: Set<PluginPermission>?
+
     /// True after this connection has confirmed activation and before it starts handoff.
     public let isReady: Bool
 
@@ -60,6 +66,10 @@ public final class MacHooIPCServer {
 
     /// The connected plugin clients that completed a valid wire handshake.
     public private(set) var connectedPlugins: [ConnectedIPCPlugin] = []
+
+    /// Optional permission provider for a local host. A nil result preserves legacy permission semantics.
+    @ObservationIgnored
+    public var resolvePermissions: (@MainActor (HandshakePayload) -> Set<PluginPermission>?)?
 
     /// The monotonically incremented counter bumped whenever a plugin hot-reloads or mutates a surface or activity.
     public private(set) var reloadGeneration: UInt64 = 0
@@ -332,7 +342,28 @@ public final class MacHooIPCServer {
 
     }
 
-    /// Broadcasts a host capability event to all authenticated clients matching `event.targetPluginID`.
+    /// Updates only a negotiated session. A client declaration can narrow the decision but never expand it.
+    @discardableResult
+    public func setGrantedPermissions(_ permissions: Set<PluginPermission>, for pluginID: String) -> Bool {
+
+        guard let client = clients.values.first(where: { $0.pluginID == pluginID }),
+            client.reportsPermissions
+        else { return false }
+        var declared = Set(client.requestedPermissions)
+        if declared.contains(.mediaControl) { declared.insert(.mediaRead) }
+        let granted = permissions.intersection(declared)
+        guard let event = try? HostEventPayload.encode(
+            kind: .permissionsChanged, value: PermissionUpdate(granted: granted.map(\.rawValue).sorted()),
+            targetPluginID: pluginID
+        ) else { return false }
+        client.grantedPermissions = granted
+        refreshConnectedPlugins()
+        broadcastEvent(event)
+        return true
+
+    }
+
+    /// Broadcasts a host capability event to authenticated clients matching the target and live grant.
     ///
     /// - Parameter event: The JSON-encoded host capability event payload to transmit.
     public func broadcastEvent(_ event: HostEventPayload) {
@@ -344,6 +375,8 @@ public final class MacHooIPCServer {
 
             guard let pluginID = client.pluginID else { continue }
             if let target = event.targetPluginID, target != pluginID { continue }
+            if event.kind == .permissionsChanged, !client.reportsPermissions { continue }
+            if let grants = client.grantedPermissions, !event.kind.isAllowed(by: grants) { continue }
             writeFrame(frame, to: client.fd)
 
         }
@@ -568,12 +601,22 @@ public final class MacHooIPCServer {
             conn.clientVersion        = handshake.clientVersion
             conn.requestedPermissions = handshake.requestedPermissions
             conn.launchGeneration     = handshake.reloadGeneration
+            conn.protocolVersion      = message.protocolVersion
+            conn.reportsPermissions   = handshake.additionalEvents?.contains(.permissionsChanged) == true
 
             pendingReloadCleanup[handshake.pluginID]?.cancel()
             pendingReloadCleanup.removeValue(forKey: handshake.pluginID)
             preparingReloadPlugins.remove(handshake.pluginID)
 
-            refreshConnectedPlugins()
+            if conn.reportsPermissions, let decision = resolvePermissions?(handshake) {
+
+                _ = setGrantedPermissions(decision, for: handshake.pluginID)
+
+            } else {
+
+                refreshConnectedPlugins()
+
+            }
             // Cross-process CLI replacements use a private file. A plugin ID alone cannot claim state.
             if let saved = pendingReloadStateByPlugin.removeValue(forKey: handshake.pluginID),
                 saved.peer == conn.peerPID, saved.expires >= .now,
@@ -1073,6 +1116,8 @@ public final class MacHooIPCServer {
                     requestedPermissions: conn.requestedPermissions,
                     processID: conn.peerPID,
                     launchGeneration: conn.launchGeneration,
+                    protocolVersion: conn.protocolVersion,
+                    grantedPermissions: conn.grantedPermissions,
                     isReady: conn.ready,
                     connectedAt: conn.connectedAt
                 )
@@ -1241,6 +1286,9 @@ private final class ClientConnection {
     var requestedPermissions: [PluginPermission] = []
     let peerPID: pid_t?
     var launchGeneration: UInt64?
+    var protocolVersion: MacHooProtocolVersion = .current
+    var reportsPermissions = false
+    var grantedPermissions: Set<PluginPermission>?
     var ready = false
     var prepared = false
 

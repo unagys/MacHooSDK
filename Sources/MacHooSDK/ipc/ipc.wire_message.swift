@@ -418,6 +418,9 @@ public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
 
     }
 
+    /// Carries the current effective grants when the client opted into live permission reporting.
+    case permissionsChanged
+
     /// Carries a `CapsLockEvent` payload.
     case capsLockChanged
 
@@ -510,6 +513,49 @@ public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
 
     /// Carries an asynchronous `CapabilityResponsePayload` pushed back to a requesting plugin.
     case capabilityResponse
+
+    /// Authorization for unsolicited provider updates. Correlated results must still settle pending requests.
+    func isAllowed(by grants: Set<PluginPermission>) -> Bool {
+
+        if self == .hotkeyTriggered { return grants.contains(.runShortcuts) || grants.contains(.shortcuts) }
+        guard let permission = requiredPermission else { return true }
+        return grants.contains(permission)
+
+    }
+
+    private var requiredPermission: PluginPermission? {
+
+        switch self {
+
+        case .batteryChanged, .capsLockChanged, .screenLockChanged, .displaySleepChanged: .systemEvents
+        case .notificationRequest, .notificationCode: .notifications
+        case .outgoingTransfer: .transfer
+        case .mediaPlayback: .mediaRead
+        case .mediaLyrics: .mediaLyrics
+        case .weather: .weather
+        case .vpnChanged: .vpn
+        case .networkChanged: .network
+        case .driveEvent: .drives
+        case .overlayChanged: .overlay
+        case .clipboardChanged: .clipboard
+        case .activeAppChanged: .activeApp
+        case .systemStatsChanged: .systemStats
+        case .calendarChanged: .calendar
+        case .focusChanged: .focus
+        case .audioDeviceChanged: .audioDevice
+        case .urlRoute: .urlRoutes
+        case .mcpToolInvoked: .mcpTools
+        case .launcherQuery: .launcher
+        case .devicesChanged: .devices
+        case .extensionIntentInvoked: .extensionIntents
+        case .hotkeyTriggered: .runShortcuts
+        // A drop belongs to its original surface kind, session, incarnation and file lease on the host.
+        case .permissionsChanged, .environmentChanged, .mediaCommandResult, .capabilityResponse,
+             .extensionIntentResult, .shelfFileDropped: nil
+
+        }
+
+    }
 
 }
 

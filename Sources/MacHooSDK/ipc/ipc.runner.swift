@@ -532,7 +532,7 @@ public final class MacHooOutOfProcessRunner {
         }
 
         let permissions = manifest.requiredPermissions
-        var requested: [HostEventKind] = []
+        var requested: [HostEventKind] = [.permissionsChanged]
         if permissions.contains(.systemEvents) { requested.append(.capsLockChanged) }
         if permissions.contains(.vpn) { requested.append(.vpnChanged) }
         if permissions.contains(.drives) { requested.append(.driveEvent) }
@@ -1097,9 +1097,28 @@ public final class MacHooOutOfProcessRunner {
 
     private func applyHostEvent(_ event: HostEventPayload) {
 
+        if let target = event.targetPluginID, target != plugin.manifest.id { return }
+        if let grants = capabilities.permissionReport?.granted, !event.kind.isAllowed(by: grants) { return }
+
         // Silent try? decoding keeps forward-compatible host event schema tweaks from wedging
         // the whole IPC dispatch loop for unrelated capabilities.
         switch event.kind {
+        case .permissionsChanged:
+            guard event.targetPluginID == plugin.manifest.id else { return }
+            guard let update = try? event.decode(PermissionUpdate.self), update.granted.count <= 128 else {
+
+                capabilities.pushPermissions([])
+                return
+
+            }
+            var declared = plugin.manifest.requiredPermissions
+            if declared.contains(.mediaControl) { declared.insert(.mediaRead) }
+            let granted = Set(update.granted.compactMap(PluginPermission.init(rawValue:)))
+            capabilities.pushPermissions(
+                granted.intersection(declared),
+                playerHandoff: declared.contains(.surfaceOverride) && update.granted.contains("floatingMediaPlayer")
+            )
+
         case .capsLockChanged:
             if let value = try? event.decode(CapsLockEvent.self) {
 

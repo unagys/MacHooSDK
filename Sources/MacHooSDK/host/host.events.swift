@@ -6,10 +6,40 @@ public final class MacHooLifetime {
 
     private var tokens: [UUID: MacHooSubscription] = [:]
     private var relays: [ObjectIdentifier: AnyObject] = [:]
+    private var domains: [PluginPermission: MacHooLifetime] = [:]
+    private var permissionToken: MacHooSubscription?
     public private(set) var active = true
-    public var subscriptionCount: Int { tokens.count }
+    public var subscriptionCount: Int {
+
+        tokens.count + domains.values.reduce(0) { $0 + $1.subscriptionCount }
+
+    }
 
     public init() {}
+
+    func track(_ report: MacHooPermissionReport?) {
+
+        permissionToken = report?.changes.connect { [weak self] allowed in
+
+            guard let self else { return }
+            for permission in domains.keys.filter({ !allowed.contains($0) }) {
+
+                domains.removeValue(forKey: permission)?.disconnect()
+
+            }
+
+        }
+
+    }
+
+    func domain(_ permission: PluginPermission) -> MacHooLifetime {
+
+        if let existing = domains[permission] { return existing }
+        let scope = MacHooLifetime()
+        if active { domains[permission] = scope } else { scope.disconnect() }
+        return scope
+
+    }
 
     func retain(_ token: MacHooSubscription) -> MacHooSubscription {
 
@@ -24,6 +54,11 @@ public final class MacHooLifetime {
     public func disconnect() {
 
         active = false
+        permissionToken?.disconnect()
+        permissionToken = nil
+        let scoped = domains
+        domains.removeAll()
+        for scope in scoped.values { scope.disconnect() }
         let pending = tokens
         tokens.removeAll()
         for token in pending.values { token.disconnect() }

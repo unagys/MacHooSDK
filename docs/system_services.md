@@ -2,7 +2,32 @@
 
 `MacHooServices` exposes declaration- and lifetime-scoped facades over existing host capabilities without shadowing any `HostCapabilities` dynamic-member property (such as `services.system`, `services.devices`, `services.clipboard`, `services.network`, `services.vpn`, or `services.drives`).
 
-> **Declaration vs. Host Grant:** Checks on `services.permissions` (via `services.require(_:)`) are client-side guards that prevent reading or subscribing to undeclared capabilities. A manifest declaration is **not** a live grant; the host still authorizes every event stream and command against the active session.
+The manifest lists requested permissions in `services.permissions`. Use `services.status(for:)` for the current decision.
+Hosts that negotiate `permissionsChanged` report the effective grants before activation. Older hosts leave
+the status `.unknown` and authorize each request on receipt. An unavailable provider may still reject a granted command.
+
+## Handling permission changes
+
+```swift
+services.permission(.systemEvents).observe { status in
+    guard status == .granted || status == .unknown else { return }
+    services.power.battery.observe { sample in
+        guard let sample else { return }
+        try? services.show("\(sample.percentage)%", id: "power")
+    }
+}
+```
+
+The outer observer spans the activation. Revoking the grant disconnects the inner subscription, cancels
+pending waits and debounce work, and clears cached readings. A new grant creates a new service lifetime.
+Obtain the state again inside the callback. An old state cannot read a later lifetime's data.
+Other service subscriptions remain active. Permission-aware commands distinguish `.denied`, `.undeclared`,
+and `.inactive`. A player-specific handoff can be checked with `services.permitsPlayerHandoff`. It only covers
+the floating player on a floating popover or pinned widget that preserves auxiliary host surfaces.
+
+Use `MockHostCapabilities.simulatePermissions(_:)` in tests. A local `MacHooIPCServer` can provide
+`resolvePermissions` for the initial decision and call `setGrantedPermissions(_:for:)` for later changes.
+The local server leaves decisions unknown when no provider is configured.
 
 ## Service Map
 
@@ -17,18 +42,19 @@
 | `services.workspace.activeApp` / `services.frontmostApp` | `MacHooActiveApp` | `.activeApp` | Frontmost activation transitions (`ActiveAppTransition`), `entered(bundleID:)`, `left(bundleID:)`, full-screen toggles |
 | `services.workspace.clipboard` / `services.pasteboard` | `MacHooClipboard` | `.clipboard` | Non-concealed updates, `textChanges`, redacted `ClipboardMetadata`, bounded `copy(_:)` (`<= 64 KiB`) |
 | `services.workspace.focus` / `services.focusMode` | `MacHooFocus` | `.focus` | Focus activation/deactivation crossings and name filters |
-| `services.workspace.weather` / `services.weatherConditions` | `MacHooWeather` | `.network` or `.systemEvents` | Weather snapshot, Celsius/Fahrenheit, temperature threshold crossings |
+| `services.workspace.weather` / `services.weatherConditions` | `MacHooWeather` | `.weather` | Cached weather, Celsius/Fahrenheit, temperature threshold crossings |
 | `services.workspace.calendar` / `services.schedule` | `MacHooCalendar` | `.calendar` | Upcoming/ongoing queries, lookahead window, validated `nextMeeting(at:)`, `nextEventChanged` |
 | `services.workspace` | `MacHooWorkspace` | Per action (`.openURL`, `.windowControl`, `.runShortcuts`, `.haptics`, `.audioCue`, `.notifications`, `.transfer`) | `openURL`, `openApplication`, `activeWindowFrame`, `snapWindow`, `runShortcut`, `playHaptic`, `playSoundCue`, `postNotification`, `revealFile` |
 
-The existing `services.battery` and `services.connectedDevices` states also gain direct extensions (`below(_:onlyWhileDischarging:)`, `atOrAbove(_:)`, `chargingChanged`, `lowPowerModeChanged`, `connected`, `disconnected`, `batteryBelow(_:)`). Prefer `services.power.battery` and `services.accessories.all` when you want missing-declaration protection enforced on reads and streams.
+The convenience states `services.battery` and `services.connectedDevices` enforce the same permissions
+as `services.power.battery` and `services.accessories.all`.
 
-## Lifecycle & Zero Idle Overhead
+## Subscription lifetime
 
 - **Lazy subscriptions:** Constructing facades or chained projections attaches zero listeners to host signals until `.connect`, `.once`, `.connectAsync`, `.wait`, or `.observe` is called.
 - **Shared upstream relays:** Multiple derived streams over the same capability share a single registration via `lifetime.shared(_:)` and detach automatically when the last token disconnects or `lifetime.disconnect()` runs.
 - **Raw signal tokens unchanged:** Subscribing directly to `services.system.onBatteryChanged.connect(...)` preserves its independent token lifetime.
-- **Inactive and undeclared safety:** Reads return `nil` or `[]`, stream connections remain inert (zero listeners), `wait()` fails immediately with `MacHooEventError.inactive`, and commands throw `MacHooServiceError.inactive` or `.undeclared(...)`.
+- Inactive, denied and undeclared services return `nil` or `[]`. Connecting adds no listeners and `wait()` fails with `MacHooEventError.inactive`.
 
 ## Examples
 
@@ -151,4 +177,4 @@ func configureWorkspaceAutomation(services: MacHooServices) {
 - **Redacted fields:** `ClipboardEntrySnapshot.sourceBundleID`, `ActiveAppSnapshot.windowTitle`, `NetworkStatusSnapshot.networkName`, `VPNSnapshot.serverAddress`, and `MountedDriveEvent.totalBytes` / `availableBytes` are optional and preserved as `nil` when omitted by the host.
 - **Drives state:** `DriveCapability` is event-only and does not expose pre-existing mounted volumes. Always pass a live `MountedDriveEvent` (with its mount-epoch `connectionToken`) to `volumes.eject(_:)` when targeting strict hosts.
 - **Read-only providers:** Focus, Network, System Stats, Weather, and Calendar are observation-only capabilities. VPN supports `refresh()` only (no connect/disconnect command).
-- **Weather permissions:** Because `PluginPermission` has no `.weather` case, `MacHooWeather` accepts either `.network` or `.systemEvents`.
+- The `.weather` permission includes the configured location. It never enables outbound networking.

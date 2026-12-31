@@ -4,6 +4,7 @@ public enum MacHooServiceError: Error, Equatable {
 
     case inactive
     case undeclared(PluginPermission)
+    case denied(PluginPermission)
     case unavailable
     case invalidValue
     case command(MediaCommandStatus, String?)
@@ -25,6 +26,7 @@ public final class MacHooServices {
 
         self.context = context
         self.permissions = permissions
+        lifetime.track(context.capabilities.permissionReport)
 
     }
 
@@ -37,29 +39,29 @@ public final class MacHooServices {
 
     public var battery: MacHooState<SystemBatterySnapshot?> {
 
-        let service = context.capabilities.system
-        return .init(
-            current: { [weak lifetime] in lifetime?.active == true ? service.battery : nil },
-            events: lifetime.shared(service.onBatteryChanged).map { .some($0) }
-        )
+        power.battery
 
     }
 
     public var connectedDevices: MacHooState<[ConnectedDeviceSnapshot]> {
 
         let service = context.capabilities.devices
-        return .init(
-            current: { [weak lifetime] in lifetime?.active == true ? service.connectedDevices : [] },
-            events: lifetime.shared(service.onDevicesChanged)
+        return guardedState(
+            requiring: .devices, fallback: [], current: { service.connectedDevices }, events: service.onDevicesChanged
         )
 
     }
 
     public func require(_ permission: PluginPermission) throws {
 
-        guard lifetime.active else { throw MacHooServiceError.inactive }
-        guard permissions.contains(permission) || (permission == .mediaRead && permissions.contains(.mediaControl))
-        else { throw MacHooServiceError.undeclared(permission) }
+        switch status(for: permission) {
+
+        case .inactive: throw MacHooServiceError.inactive
+        case .undeclared: throw MacHooServiceError.undeclared(permission)
+        case .denied: throw MacHooServiceError.denied(permission)
+        case .unknown, .granted: return
+
+        }
 
     }
 
@@ -85,14 +87,20 @@ public final class MacHooServices {
 
         guard let permission = PluginPermission(rawValue: kind.rawValue) else { throw MacHooServiceError.unavailable }
         try require(permission)
-        if handoff != nil { try require(.surfaceOverride) }
+        if let handoff {
+
+            let scopedPlayer = handoff.domain == "floatingMediaPlayer" && handoff.preserveAuxiliaryHostSurfaces
+                && (kind == .floatingPopover || kind == .pinnedMiniWidget) && permitsPlayerHandoff
+            if !scopedPlayer { try require(.surfaceOverride) }
+
+        }
         let payload = SurfaceUpsertPayload(
             pluginID: context.pluginID, surfaceID: id, kind: kind, title: title,
             preferredWidth: width, preferredHeight: height, node: node,
             floatingPolicy: policy, handoffPolicy: handoff
         )
         try payload.validate()
-        try await context.capabilities.surfaces.publishSurface(payload)
+        try await runCommand(requiring: permission) { try await context.capabilities.surfaces.publishSurface(payload) }
 
     }
 
@@ -163,18 +171,18 @@ public struct MacHooMusic {
 
     let services: MacHooServices
     private var provider: any MediaCapability { services.context.capabilities.media }
-    public var currentTrack: MediaPlaybackSnapshot? { services.lifetime.active ? provider.currentPlayback : nil }
+    public var currentTrack: MediaPlaybackSnapshot? { services.canRequest(.mediaRead) ? provider.currentPlayback : nil }
     public var isPlaying: Bool? { currentTrack?.isPlaying }
     public var duration: Double? { currentTrack?.duration }
     public var volume: Double? { currentTrack?.volume }
     public var artwork: Data? { currentTrack?.artworkData }
-    public var lyrics: MediaLyricsSnapshot? { services.lifetime.active ? provider.currentLyrics : nil }
+    public var lyrics: MediaLyricsSnapshot? { services.canRequest(.mediaLyrics) ? provider.currentLyrics : nil }
     public var queue: [MediaQueueItem]? { currentTrack?.queue }
     public var shuffle: Bool? { currentTrack?.isShuffled }
     public var repeatMode: MediaRepeatMode? { currentTrack?.repeatMode }
     public var outputDevices: [AudioDeviceSnapshot.Output]? {
 
-        services.lifetime.active ? services.context.capabilities.audioDevice.currentOutput?.outputDevices : nil
+        services.canRequest(.audioDevice) ? services.context.capabilities.audioDevice.currentOutput?.outputDevices : nil
 
     }
 
@@ -192,9 +200,8 @@ public struct MacHooMusic {
     public var playback: MacHooState<MediaPlaybackSnapshot?> {
 
         let media = provider
-        return .init(
-            current: { [weak lifetime = services.lifetime] in lifetime?.active == true ? media.currentPlayback : nil },
-            events: services.lifetime.shared(media.onPlaybackChanged)
+        return services.guardedOptionalSignalState(
+            requiring: .mediaRead, current: { media.currentPlayback }, events: media.onPlaybackChanged
         )
 
     }
@@ -204,7 +211,7 @@ public struct MacHooMusic {
 
         let source = playbackChanged
         let media = provider
-        return .init(owner: services.lifetime) { receive in
+        return .init(owner: source.owner) { receive in
 
             var prior = media.currentPlayback
             return source.subscribe { next in
@@ -229,14 +236,16 @@ public struct MacHooMusic {
     public var lyricsChanged: MacHooEvents<MediaLyricsSnapshot?> {
 
         let media = provider
-        return MacHooState(
-            current: { media.currentLyrics }, events: services.lifetime.shared(media.onLyricsChanged)
+        return services.guardedOptionalSignalState(
+            requiring: .mediaLyrics, current: { media.currentLyrics }, events: media.onLyricsChanged
         ).changes
 
     }
     public var outputChanged: MacHooEvents<AudioDeviceSnapshot> {
 
-        services.lifetime.shared(services.context.capabilities.audioDevice.onAudioDeviceChanged).removeDuplicates()
+        services.guardedEvents(
+            requiring: .audioDevice, from: services.context.capabilities.audioDevice.onAudioDeviceChanged
+        ).removeDuplicates()
 
     }
 
@@ -272,9 +281,16 @@ public struct MacHooMusic {
         let request = MediaCommandRequest(
             expectedTrackID: sample?.trackID, expectedSessionID: sample?.sessionID, action: action
         )
-        let result = try await provider.sendCommand(request)
-        try Task.checkCancellation()
-        guard services.lifetime.active else { throw MacHooServiceError.inactive }
+        let result = try await services.runCommand(requiring: .mediaControl) {
+
+            if case .selectOutputDevice = action {
+
+                return try await services.runCommand(requiring: .audioDevice) { try await provider.sendCommand(request) }
+
+            }
+            return try await provider.sendCommand(request)
+
+        }
         guard result.requestID == request.requestID, result.status == .confirmed
         else { throw MacHooServiceError.command(result.status, result.reason) }
         return result

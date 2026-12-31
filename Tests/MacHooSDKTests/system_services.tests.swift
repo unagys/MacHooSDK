@@ -21,6 +21,7 @@ struct SystemServicesTests {
         .systemStats,
         .devices,
         .network,
+        .weather,
         .vpn,
         .drives,
         .activeApp,
@@ -366,6 +367,7 @@ struct SystemServicesTests {
         await #expect(throws: SampleActionError.transportDown) {
             try await services.power.preventSleep(id: "err", mode: .display, reason: "Retry")
         }
+        #expect(services.power.activeSleepAssertion == nil)
 
         // Pre-cancelled task does not invoke capability.
         var acquireCalled = false
@@ -726,9 +728,10 @@ struct SystemServicesTests {
 
     // MARK: - Weather & Calendar
 
-    @Test func weatherPermissionOrSemanticsAndCalendarQueries() {
+    @Test func weatherPermissionAndCalendarQueries() {
 
-        // Weather accepts either .network or .systemEvents, and denies when neither is declared.
+        // Weather carries a location. Neither general system events nor outbound networking is consent.
+        let (weatherCtx, weatherServices) = makeServices(permissions: [.ipc, .weather])
         let (netCtx, netServices) = makeServices(permissions: [.ipc, .network])
         let (sysCtx, sysServices) = makeServices(permissions: [.ipc, .systemEvents])
         let (noneCtx, noneServices) = makeServices(permissions: [.ipc])
@@ -745,20 +748,24 @@ struct SystemServicesTests {
         )
 
         var coldHits: [Double] = []
-        netServices.workspace.weather.temperatureBelow(5).connect { coldHits.append($0.temperatureCelsius) }
-        netCtx.mockCapabilities.simulateWeather(warm)
-        netCtx.mockCapabilities.simulateWeather(cold)
-        netCtx.mockCapabilities.simulateWeather(.init(
+        weatherServices.workspace.weather.temperatureBelow(5).connect { coldHits.append($0.temperatureCelsius) }
+        weatherCtx.mockCapabilities.simulateWeather(warm)
+        weatherCtx.mockCapabilities.simulateWeather(cold)
+        weatherCtx.mockCapabilities.simulateWeather(.init(
             locationName: "Current Location", temperatureCelsius: 1.0,
             conditionSymbol: "snow", conditionSummary: "Snow",
             updatedAt: Date(timeIntervalSince1970: 700)
         ))
         #expect(coldHits == [2.0])
-        #expect(netServices.workspace.weather.temperatureCelsius == 1.0)
-        #expect(netServices.workspace.weather.temperatureFahrenheit == 33.8)
+        #expect(weatherServices.workspace.weather.temperatureCelsius == 1.0)
+        #expect(weatherServices.workspace.weather.temperatureFahrenheit == 33.8)
 
+        netCtx.mockCapabilities.simulateWeather(warm)
+        #expect(netServices.weatherConditions.current == nil)
         sysCtx.mockCapabilities.simulateWeather(warm)
-        #expect(sysServices.weatherConditions.temperatureCelsius == 22.0)
+        #expect(sysServices.weatherConditions.current == nil)
+        weatherCtx.mockCapabilities.simulateWeather(warm)
+        #expect(weatherServices.weatherConditions.temperatureCelsius == 22.0)
 
         noneCtx.mockCapabilities.simulateWeather(warm)
         #expect(noneServices.workspace.weather.current == nil)
@@ -1067,6 +1074,7 @@ struct SystemServicesTests {
             _ = try await services.power.withSleepAssertion(id: "rel-fail", mode: .system, reason: "Sync") { 42 }
         }
         mock.backing.onReleaseSleepAssertion = nil
+        #expect(services.power.activeSleepAssertion?.assertionID == "rel-fail")
 
         // allowSleep checks permission declaration before input validation.
         let (_, noSleep) = makeServices(permissions: [.ipc])

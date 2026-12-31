@@ -16,7 +16,7 @@ public extension MacHooServices {
     /// Exposes typed Focus mode state and activation transitions (`.focus`).
     var focusMode: MacHooFocus { MacHooFocus(services: self) }
 
-    /// Exposes typed weather snapshots and temperature threshold crossings (`.network` or `.systemEvents`).
+    /// Exposes cached weather and temperature threshold crossings with the weather grant.
     var weatherConditions: MacHooWeather { MacHooWeather(services: self) }
 
     /// Exposes typed upcoming calendar snapshots and deterministic time-window queries (`.calendar`).
@@ -46,7 +46,7 @@ public struct MacHooWorkspace {
     /// Typed Focus / Do Not Disturb observation (`.focus`).
     public var focus: MacHooFocus { MacHooFocus(services: services) }
 
-    /// Typed weather observation (`.network` or `.systemEvents`).
+    /// Weather observations require explicit access to the configured location.
     public var weather: MacHooWeather { MacHooWeather(services: services) }
 
     /// Typed calendar summary observation and queries (`.calendar`).
@@ -635,8 +635,7 @@ public struct MacHooFocus {
 
 /// Provides declaration- and lifetime-scoped weather snapshots and temperature threshold streams.
 ///
-/// Because `PluginPermission` has no dedicated weather permission case, this service requires either
-/// `.network` or `.systemEvents` to be declared, matching host weather authorization policy.
+/// Access to cached location data is independent of general system events and outbound networking.
 @MainActor
 public struct MacHooWeather {
 
@@ -644,15 +643,14 @@ public struct MacHooWeather {
 
     let services: MacHooServices
 
-    private static let requiredPermissions: [PluginPermission] = [.network, .systemEvents]
     private var provider: any WeatherCapability { services.context.capabilities.weather }
 
-    /// Exposes the guarded weather snapshot state (`.network` or `.systemEvents`).
+    /// Exposes the guarded weather snapshot state.
     public var state: MacHooState<WeatherSnapshot?> {
 
         let weather = provider
         return services.guardedOptionalSignalState(
-            requiringAny: Self.requiredPermissions,
+            requiring: .weather,
             current: { weather.currentWeather },
             events: weather.onWeatherChanged
         )

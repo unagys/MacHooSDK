@@ -210,6 +210,171 @@ struct ServicesTests {
 
     }
 
+    @Test func liveGrantsCancelOnlyTheRevokedService() async throws {
+
+        let dir = URL(fileURLWithPath: "/tmp/mh-\(UUID().uuidString)")
+        let socket = dir.appending(path: "test.sock")
+        let server = MacHooIPCServer(socketURL: socket)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        server.resolvePermissions = { _ in [.ipc, .systemEvents, .mediaRead, .weather] }
+        try server.start()
+        var reports: [MacHooPermissionStatus] = []
+        var samples: [Int] = []
+        var tracks: [String] = []
+        let plugin = MacHooFeature(manifest: manifest) { services in
+
+            #expect(services.status(for: .weather) == .undeclared)
+            #expect(services.status(for: .systemEvents) == .granted)
+            services.permission(.systemEvents).observe { reports.append($0) }
+            services.battery.changes.connect { if let reading = $0 { samples.append(reading.percentage) } }
+            services.music.trackChanged.connect { tracks.append($0.title) }
+
+        }
+        let runner = MacHooOutOfProcessRunner(plugin: plugin, socketURL: socket)
+        try await runner.start()
+        let services = try #require(plugin.services)
+        let clients = server.connectedPlugins
+        #expect(clients.first?.grantedPermissions == [.ipc, .systemEvents, .mediaRead])
+        #expect(clients.first?.protocolVersion == .current)
+        #expect(reports == [.granted])
+        let battery = services.battery
+        server.broadcastEvent(try .encode(kind: .batteryChanged, value: SystemBatterySnapshot(
+            percentage: 55, isCharging: false
+        )))
+        try await until { samples == [55] }
+        #expect(battery.current?.percentage == 55)
+        let waiting = Task { try await battery.changes.wait(timeout: .seconds(3)) }
+        try await until { services.lifetime.subscriptionCount == 4 }
+        #expect(server.setGrantedPermissions([.ipc, .mediaRead], for: manifest.id))
+        try await until { reports == [.granted, .denied] }
+        await #expect(throws: CancellationError.self) { _ = try await waiting.value }
+        #expect(throws: MacHooServiceError.denied(.systemEvents)) { try services.require(.systemEvents) }
+        #expect(runner.capabilities.battery == nil)
+        #expect(battery.current == nil)
+        #expect(runner.capabilities.onBatteryChanged.listenerCount == 0)
+        #expect(runner.capabilities.onPlaybackChanged.listenerCount == 1)
+        server.broadcastEvent(try .encode(kind: .batteryChanged, value: SystemBatterySnapshot(
+            percentage: 16, isCharging: false
+        )))
+        server.broadcastEvent(try .encode(kind: .mediaPlayback, value: MediaPlaybackSnapshot(
+            isPlaying: false, title: "Next", artist: "Test", trackID: "two"
+        )))
+        try await until { tracks == ["Next"] }
+        #expect(samples == [55])
+        #expect(runner.capabilities.battery == nil)
+        #expect(server.setGrantedPermissions([.ipc, .systemEvents], for: manifest.id))
+        try await until { reports == [.granted, .denied, .granted] }
+        #expect(runner.capabilities.currentPlayback == nil)
+        #expect(runner.capabilities.onPlaybackChanged.listenerCount == 0)
+        services.power.battery.changes.connect { if let reading = $0 { samples.append(reading.percentage) } }
+        server.broadcastEvent(try .encode(kind: .batteryChanged, value: SystemBatterySnapshot(
+            percentage: 40, isCharging: true
+        )))
+        try await until { samples == [55, 40] }
+        #expect(battery.current == nil)
+        #expect(services.battery.current?.percentage == 40)
+        await runner.stop()
+        #expect(services.status(for: .systemEvents) == .inactive)
+        #expect(services.lifetime.subscriptionCount == 0)
+        #expect(runner.capabilities.permissionReport?.changes.listenerCount == 0)
+
+    }
+
+    @Test func revokedStreamsDiscardDebounceAndSuspendedResults() async throws {
+
+        let context = MockHostContext(pluginID: manifest.id)
+        let mock = context.mockCapabilities
+        let services = MacHooServices(context: context, permissions: [.systemEvents, .sleepAssertion, .windowControl])
+        #expect(services.status(for: .systemEvents) == .unknown)
+        mock.simulatePermissions(services.permissions)
+        let clock = MockClock()
+        var outputs: [Int] = []
+        let initial = services.power.battery
+        initial.changes.debounce(.seconds(1), clock: clock.eventClock).connect {
+
+            if let record = $0 { outputs.append(record.percentage) }
+
+        }
+        mock.simulateBattery(.init(percentage: 97, isCharging: true))
+        #expect(clock.pendingCount == 1)
+        mock.simulatePermissions([.sleepAssertion, .windowControl])
+        #expect(clock.pendingCount == 0)
+        mock.simulatePermissions(services.permissions)
+        mock.simulateBattery(.init(percentage: 42, isCharging: true))
+        #expect(initial.current == nil)
+        #expect(services.battery.current?.percentage == 42)
+        clock.advance(by: 2)
+        #expect(outputs == [])
+
+        mock.backing.onAcquireSleepAssertion = { [weak mock] _ in
+
+            mock?.simulatePermissions([.systemEvents, .windowControl])
+
+        }
+        await #expect(throws: MacHooServiceError.denied(.sleepAssertion)) {
+
+            try await services.power.preventSleep(id: "revoked", reason: "Tests")
+
+        }
+        #expect(mock.backing.activeAssertion == nil)
+        mock.simulatePermissions(services.permissions)
+        mock.backing.onAcquireSleepAssertion = { [weak mock] _ in
+
+            mock?.simulatePermissions([])
+            mock?.simulatePermissions([.systemEvents, .sleepAssertion, .windowControl])
+
+        }
+        await #expect(throws: MacHooServiceError.inactive) {
+
+            try await services.power.preventSleep(id: "replaced", reason: "Tests")
+
+        }
+        #expect(mock.backing.activeAssertion == nil)
+        services.lifetime.disconnect()
+
+    }
+
+    @Test func scopedHandoffDoesNotAuthorizeOtherSurfaces() async throws {
+
+        let context = MockHostContext(pluginID: manifest.id)
+        let mock = context.mockCapabilities
+        let services = MacHooServices(
+            context: context, permissions: [.floatingPopover, .mediaRead, .surfaceOverride, .menuBarExtra]
+        )
+        mock.backing.pushPermissions([.floatingPopover, .mediaRead, .menuBarExtra], playerHandoff: true)
+        #expect(services.status(for: .surfaceOverride) == .denied)
+        #expect(services.permitsPlayerHandoff)
+        try await services.show(
+            .floatingPopover, id: "player", title: "Music", node: .text(value: "Player"),
+            handoff: .init(domain: "floatingMediaPlayer")
+        )
+        for invalidPolicy in ["airdrop", "floatingMediaPlayer"] {
+
+            await #expect(throws: MacHooServiceError.denied(.surfaceOverride)) {
+
+                try await services.show(
+                    .floatingPopover, id: "invalid", title: "Other", node: .text(value: "Other"),
+                    handoff: .init(domain: invalidPolicy, preserveAuxiliaryHostSurfaces: invalidPolicy != "floatingMediaPlayer")
+                )
+
+            }
+
+        }
+        await #expect(throws: MacHooServiceError.denied(.surfaceOverride)) {
+
+            try await services.show(
+                .menuBarExtra, id: "menu", title: "Music", node: .text(value: "Menu"),
+                handoff: .init(domain: "floatingMediaPlayer")
+            )
+
+        }
+        #expect(mock.publishedSurfaces.map(\.surfaceID) == ["player"])
+        mock.backing.pushPermissions([.floatingPopover], playerHandoff: true)
+        #expect(!services.permitsPlayerHandoff)
+        services.lifetime.disconnect()
+
+    }
+
     @Test func disconnectDuringActivationCancelsWait() async throws {
 
         let dir = URL(fileURLWithPath: "/tmp/mh-\(UUID().uuidString)")

@@ -630,25 +630,22 @@ extension MacHooServices {
     func requireAny(_ required: [PluginPermission]) throws {
 
         guard lifetime.active else { throw MacHooServiceError.inactive }
+        var denied: PluginPermission?
         for permission in required {
 
             if (try? require(permission)) != nil { return }
+            if status(for: permission) == .denied { denied = permission }
 
         }
+        if let denied { throw MacHooServiceError.denied(denied) }
         guard let primary = required.first else { throw MacHooServiceError.unavailable }
         throw MacHooServiceError.undeclared(primary)
 
     }
 
-    func hasDeclared(_ permission: PluginPermission) -> Bool {
+    func canRequest(_ permission: PluginPermission) -> Bool {
 
         (try? require(permission)) != nil
-
-    }
-
-    func hasAnyDeclared(_ required: [PluginPermission]) -> Bool {
-
-        (try? requireAny(required)) != nil
 
     }
 
@@ -657,18 +654,8 @@ extension MacHooServices {
         from source: MacHooSignal<Value>
     ) -> MacHooEvents<Value> {
 
-        guard hasDeclared(permission) else { return .inert }
-        return lifetime.shared(source)
-
-    }
-
-    func guardedEvents<Value: Sendable>(
-        requiringAny required: [PluginPermission],
-        from source: MacHooSignal<Value>
-    ) -> MacHooEvents<Value> {
-
-        guard hasAnyDeclared(required) else { return .inert }
-        return lifetime.shared(source)
+        guard canRequest(permission) else { return .inert }
+        return lifetime.domain(permission).shared(source)
 
     }
 
@@ -681,8 +668,8 @@ extension MacHooServices {
 
         let guarded = guardedEvents(requiring: permission, from: source)
         return MacHooState(
-            current: { [weak self] in
-                guard let self, self.hasDeclared(permission) else { return fallback }
+            current: { [weak scope = guarded.owner] in
+                guard scope?.active == true else { return fallback }
                 return readValue()
             },
             events: guarded
@@ -698,8 +685,8 @@ extension MacHooServices {
 
         let guarded = guardedEvents(requiring: permission, from: source).map { Optional.some($0) }
         return MacHooState(
-            current: { [weak self] in
-                guard let self, self.hasDeclared(permission) else { return nil }
+            current: { [weak scope = guarded.owner] in
+                guard scope?.active == true else { return nil }
                 return readValue()
             },
             events: guarded
@@ -715,25 +702,8 @@ extension MacHooServices {
 
         let guarded = guardedEvents(requiring: permission, from: source)
         return MacHooState(
-            current: { [weak self] in
-                guard let self, self.hasDeclared(permission) else { return nil }
-                return readValue()
-            },
-            events: guarded
-        )
-
-    }
-
-    func guardedOptionalSignalState<Value: Sendable & Equatable>(
-        requiringAny required: [PluginPermission],
-        current readValue: @escaping @MainActor () -> Value?,
-        events source: MacHooSignal<Value?>
-    ) -> MacHooState<Value?> {
-
-        let guarded = guardedEvents(requiringAny: required, from: source)
-        return MacHooState(
-            current: { [weak self] in
-                guard let self, self.hasAnyDeclared(required) else { return nil }
+            current: { [weak scope = guarded.owner] in
+                guard scope?.active == true else { return nil }
                 return readValue()
             },
             events: guarded
@@ -748,9 +718,11 @@ extension MacHooServices {
 
         try require(permission)
         try Task.checkCancellation()
+        let scope = lifetime.domain(permission)
         let result = try await operation()
         try Task.checkCancellation()
-        guard lifetime.active else { throw MacHooServiceError.inactive }
+        try require(permission)
+        guard scope.active else { throw MacHooServiceError.inactive }
         return result
 
     }
@@ -838,8 +810,8 @@ public struct MacHooPower {
         let events   = services.guardedEvents(requiring: .systemEvents, from: provider.onCapsLockChanged)
             .map { Optional.some($0.isEnabled) }
         return MacHooState(
-            current: { [weak services] in
-                guard let services, services.hasDeclared(.systemEvents) else { return nil }
+            current: { [weak scope = events.owner] in
+                guard scope?.active == true else { return nil }
                 return provider.isCapsLockEnabled
             },
             events: events
@@ -883,7 +855,7 @@ public struct MacHooPower {
     /// Returns the currently held sleep assertion when active and `.sleepAssertion` is declared, or `nil`.
     public var activeSleepAssertion: SleepAssertionState? {
 
-        guard services.hasDeclared(.sleepAssertion) else { return nil }
+        guard services.canRequest(.sleepAssertion) else { return nil }
         return sleepProvider.activeAssertion
 
     }
@@ -931,18 +903,20 @@ public struct MacHooPower {
 
         let state    = SleepAssertionState(assertionID: trimmedID, mode: mode, reason: trimmedReason, expiresAt: expiresAt)
         let provider = sleepProvider
+        let scope = services.lifetime.domain(.sleepAssertion)
         try await provider.acquireAssertion(state)
 
-        // Release immediately if cancellation or deactivation raced with the suspended acquire call.
-        if Task.isCancelled {
+        // Revocation releases the lease in the host. Never release an identically named successor.
+        if !scope.active && services.lifetime.active {
 
-            try? await provider.releaseAssertion(id: trimmedID)
-            throw CancellationError()
+            try services.require(.sleepAssertion)
+            throw MacHooServiceError.inactive
 
         }
-        guard services.lifetime.active else {
+        if Task.isCancelled || !services.lifetime.active {
 
             try? await provider.releaseAssertion(id: trimmedID)
+            try Task.checkCancellation()
             throw MacHooServiceError.inactive
 
         }
@@ -1001,6 +975,7 @@ public struct MacHooPower {
         try await preventSleep(id: id, mode: mode, reason: reason, expiresAt: expiresAt)
         let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
         let provider  = sleepProvider
+        let scope     = services.lifetime.domain(.sleepAssertion)
 
         let value: Result
         do {
@@ -1009,27 +984,26 @@ public struct MacHooPower {
 
         } catch {
 
-            try? await provider.releaseAssertion(id: trimmedID)
+            if scope.active || !services.lifetime.active { try? await provider.releaseAssertion(id: trimmedID) }
             throw error
 
         }
 
-        if Task.isCancelled {
+        if !scope.active && services.lifetime.active {
 
-            try? await provider.releaseAssertion(id: trimmedID)
-            throw CancellationError()
+            try services.require(.sleepAssertion)
+            throw MacHooServiceError.inactive
 
         }
-        guard services.lifetime.active else {
+        if Task.isCancelled || !services.lifetime.active {
 
             try? await provider.releaseAssertion(id: trimmedID)
+            try Task.checkCancellation()
             throw MacHooServiceError.inactive
 
         }
 
-        try await provider.releaseAssertion(id: trimmedID)
-        try Task.checkCancellation()
-        guard services.lifetime.active else { throw MacHooServiceError.inactive }
+        try await allowSleep(id: trimmedID)
         return value
 
     }

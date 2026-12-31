@@ -932,6 +932,9 @@ public extension HapticsCapability {
 @MainActor
 public protocol HostCapabilities: AnyObject {
 
+    /// The host's last permission report, when negotiated by this session.
+    var permissionReport: MacHooPermissionReport? { get }
+
     /// The multiplexed system events capability.
     var system: any SystemEventsCapability { get }
 
@@ -1021,6 +1024,8 @@ public protocol HostCapabilities: AnyObject {
 // MARK: - HostCapabilities Defaults
 
 public extension HostCapabilities {
+
+    var permissionReport: MacHooPermissionReport? { nil }
 
     // Default v1.1+ and v2.0 capabilities to the shared no-op instance so existing host conformers
     // stay source-compatible without writing empty stub implementations.
@@ -1125,6 +1130,8 @@ public final class DefaultHostCapabilities:
     /// Returns `self` as `SystemEventsCapability`.
     public var system: any SystemEventsCapability { self }
 
+    public let permissionReport: MacHooPermissionReport? = MacHooPermissionReport()
+
     /// Returns `self` as `NotificationBridgeCapability`.
     public var notifications: any NotificationBridgeCapability { self }
 
@@ -1211,8 +1218,45 @@ public final class DefaultHostCapabilities:
     /// The latest observed Caps Lock state, or `nil` if unobserved.
     public private(set) var isCapsLockEnabled: Bool?
 
+    /// Applies an authoritative decision before the next snapshot or action is delivered.
+    public func pushPermissions(_ granted: Set<PluginPermission>, playerHandoff: Bool = false) {
+
+        if !granted.contains(.systemEvents) {
+
+            isCapsLockEnabled = nil
+            isScreenLocked = false
+            isDisplayAsleep = false
+            battery = nil
+
+        }
+        if !granted.contains(.mediaRead) { currentPlayback = nil }
+        if !granted.contains(.mediaLyrics) { currentLyrics = nil }
+        if !granted.contains(.devices) { connectedDevices = [] }
+        if !granted.contains(.weather) { currentWeather = nil }
+        if !granted.contains(.vpn) { currentVPN = nil }
+        if !granted.contains(.network) { currentNetwork = nil }
+        if !granted.contains(.sleepAssertion) {
+
+            assertionRevision &+= 1
+            activeAssertion = nil
+
+        }
+        if !granted.contains(.overlay) { activeOverlays = [] }
+        if !granted.contains(.clipboard) { latestEntry = nil }
+        if !granted.contains(.activeApp) { currentApp = nil }
+        if !granted.contains(.systemStats) { currentStats = nil }
+        if !granted.contains(.calendar) { upcomingEvents = [] }
+        if !granted.contains(.focus) { currentFocus = nil }
+        if !granted.contains(.audioDevice) { currentOutput = nil }
+        permissionReport?.replace(granted, playerHandoff: playerHandoff && granted.contains(.mediaRead))
+
+    }
+
     /// Never transfer a previous connection's observations to a new authorization context.
     func invalidateSession() {
+
+        permissionReport?.reset()
+        assertionRevision &+= 1
 
         isCapsLockEnabled = nil
         isScreenLocked = false
@@ -1405,6 +1449,7 @@ public final class DefaultHostCapabilities:
 
     /// The currently active stay-awake sleep assertion, or `nil` when none is held.
     public private(set) var activeAssertion: SleepAssertionState?
+    private var assertionRevision: UInt64 = 0
 
     /// The hook invoked by `acquireAssertion(_:)`.
     public var onAcquireSleepAssertion: (@MainActor (SleepAssertionState) async throws -> Void)?
@@ -1889,12 +1934,10 @@ public final class DefaultHostCapabilities:
     /// - Throws: Any error thrown by `onAcquireSleepAssertion`.
     public func acquireAssertion(_ state: SleepAssertionState) async throws {
 
-        activeAssertion = state
-        if let onAcquireSleepAssertion {
-
-            try await onAcquireSleepAssertion(state)
-
-        }
+        assertionRevision &+= 1
+        let revision = assertionRevision
+        try await onAcquireSleepAssertion?(state)
+        if assertionRevision == revision { activeAssertion = state }
 
     }
 
@@ -1905,14 +1948,13 @@ public final class DefaultHostCapabilities:
     /// - Throws: Any error thrown by `onReleaseSleepAssertion`.
     public func releaseAssertion(id assertionID: String) async throws {
 
-        if activeAssertion?.assertionID == assertionID {
+        let matches = activeAssertion?.assertionID == assertionID
+        if matches { assertionRevision &+= 1 }
+        let revision = assertionRevision
+        try await onReleaseSleepAssertion?(assertionID)
+        if matches, assertionRevision == revision {
 
             activeAssertion = nil
-
-        }
-        if let onReleaseSleepAssertion {
-
-            try await onReleaseSleepAssertion(assertionID)
 
         }
 
