@@ -927,6 +927,9 @@ public struct WeatherSnapshot: Sendable, Hashable, Codable {
     /// The timestamp when the weather reading was refreshed.
     public let updatedAt: Date
 
+    /// Optional details from the same location and observation. Older hosts send current conditions only.
+    public let forecast: WeatherForecast?
+
     // MARK: - Lifecycle
 
     /// Creates a weather snapshot.
@@ -945,11 +948,47 @@ public struct WeatherSnapshot: Sendable, Hashable, Codable {
         updatedAt: Date = Date()
     ) {
 
+        self.init(
+            locationName: locationName, temperatureCelsius: temperatureCelsius, conditionSymbol: conditionSymbol,
+            conditionSummary: conditionSummary, updatedAt: updatedAt, forecast: nil
+        )
+
+    }
+
+    /// Creates a snapshot with optional forecast details. Invalid details are omitted as a unit.
+    /// Use `WeatherForecast.validate()` first when a diagnostic is required.
+    public init(
+        locationName: String,
+        temperatureCelsius: Double,
+        conditionSymbol: String,
+        conditionSummary: String,
+        updatedAt: Date = Date(),
+        forecast: WeatherForecast?
+    ) {
+
         self.locationName       = locationName
         self.temperatureCelsius = temperatureCelsius
         self.conditionSymbol    = conditionSymbol
         self.conditionSummary   = conditionSummary
         self.updatedAt          = updatedAt
+        self.forecast           = forecast.flatMap { value in
+
+            (try? value.validate()) == nil ? nil : value
+
+        }
+
+    }
+
+    /// Accepts legacy snapshots. An incompatible optional section must not retain a previous location.
+    public init(from decoder: any Decoder) throws {
+
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        locationName       = try fields.decode(String.self, forKey: .locationName)
+        temperatureCelsius = try fields.decode(Double.self, forKey: .temperatureCelsius)
+        conditionSymbol    = try fields.decode(String.self, forKey: .conditionSymbol)
+        conditionSummary   = try fields.decode(String.self, forKey: .conditionSummary)
+        updatedAt          = try fields.decode(Date.self, forKey: .updatedAt)
+        forecast           = try? fields.decodeIfPresent(WeatherForecast.self, forKey: .forecast)
 
     }
 

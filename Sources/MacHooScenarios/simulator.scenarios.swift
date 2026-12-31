@@ -310,7 +310,7 @@ public enum SimulatorScenarioCatalog {
             id: "weather",
             title: "Cached Weather Snapshot",
             category: .desktop,
-            summary: "Broadcasts a deterministic synthetic WeatherSnapshot for location, condition, symbol, and temperature bindings.",
+            summary: "Delivers current conditions, one hourly forecast and a daily range for a simulated location.",
             eventKinds: [.weather]
         ),
         SimulatorScenarioDescriptor(
@@ -644,7 +644,20 @@ public enum SimulatorScenarioCatalog {
                 temperatureCelsius: 20.0,
                 conditionSymbol: "sun.max.fill",
                 conditionSummary: "Clear",
-                updatedAt: referenceDate
+                updatedAt: referenceDate,
+                forecast: WeatherForecast(
+                    timeZoneIdentifier: "America/Los_Angeles",
+                    expiresAt: referenceDate.addingTimeInterval(3_600),
+                    highCelsius: 23, lowCelsius: 12,
+                    hourly: [.init(
+                        date: referenceDate.addingTimeInterval(3_600),
+                        temperatureCelsius: 19, conditionSymbol: "sun.max.fill", precipitationChancePercent: 5
+                    )],
+                    daily: [.init(
+                        date: referenceDate.addingTimeInterval(-16 * 3_600),
+                        lowCelsius: 12, highCelsius: 23, conditionSymbol: "sun.max.fill"
+                    )]
+                )
             )
             return [try makeStep(kind: .weather, label: "weather.clear", value: weather)]
 

@@ -52,6 +52,10 @@ Every message is a single compact UTF-8 JSON object terminated by `\n` (NDJSON) 
 - `targetPluginID`: optional reverse-DNS target (`null`/omitted for broadcast).
 - `data`: **base64-encoded UTF-8 JSON bytes** of the typed event payload (matching Swift `JSONEncoder` default `Data` encoding).
 
+The `weather` event is a nullable `WeatherSnapshot`. The additive [forecast field](weather.md)
+requires a weather grant. Hosts must omit it for legacy clients authorized for current conditions
+only. The existing event name, date encoding and current-condition keys are unchanged.
+
 When a host reports grants, it sends a targeted `host.event` with `kind: "permissionsChanged"`, `targetPluginID: "<pluginID>"`, and `data` decoding to:
 
 ```json
