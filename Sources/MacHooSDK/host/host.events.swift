@@ -19,7 +19,7 @@ public final class MacHooLifetime {
 
     func track(_ report: MacHooPermissionReport?) {
 
-        permissionToken = report?.changes.connect { [weak self] allowed in
+        permissionToken = report?.lifetimeChanges.connect { [weak self] allowed in
 
             guard let self else { return }
             for permission in domains.keys.filter({ !allowed.contains($0) }) {
@@ -104,7 +104,7 @@ private final class EventRelay<Value: Sendable> {
 
     init(_ source: MacHooSignal<Value>) {
 
-        connection = source.connect { [weak events] value in events?.emit(value) }
+        connection = source.forward(to: events)
 
     }
 

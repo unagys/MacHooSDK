@@ -210,6 +210,162 @@ struct ServicesTests {
 
     }
 
+    @Test func rawObserversClearOnceAfterAnEffectiveRevocation() {
+
+        let host = DefaultHostCapabilities()
+        let all: Set<PluginPermission> = [.mediaRead, .mediaLyrics, .weather, .vpn, .devices, .calendar]
+        host.pushPermissions(all)
+        host.pushMediaPlayback(.init(isPlaying: true, title: "Track", artist: "Test", trackID: "track"))
+        host.pushMediaLyrics(.init(trackID: "track", lines: [], hasRomanization: false))
+        host.pushConnectedDevices([.init(id: "test", name: "Device", kind: "headphones", batteryPercentage: 70)])
+        host.pushWeather(.init(
+            locationName: "Location", temperatureCelsius: 2, conditionSymbol: "cloud",
+            conditionSummary: "Cloudy", updatedAt: Date()
+        ))
+        host.pushVPN(.init(id: "test", name: "VPN", state: .connected, serverAddress: nil))
+        host.pushCalendarEvents([.init(
+            id: "test", title: "Event", startDate: .now, endDate: Date().addingTimeInterval(60),
+            isAllDay: false, meetingURL: nil
+        )])
+        var cleared: [PluginPermission] = []
+        let tokens = [
+            host.onPlaybackChanged.connect { if $0 == nil { cleared.append(.mediaRead) } },
+            host.onLyricsChanged.connect { if $0 == nil { cleared.append(.mediaLyrics) } },
+            host.onWeatherChanged.connect { if $0 == nil { cleared.append(.weather) } },
+            host.onVPNChanged.connect { if $0 == nil { cleared.append(.vpn) } },
+            host.onDevicesChanged.connect { if $0.isEmpty { cleared.append(.devices) } },
+            host.onEventsChanged.connect { if $0.isEmpty { cleared.append(.calendar) } }
+        ]
+        defer { tokens.forEach { $0.disconnect() } }
+        host.pushPermissions([.mediaRead])
+        #expect(host.currentPlayback?.title == "Track")
+        #expect(Set(cleared) == all.subtracting([.mediaRead]))
+        host.pushPermissions([])
+        host.pushPermissions([])
+        host.pushPermissions(all)
+        #expect(Set(cleared) == all)
+        #expect(cleared.count == all.count)
+        #expect(host.currentPlayback == nil)
+
+    }
+
+    @Test func revocationDuringRawDeliveryCannotRestoreAnEarlierTrack() {
+
+        let host = DefaultHostCapabilities()
+        host.pushPermissions([.mediaRead])
+        var visible: [String?] = []
+        let first = host.onPlaybackChanged.connect { [weak host] sample in
+
+            if sample?.title == "Old" { host?.pushPermissions([]) }
+
+        }
+        let second = host.onPlaybackChanged.connect { visible.append($0?.title) }
+        defer { first.disconnect(); second.disconnect() }
+        host.pushMediaPlayback(.init(isPlaying: true, title: "Old", artist: "Test", trackID: "old"))
+        #expect(visible == [nil])
+        #expect(host.currentPlayback == nil)
+        host.pushPermissions([.mediaRead])
+        host.pushMediaPlayback(.init(isPlaying: true, title: "Fresh", artist: "Test", trackID: "new"))
+        #expect(visible == [nil, "Fresh"])
+
+    }
+
+    @Test func regrantDuringPermissionDeliveryKeepsTheFreshSnapshot() {
+
+        let host = DefaultHostCapabilities()
+        host.pushPermissions([.mediaRead])
+        var visible: [String?] = []
+        var grants: [Set<PluginPermission>] = []
+        let regrant = host.permissionReport?.changes.connect { [weak host] permissions in
+
+            guard !permissions.contains(.mediaRead) else { return }
+            host?.pushPermissions([.mediaRead])
+            host?.pushMediaPlayback(.init(isPlaying: true, title: "Fresh", artist: "Test", trackID: "new"))
+
+        }
+        let history = host.permissionReport?.changes.connect { grants.append($0) }
+        let first = host.onPlaybackChanged.connect { [weak host] sample in
+
+            if sample?.trackID == "old" { host?.pushPermissions([]) }
+
+        }
+        let second = host.onPlaybackChanged.connect { visible.append($0?.title) }
+        defer { regrant?.disconnect(); history?.disconnect(); first.disconnect(); second.disconnect() }
+        host.pushMediaPlayback(.init(isPlaying: true, title: "Old", artist: "Test", trackID: "old"))
+        #expect(grants == [[.mediaRead]])
+        #expect(visible == ["Fresh"])
+        #expect(host.currentPlayback?.trackID == "new")
+
+    }
+
+    @Test func revocationStopsNonOptionalDeliveryWithoutFabricatingABatterySample() {
+
+        let host = DefaultHostCapabilities()
+        host.pushPermissions([.systemEvents])
+        var readings: [Int] = []
+        let first = host.onBatteryChanged.connect { [weak host] sample in
+
+            if sample.percentage == 10 { host?.pushPermissions([]) }
+
+        }
+        let second = host.onBatteryChanged.connect { readings.append($0.percentage) }
+        defer { first.disconnect(); second.disconnect() }
+        host.pushBattery(.init(percentage: 10, isCharging: false))
+        #expect(readings.isEmpty)
+        #expect(host.battery == nil)
+        host.pushPermissions([.systemEvents])
+        host.pushBattery(.init(percentage: 42, isCharging: true))
+        #expect(readings == [42])
+
+    }
+
+    @Test func reentrantSnapshotSupersedesAnOlderSharedProjection() {
+
+        let context = MockHostContext(pluginID: manifest.id)
+        let host = context.mockCapabilities
+        host.simulatePermissions([.mediaRead])
+        let services = MacHooServices(context: context, permissions: manifest.requiredPermissions)
+        defer { services.lifetime.disconnect() }
+        var seen: [String?] = []
+        services.music.playbackChanged.connect { [weak host] track in
+
+            guard track?.trackID == "A" else { return }
+            host?.simulateMediaPlayback(.init(isPlaying: true, title: "Second", artist: "Artist", trackID: "B"))
+
+        }
+        services.music.trackChanged.connect { seen.append($0.trackID) }
+        host.simulateMediaPlayback(.init(isPlaying: true, title: "First", artist: "Artist", trackID: "A"))
+        #expect(seen == ["B"])
+        #expect(services.music.currentTrack?.trackID == "B")
+
+    }
+
+    @Test func reentrantGrantCannotReviveARevokedServiceSubscription() {
+
+        let context = MockHostContext(pluginID: manifest.id)
+        let host = context.mockCapabilities
+        host.simulatePermissions([.mediaRead])
+        let first = host.permissionReport?.changes.connect { [weak host] permissions in
+
+            if permissions.isEmpty { host?.simulatePermissions([.mediaRead]) }
+
+        }
+        defer { first?.disconnect() }
+        let services = MacHooServices(context: context, permissions: manifest.requiredPermissions)
+        defer { services.lifetime.disconnect() }
+        var old: [String?] = []
+        var fresh: [String?] = []
+        services.music.trackChanged.connect { old.append($0.trackID) }
+        host.simulatePermissions([])
+        #expect(services.status(for: .mediaRead) == .granted)
+        #expect(services.lifetime.subscriptionCount == 0)
+        services.music.trackChanged.connect { fresh.append($0.trackID) }
+        host.simulateMediaPlayback(.init(isPlaying: true, title: "New", artist: "Artist", trackID: "new"))
+        #expect(old.isEmpty)
+        #expect(fresh == ["new"])
+
+    }
+
     @Test func liveGrantsCancelOnlyTheRevokedService() async throws {
 
         let dir = URL(fileURLWithPath: "/tmp/mh-\(UUID().uuidString)")

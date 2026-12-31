@@ -19,6 +19,7 @@ public final class MacHooPermissionReport {
     /// Consent for the floating player alone never grants a general surface override.
     public private(set) var permitsPlayerHandoff = false
     public let changes = MacHooSignal<Set<PluginPermission>>()
+    let lifetimeChanges = MacHooSignal<Set<PluginPermission>>()
 
     public init() {}
 
@@ -27,12 +28,17 @@ public final class MacHooPermissionReport {
         guard permissions != granted || permitsPlayerHandoff != playerHandoff else { return }
         granted = permissions
         permitsPlayerHandoff = playerHandoff
-        changes.emit(permissions)
+        // Cancel the old scopes before any public callback can immediately regrant access.
+        lifetimeChanges.replaceSnapshot(permissions)
+        guard granted == permissions, permitsPlayerHandoff == playerHandoff else { return }
+        changes.replaceSnapshot(permissions)
 
     }
 
     func reset() {
 
+        lifetimeChanges.invalidateDelivery()
+        changes.invalidateDelivery()
         granted = nil
         permitsPlayerHandoff = false
 
