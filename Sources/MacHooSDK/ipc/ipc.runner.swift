@@ -23,8 +23,16 @@ public final class MacHooOutOfProcessRunner {
 
     private let reloadStateURL: URL?
     private let generation: UInt64
+    private let predecessor: UInt64?
     private var context: IPCPluginContext?
     private var isStarted = false
+    private var termination: AsyncStream<Bool>.Continuation?
+    private var isStarting = false
+    private var teardown: Task<Void, Never>?
+    private var pendingRestore: Data?
+    private var restored = false
+    private var pendingActions: [PluginAction] = []
+    private var actions: [UUID: Task<Void, Never>] = [:]
     private var pendingMediaCommands: [String: (CheckedContinuation<MediaCommandResult, any Error>, Task<Void, Never>)] = [:]
     private var pendingIntentInvocations: [String: (CheckedContinuation<ExtensionIntentResult, any Error>, Task<Void, Never>)] = [:]
 
@@ -38,6 +46,7 @@ public final class MacHooOutOfProcessRunner {
     ///   - reloadStateURL: An optional atomic state-handoff file path used across hot-reloads;
     ///     defaults to the path in `MacHooSDK.reloadStateEnvironmentKey` when present.
     ///   - generation: The monotonic hot-reload generation number; defaults to `MACHOO_RELOAD_GENERATION` or `1`.
+    ///   - predecessor: The last successfully activated generation, including across a failed replacement.
     ///   - storage: An optional custom storage backend; defaults to `UserDefaultsPluginStorage` scoped to `plugin`.
     public init(
         plugin: any MacHooPlugin,
@@ -45,6 +54,7 @@ public final class MacHooOutOfProcessRunner {
         reloadStateURL: URL? = ProcessInfo.processInfo.environment[MacHooSDK.reloadStateEnvironmentKey]
             .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) },
         generation: UInt64 = UInt64(ProcessInfo.processInfo.environment["MACHOO_RELOAD_GENERATION"] ?? "") ?? 1,
+        predecessor: UInt64? = UInt64(ProcessInfo.processInfo.environment["MACHOO_PREDECESSOR"] ?? ""),
         storage: (any PluginStorage)? = nil
     ) {
 
@@ -53,11 +63,42 @@ public final class MacHooOutOfProcessRunner {
         self.capabilities   = DefaultHostCapabilities()
         self.reloadStateURL = reloadStateURL
         self.generation     = generation
+        self.predecessor    = predecessor ?? (generation > 1 ? generation - 1 : nil)
         self.storage        = storage ?? UserDefaultsPluginStorage(pluginID: plugin.manifest.id)
 
     }
 
     // MARK: - Public API
+
+    /// Dedicated executable entry point. Waits without polling and hands off state on a development reload.
+    /// Use once from the main executable. It owns SIGUSR1, SIGINT and SIGTERM until the process exits.
+    public func runUntilStopped() async throws {
+
+        guard termination == nil, !isStarted, !isStarting else { throw MacHooServiceError.inactive }
+        let (events, continuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        termination = continuation
+        let sources = [SIGUSR1, SIGINT, SIGTERM].map { number in
+
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler { continuation.yield(number == SIGUSR1) }
+            source.resume()
+            return source
+
+        }
+        defer {
+
+            continuation.finish()
+            termination = nil
+            for source in sources { source.cancel() }
+
+        }
+        try await start()
+        var iterator = events.makeAsyncIterator()
+        let reload = await iterator.next() ?? false
+        await stop(preparingForReload: reload)
+
+    }
 
     /// Connects to the host socket, completes the wire handshake, activates `plugin`, and restores
     /// any pending hot-reload state.
@@ -68,7 +109,13 @@ public final class MacHooOutOfProcessRunner {
     ///   or `MacHooPlugin.activate(in:)` fails.
     public func start() async throws {
 
+        if let teardown { await teardown.value }
         guard !isStarted else { return }
+        guard !isStarting, context == nil else { throw MacHooServiceError.inactive }
+        isStarting = true
+        defer { isStarting = false }
+        pendingRestore = nil
+        restored = false
 
         let manifest = plugin.manifest
         try manifest.validate()
@@ -183,11 +230,13 @@ public final class MacHooOutOfProcessRunner {
         }
         capabilities.onPublishSurface = { [weak self] surface in
             try surface.validate()
-            try self?.client.send(MacHooWireMessage(payload: .surfaceUpsert(surface)))
+            guard let self else { throw MacHooServiceError.inactive }
+            try await self.accept(.init(payload: .surfaceUpsert(surface)))
         }
         capabilities.onPatchSurface = { [weak self] patch in
             try patch.validate()
-            try self?.client.send(MacHooWireMessage(payload: .surfacePatch(patch)))
+            guard let self else { throw MacHooServiceError.inactive }
+            try await self.accept(.init(payload: .surfacePatch(patch)))
         }
         capabilities.onDismissSurface = { [weak self] surfaceID, kind in
             try self?.client.send(
@@ -200,7 +249,8 @@ public final class MacHooOutOfProcessRunner {
         }
         capabilities.onSyncContributions = { [weak self] payload in
             try payload.validate()
-            try self?.client.send(MacHooWireMessage(payload: .contributionSync(payload)))
+            guard let self else { throw MacHooServiceError.inactive }
+            try await self.accept(.init(payload: .contributionSync(payload)))
         }
         capabilities.onSubmitMCPResult = { [weak self] result in
             try result.validate()
@@ -215,7 +265,8 @@ public final class MacHooOutOfProcessRunner {
         }
         capabilities.onRegisterHotkey = { [weak self] binding in
             try binding.validate()
-            try self?.sendCapabilityRequest(
+            guard let self else { throw MacHooServiceError.inactive }
+            _ = try await self.sendCapabilityRPC(
                 pluginID: pluginID,
                 action: "hotkey.register",
                 arguments: [
@@ -227,14 +278,16 @@ public final class MacHooOutOfProcessRunner {
             )
         }
         capabilities.onUnregisterHotkey = { [weak self] id in
-            try self?.sendCapabilityRequest(
+            guard let self else { throw MacHooServiceError.inactive }
+            _ = try await self.sendCapabilityRPC(
                 pluginID: pluginID,
                 action: "hotkey.unregister",
                 arguments: ["id": id]
             )
         }
         capabilities.onPerformWindowSnap = { [weak self] snap in
-            try self?.sendCapabilityRequest(
+            guard let self else { throw MacHooServiceError.inactive }
+            _ = try await self.sendCapabilityRPC(
                 pluginID: pluginID,
                 action: "window.snap",
                 arguments: ["action": snap.rawValue]
@@ -422,48 +475,93 @@ public final class MacHooOutOfProcessRunner {
         client.onMessage = { [weak self] message in
             self?.handleIncoming(message)
         }
-        client.onDisconnect = { [weak self] in
-            self?.failAllPendingCorrelations(reason: "Host IPC socket disconnected.")
+        client.connectionEnded = { [weak self] in
+
+            guard let self else { return }
+            termination?.finish()
+            failAllPendingCorrelations(reason: "Host IPC socket disconnected.")
+            cancelActions()
+            capabilities.invalidateSession()
+            // Activation itself can be suspended in a service wait. Release that wait before checking readiness.
+            (plugin as? MacHooFeature)?.services?.lifetime.disconnect()
+            guard isStarted else { return }
+            isStarted = false
+            teardown = Task { @MainActor [self] in
+
+                await plugin.deactivate()
+                context = nil
+                teardown = nil
+
+            }
+
         }
 
+        let permissions = manifest.requiredPermissions
+        var requested: [HostEventKind] = []
+        if permissions.contains(.systemEvents) { requested.append(.capsLockChanged) }
+        if permissions.contains(.vpn) { requested.append(.vpnChanged) }
+        if permissions.contains(.drives) { requested.append(.driveEvent) }
+        if permissions.contains(.network) { requested.append(.networkChanged) }
         let handshake = HandshakePayload(
             pluginID: manifest.id,
             clientName: manifest.name,
             clientVersion: manifest.version,
-            requestedPermissions: Array(manifest.requiredPermissions).sorted { $0.rawValue < $1.rawValue }
+            requestedPermissions: permissions.sorted { $0.rawValue < $1.rawValue },
+            additionalEvents: requested.isEmpty ? nil : requested
         )
-        try client.send(MacHooWireMessage(payload: .handshake(handshake)))
+        do {
 
-        try await plugin.activate(in: bridgeContext)
-        isStarted = true
+            try await accept(.init(payload: .handshake(handshake)))
+            try await plugin.activate(in: bridgeContext)
+            try Task.checkCancellation()
+            guard client.isConnected else { throw MacHooServiceError.inactive }
 
-        // Consume the handoff envelope on read so a future crash-restart never replays fossils from
-        // an older hot-reload cycle.
-        if let reloadStateURL,
-           let envelope = try PluginReloadStateStore.read(
-               from: reloadStateURL,
-               expectedPluginID: manifest.id,
-               consume: true
-           )
-        {
+            // Both the host and the supervisor may carry the same bytes. Restore once, after activation.
+            if let reloadStateURL, let envelope = try PluginReloadStateStore.read(
+                from: reloadStateURL, expectedPluginID: manifest.id, consume: false
+            ) {
 
-            await plugin.restoreReloadState(envelope.payload, in: bridgeContext)
+                guard acceptsState(generation: envelope.generation) else {
+
+                    throw MacHooError.reloadStateInvalid(reason: "Reload state belongs to a different generation.")
+
+                }
+                pendingRestore = envelope.payload
+                try FileManager.default.removeItem(at: reloadStateURL)
+
+            }
+            if let pendingRestore {
+
+                restored = true
+                self.pendingRestore = nil
+                await plugin.restoreReloadState(pendingRestore, in: bridgeContext)
+
+            }
+            try await accept(.init(payload: .reloadNotice(.init(
+                pluginID: manifest.id, phase: .ready, generation: generation
+            ))))
+            try Task.checkCancellation()
+            guard client.isConnected else { throw MacHooServiceError.inactive }
+            if let path = ProcessInfo.processInfo.environment["MACHOO_READY_FILE"], !path.isEmpty {
+
+                try Data(String(generation).utf8).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+
+            }
+            isStarted = true
+            let buffered = pendingActions
+            pendingActions.removeAll()
+            for action in buffered { dispatch(action, in: bridgeContext) }
+
+        } catch {
+
+            cancelActions()
+            pendingRestore = nil
+            await plugin.deactivate()
+            client.disconnect()
+            context = nil
+            throw error
 
         }
-
-        // Only tell the host we are .ready after both activation and state restoration finish so
-        // its flicker-free reload grace window holds the previous visuals until replacements land.
-        try? client.send(
-            MacHooWireMessage(
-                payload: .reloadNotice(
-                    ReloadNoticePayload(
-                        pluginID: manifest.id,
-                        phase: .ready,
-                        generation: generation
-                    )
-                )
-            )
-        )
 
     }
 
@@ -474,6 +572,7 @@ public final class MacHooOutOfProcessRunner {
     ///   existing visuals during the grace period instead of dismissing them immediately.
     public func stop(preparingForReload: Bool = false) async {
 
+        if let teardown { await teardown.value }
         guard isStarted else {
 
             client.disconnect()
@@ -482,6 +581,7 @@ public final class MacHooOutOfProcessRunner {
         }
 
         isStarted = false
+        cancelActions()
         let pluginID = plugin.manifest.id
 
         // Order matters: snapshot state and arm the host's reload grace window BEFORE deactivate()
@@ -551,6 +651,20 @@ public final class MacHooOutOfProcessRunner {
     }
 
     // MARK: - Private Helpers
+
+    private func accept(_ message: MacHooWireMessage) async throws {
+
+        let response = try await client.sendRequest(message, timeoutSeconds: 5)
+        switch response.payload {
+
+        case .ack(let ack) where ack.accepted: return
+        case .error(let failure):
+            throw MacHooError.invalidWirePayload(reason: "\(failure.code.rawValue): \(failure.message)")
+        default: throw MacHooError.invalidWirePayload(reason: "Host did not accept the request.")
+
+        }
+
+    }
 
     private func sendCapabilityRequest(pluginID: String, action: String, arguments: [String: String]) throws {
 
@@ -866,27 +980,65 @@ public final class MacHooOutOfProcessRunner {
 
     }
 
+    private func cancelActions() {
+
+        pendingActions.removeAll()
+        for task in actions.values { task.cancel() }
+        actions.removeAll()
+
+    }
+
+    private func dispatch(_ action: PluginAction, in context: IPCPluginContext) {
+
+        let id = UUID()
+        actions[id] = Task { @MainActor [weak self] in
+
+            guard let self, !Task.isCancelled, self.context === context, isStarted else { return }
+            defer { actions[id] = nil }
+            try? await plugin.handleAction(action, in: context)
+
+        }
+
+    }
+
+    private func acceptsState(generation source: UInt64) -> Bool {
+
+        // A legacy supervisor may not provide generation metadata. The host authenticates its session.
+        guard let predecessor else { return ProcessInfo.processInfo.environment["MACHOO_RELOAD_GENERATION"] == nil }
+        return source == predecessor && source < generation
+
+    }
+
     private func handleIncoming(_ message: MacHooWireMessage) {
 
         switch message.payload {
         case .pluginAction(let payload):
             guard payload.pluginID == plugin.manifest.id, let context else { return }
             let action = payload.makeAction()
-            // Detach async action execution from the synchronous socket read loop so a slow plugin
-            // handler cannot backpressure incoming NDJSON frames.
-            Task { @MainActor in
-                try? await plugin.handleAction(action, in: context)
-            }
+            guard actions.count + pendingActions.count < 64 else { return }
+            if isStarted { dispatch(action, in: context) }
+            else if isStarting { pendingActions.append(action) }
 
         case .hostEvent(let event):
             applyHostEvent(event)
 
         case .reloadRestoreState(let saved):
-            guard saved.pluginID == plugin.manifest.id, let context else { return }
-            if let stateData = try? saved.decodedStateData() {
+            guard saved.pluginID == plugin.manifest.id, !restored, acceptsState(generation: saved.generation), let context,
+                let data = try? saved.decodedStateData() else { return }
+            if isStarting {
 
-                Task { @MainActor in
-                    await plugin.restoreReloadState(stateData, in: context)
+                pendingRestore = data
+
+            } else if isStarted {
+
+                restored = true
+                let id = UUID()
+                actions[id] = Task { @MainActor [weak self] in
+
+                    guard let self, !Task.isCancelled, self.context === context else { return }
+                    defer { actions[id] = nil }
+                    await plugin.restoreReloadState(data, in: context)
+
                 }
 
             }

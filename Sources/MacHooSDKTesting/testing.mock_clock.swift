@@ -1,4 +1,5 @@
 import Foundation
+import MacHooSDK
 
 /// Drives plugin timers, debounces, and auto-dismiss schedules deterministically without real wall-clock sleeps.
 @MainActor
@@ -31,6 +32,20 @@ public final class MockClock {
     public init(start: Date = Date(timeIntervalSince1970: 1_760_000_000)) {
 
         self.now = start
+
+    }
+
+    /// Drives the same scheduler used by scoped SDK events, without sleeping in tests.
+    public var eventClock: MacHooEventClock {
+
+        MacHooEventClock(now: { .seconds(self.now.timeIntervalSinceReferenceDate) }) { delay, action in
+
+            let parts = delay.components
+            let interval = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+            let cancel = self.schedule(after: interval, action: action)
+            return MacHooSubscription { cancel() }
+
+        }
 
     }
 

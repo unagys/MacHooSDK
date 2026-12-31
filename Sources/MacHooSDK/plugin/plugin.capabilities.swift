@@ -96,6 +96,10 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
 
     /// Permits subscribing to playback snapshots without transport control.
     case mediaRead
+    case drives
+    case vpn
+    case sleepAssertion
+    case haptics
 
     /// Requests a separate user decision before taking over a host surface.
     case surfaceOverride
@@ -225,6 +229,10 @@ public enum PluginPermission: String, CaseIterable, Sendable, Hashable, Codable,
         case .clipboard:     "Clipboard"
         case .calendar:      "Calendar"
         case .mediaRead:     "Media Playback"
+        case .drives:        "Mounted Drives"
+        case .vpn:           "VPN"
+        case .sleepAssertion: "Prevent Sleep"
+        case .haptics:       "Haptics"
         case .surfaceOverride: "Surface Handoff"
         case .mediaControl:  "Media Control"
         case .shortcuts:     "Keyboard Shortcuts"

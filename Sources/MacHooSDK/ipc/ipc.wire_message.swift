@@ -19,6 +19,9 @@ public struct HandshakePayload: Sendable, Hashable, Codable {
     /// The capability permissions requested by the external client.
     public let requestedPermissions: [PluginPermission]
 
+    /// Additional event channels understood by this client. The host separately checks live grants.
+    public let additionalEvents: [HostEventKind]?
+
     // MARK: - Lifecycle
 
     /// Creates a wire handshake payload.
@@ -32,13 +35,15 @@ public struct HandshakePayload: Sendable, Hashable, Codable {
         pluginID: String,
         clientName: String,
         clientVersion: String,
-        requestedPermissions: [PluginPermission] = [.ipc]
+        requestedPermissions: [PluginPermission] = [.ipc],
+        additionalEvents: [HostEventKind]? = nil
     ) {
 
         self.pluginID             = pluginID
         self.clientName           = clientName
         self.clientVersion        = clientVersion
         self.requestedPermissions = requestedPermissions
+        self.additionalEvents     = additionalEvents
 
     }
 
@@ -383,6 +388,20 @@ public struct WireErrorPayload: Sendable, Hashable, Codable {
 
 /// Discriminates host capability events pushed over IPC to connected out-of-process plugins.
 public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
+
+    /// Accept the historical host spelling while preserving the public wire value on encode.
+    public init(from decoder: any Decoder) throws {
+
+        let container = try decoder.singleValueContainer()
+        let name = try container.decode(String.self)
+        guard let kind = Self(rawValue: name == "weatherChanged" ? "weather" : name) else {
+
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown host event kind.")
+
+        }
+        self = kind
+
+    }
 
     /// Carries a `CapsLockEvent` payload.
     case capsLockChanged

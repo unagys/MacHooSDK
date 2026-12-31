@@ -1188,6 +1188,9 @@ public final class MacHooIPCClient {
     /// Invoked when the host closes the socket or an unrecoverable read error occurs.
     public var onDisconnect: (@MainActor () -> Void)?
 
+    // Runner cleanup must survive an application assigning its own public disconnect callback.
+    var connectionEnded: (@MainActor () -> Void)?
+
     /// Indicates whether the client currently holds an open connection to the host socket.
     public var isConnected: Bool { fd >= 0 }
 
@@ -1453,7 +1456,30 @@ public final class MacHooIPCClient {
         }
         let clampedSec = max(0.2, min(120.0, timeoutSeconds))
 
-        return try await withCheckedThrowingContinuation { continuation in
+        try Task.checkCancellation()
+        return try await withTaskCancellationHandler {
+
+            try await awaitReply(message, id: reqID, timeout: clampedSec)
+
+        } onCancel: {
+
+            Task { @MainActor [weak self] in
+
+                guard let (pending, timer) = self?.pendingRequests.removeValue(forKey: reqID) else { return }
+                timer.cancel()
+                pending.resume(throwing: CancellationError())
+
+            }
+
+        }
+
+    }
+
+    private func awaitReply(
+        _ message: MacHooWireMessage, id reqID: String, timeout clampedSec: Double
+    ) async throws -> MacHooWireMessage {
+
+        try await withCheckedThrowingContinuation { continuation in
 
             let timer = Task { @MainActor [weak self] in
                 try? await Task.sleep(
@@ -1494,6 +1520,8 @@ public final class MacHooIPCClient {
     /// Cancels active dispatch sources, closes the socket descriptor, and releases buffered bytes.
     public func disconnect() {
 
+        let wasConnected = isConnected
+        defer { if wasConnected { connectionEnded?() } }
         let pending = pendingRequests
         pendingRequests.removeAll()
         for (_, (continuation, timer)) in pending {

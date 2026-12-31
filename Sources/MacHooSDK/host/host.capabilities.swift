@@ -47,6 +47,13 @@ public final class MacHooSubscription {
 
     // MARK: - Public API
 
+    func onFinish(_ finish: @escaping @MainActor @Sendable () -> Void) {
+
+        guard let previous = onDisconnect else { finish(); return }
+        onDisconnect = { previous(); finish() }
+
+    }
+
     /// Cancels this subscription so no further callbacks begin for it.
     public func disconnect() {
 
@@ -785,13 +792,22 @@ public extension MediaCapability {
         switch request.action {
         case .playPause:
             try await sendTransportCommand(.playPause)
-            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+            return MediaCommandResult(
+                requestID: request.requestID, status: .timedOut,
+                reason: "Legacy transport did not provide confirmed readback."
+            )
         case .nextTrack:
             try await sendTransportCommand(.nextTrack)
-            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+            return MediaCommandResult(
+                requestID: request.requestID, status: .timedOut,
+                reason: "Legacy transport did not provide confirmed readback."
+            )
         case .previousTrack:
             try await sendTransportCommand(.previousTrack)
-            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+            return MediaCommandResult(
+                requestID: request.requestID, status: .timedOut,
+                reason: "Legacy transport did not provide confirmed readback."
+            )
         default:
             return MediaCommandResult(
                 requestID: request.requestID,
@@ -1194,6 +1210,30 @@ public final class DefaultHostCapabilities:
 
     /// The latest observed Caps Lock state, or `nil` if unobserved.
     public private(set) var isCapsLockEnabled: Bool?
+
+    /// Never transfer a previous connection's observations to a new authorization context.
+    func invalidateSession() {
+
+        isCapsLockEnabled = nil
+        isScreenLocked = false
+        isDisplayAsleep = false
+        battery = nil
+        currentPlayback = nil
+        currentLyrics = nil
+        connectedDevices = []
+        currentWeather = nil
+        currentVPN = nil
+        currentNetwork = nil
+        activeAssertion = nil
+        activeOverlays = []
+        latestEntry = nil
+        currentApp = nil
+        currentStats = nil
+        upcomingEvents = []
+        currentFocus = nil
+        currentOutput = nil
+
+    }
 
     /// Indicates whether the host session is currently locked.
     public private(set) var isScreenLocked = false
@@ -2036,13 +2076,22 @@ public final class DefaultHostCapabilities:
         switch request.action {
         case .playPause:
             try await sendTransportCommand(.playPause)
-            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+            return MediaCommandResult(
+                requestID: request.requestID, status: .timedOut,
+                reason: "Legacy transport did not provide confirmed readback."
+            )
         case .nextTrack:
             try await sendTransportCommand(.nextTrack)
-            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+            return MediaCommandResult(
+                requestID: request.requestID, status: .timedOut,
+                reason: "Legacy transport did not provide confirmed readback."
+            )
         case .previousTrack:
             try await sendTransportCommand(.previousTrack)
-            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+            return MediaCommandResult(
+                requestID: request.requestID, status: .timedOut,
+                reason: "Legacy transport did not provide confirmed readback."
+            )
         default:
             return MediaCommandResult(
                 requestID: request.requestID,
