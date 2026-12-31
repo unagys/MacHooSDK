@@ -86,6 +86,7 @@ public final class MacHooSignal<Value: Sendable> {
 
     private var nextID: UInt64 = 0
     private var listeners: [Listener] = []
+    private var deliveryRevision: UInt64 = 0
 
     /// The number of currently connected listeners.
     public var listenerCount: Int { listeners.count }
@@ -129,11 +130,32 @@ public final class MacHooSignal<Value: Sendable> {
     /// - Parameter value: The payload delivered to each active listener.
     public func emit(_ value: Value) {
 
+        deliver(value, whileCurrent: { true })
+
+    }
+
+    /// Preserve upstream invalidation while a shared service fans out to multiple consumers.
+    func forward(to target: MacHooSignal<Value>) -> MacHooSubscription {
+
+        connect { [weak self, weak target] value in
+
+            guard let self else { return }
+            let revision = deliveryRevision
+            target?.deliver(value, whileCurrent: { self.deliveryRevision == revision })
+
+        }
+
+    }
+
+    private func deliver(_ value: Value, whileCurrent: () -> Bool) {
+
         // Snapshot first, then re-verify membership per entry: callbacks routinely mutate this
         // signal reentrantly (disconnecting peers, adding listeners, or firing nested emissions).
+        let revision = deliveryRevision
         let snapshot = listeners
         for entry in snapshot {
 
+            guard revision == deliveryRevision, whileCurrent() else { return }
             guard let index = listeners.firstIndex(where: { $0.id == entry.id }) else {
 
                 continue
@@ -151,6 +173,21 @@ public final class MacHooSignal<Value: Sendable> {
             entry.handler(value)
 
         }
+
+    }
+
+    /// Stops a synchronous delivery that lost its authority without dropping future subscriptions.
+    func invalidateDelivery() {
+
+        deliveryRevision &+= 1
+
+    }
+
+    /// Only state snapshots supersede an interrupted value. Ordinary nested events retain their ordering.
+    func replaceSnapshot(_ value: Value) {
+
+        invalidateDelivery()
+        emit(value)
 
     }
 
@@ -1221,8 +1258,19 @@ public final class DefaultHostCapabilities:
     /// Applies an authoritative decision before the next snapshot or action is delivered.
     public func pushPermissions(_ granted: Set<PluginPermission>, playerHandoff: Bool = false) {
 
+        let clearPlayback = currentPlayback != nil && !granted.contains(.mediaRead)
+        let clearLyrics   = currentLyrics != nil && !granted.contains(.mediaLyrics)
+        let clearDevices  = !connectedDevices.isEmpty && !granted.contains(.devices)
+        let clearWeather  = currentWeather != nil && !granted.contains(.weather)
+        let clearVPN      = currentVPN != nil && !granted.contains(.vpn)
+        let clearCalendar = !upcomingEvents.isEmpty && !granted.contains(.calendar)
+
         if !granted.contains(.systemEvents) {
 
+            onCapsLockChanged.invalidateDelivery()
+            onScreenLockChanged.invalidateDelivery()
+            onDisplaySleepChanged.invalidateDelivery()
+            onBatteryChanged.invalidateDelivery()
             isCapsLockEnabled = nil
             isScreenLocked = false
             isDisplayAsleep = false
@@ -1234,21 +1282,65 @@ public final class DefaultHostCapabilities:
         if !granted.contains(.devices) { connectedDevices = [] }
         if !granted.contains(.weather) { currentWeather = nil }
         if !granted.contains(.vpn) { currentVPN = nil }
-        if !granted.contains(.network) { currentNetwork = nil }
+        if !granted.contains(.network) {
+
+            onNetworkChanged.invalidateDelivery()
+            currentNetwork = nil
+
+        }
         if !granted.contains(.sleepAssertion) {
 
             assertionRevision &+= 1
             activeAssertion = nil
 
         }
-        if !granted.contains(.overlay) { activeOverlays = [] }
-        if !granted.contains(.clipboard) { latestEntry = nil }
-        if !granted.contains(.activeApp) { currentApp = nil }
-        if !granted.contains(.systemStats) { currentStats = nil }
+        if !granted.contains(.overlay) {
+
+            onOverlayChanged.invalidateDelivery()
+            activeOverlays = []
+
+        }
+        if !granted.contains(.clipboard) {
+
+            onClipboardChanged.invalidateDelivery()
+            latestEntry = nil
+
+        }
+        if !granted.contains(.activeApp) {
+
+            onActiveAppChanged.invalidateDelivery()
+            currentApp = nil
+
+        }
+        if !granted.contains(.systemStats) {
+
+            onStatsChanged.invalidateDelivery()
+            currentStats = nil
+
+        }
         if !granted.contains(.calendar) { upcomingEvents = [] }
-        if !granted.contains(.focus) { currentFocus = nil }
-        if !granted.contains(.audioDevice) { currentOutput = nil }
+        if !granted.contains(.focus) {
+
+            onFocusChanged.invalidateDelivery()
+            currentFocus = nil
+
+        }
+        if !granted.contains(.audioDevice) {
+
+            onAudioDeviceChanged.invalidateDelivery()
+            currentOutput = nil
+
+        }
         permissionReport?.replace(granted, playerHandoff: playerHandoff && granted.contains(.mediaRead))
+
+        // Disconnect scoped services first. A callback can regrant access and install fresher data
+        // synchronously, so only clear legacy observers whose value is still absent.
+        if clearPlayback && currentPlayback == nil { onPlaybackChanged.replaceSnapshot(nil) }
+        if clearLyrics && currentLyrics == nil { onLyricsChanged.replaceSnapshot(nil) }
+        if clearDevices && connectedDevices.isEmpty { onDevicesChanged.replaceSnapshot([]) }
+        if clearWeather && currentWeather == nil { onWeatherChanged.replaceSnapshot(nil) }
+        if clearVPN && currentVPN == nil { onVPNChanged.replaceSnapshot(nil) }
+        if clearCalendar && upcomingEvents.isEmpty { onEventsChanged.replaceSnapshot([]) }
 
     }
 
@@ -1619,7 +1711,7 @@ public final class DefaultHostCapabilities:
     public func pushMediaPlayback(_ snapshot: MediaPlaybackSnapshot?) {
 
         currentPlayback = snapshot
-        onPlaybackChanged.emit(snapshot)
+        onPlaybackChanged.replaceSnapshot(snapshot)
 
     }
 
@@ -1629,7 +1721,7 @@ public final class DefaultHostCapabilities:
     public func pushWeather(_ snapshot: WeatherSnapshot?) {
 
         currentWeather = snapshot
-        onWeatherChanged.emit(snapshot)
+        onWeatherChanged.replaceSnapshot(snapshot)
 
     }
 
@@ -1639,7 +1731,7 @@ public final class DefaultHostCapabilities:
     public func pushVPN(_ snapshot: VPNSnapshot?) {
 
         currentVPN = snapshot
-        onVPNChanged.emit(snapshot)
+        onVPNChanged.replaceSnapshot(snapshot)
 
     }
 
@@ -1714,7 +1806,7 @@ public final class DefaultHostCapabilities:
     public func pushCalendarEvents(_ events: [CalendarEventSummary]) {
 
         upcomingEvents = events
-        onEventsChanged.emit(events)
+        onEventsChanged.replaceSnapshot(events)
 
     }
 
@@ -2148,7 +2240,7 @@ public final class DefaultHostCapabilities:
     public func pushMediaLyrics(_ lyrics: MediaLyricsSnapshot?) {
 
         currentLyrics = lyrics
-        onLyricsChanged.emit(lyrics)
+        onLyricsChanged.replaceSnapshot(lyrics)
 
     }
 
@@ -2177,7 +2269,7 @@ public final class DefaultHostCapabilities:
     public func pushConnectedDevices(_ devices: [ConnectedDeviceSnapshot]) {
 
         connectedDevices = devices
-        onDevicesChanged.emit(devices)
+        onDevicesChanged.replaceSnapshot(devices)
 
     }
 

@@ -25,6 +25,18 @@ Other service subscriptions remain active. Permission-aware commands distinguish
 and `.inactive`. A player-specific handoff can be checked with `services.permitsPlayerHandoff`. It only covers
 the floating player on a floating popover or pinned widget that preserves auxiliary host surfaces.
 
+Low-level listeners retain their registration across a permission change. Revocation clears a populated
+playback, lyrics, weather or VPN snapshot with `nil`, and clears a nonempty device or calendar list with
+`[]`. Repeating the same denial does not send another clear. For nonoptional readings such as the battery,
+observe the permission status to hide the last reading. The SDK never substitutes a fictitious reading.
+Rebuild older clients against this SDK to receive these callbacks. Clients already shipped with an older
+implementation keep that implementation until they are updated.
+
+A revocation ends the affected service subscriptions before permission callbacks run, even when a callback
+immediately regrants access. Subscribe again after a new grant. If a callback publishes a newer snapshot,
+remaining consumers receive the newer value without a stale delivery after it. Ordinary event streams
+retain nested event ordering.
+
 Use `MockHostCapabilities.simulatePermissions(_:)` in tests. A local `MacHooIPCServer` can provide
 `resolvePermissions` for the initial decision and call `setGrantedPermissions(_:for:)` for later changes.
 The local server leaves decisions unknown when no provider is configured.
