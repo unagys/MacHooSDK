@@ -98,6 +98,10 @@ The runner must acknowledge activation using the SDK lifecycle. `--headless` run
 Preview refuses the standard host socket even if the host is offline. Set `MACHOO_BUILD_JOBS`
 to a positive integer to limit SwiftPM parallelism for builds, tests and reloads.
 
+If an edit fails to compile, the current process stays active. Save the corrected source to retry.
+The first build after a compiler error asks SwiftPM to regenerate the build plan. This lets a
+single-file executable restore its `@main` entry point without clearing the build directory.
+
 Project packing validates a staged bundle before atomically publishing it. An existing destination
 must be a valid build of the same extension with no extra files. Choose a new `--output` to preserve
 an edited, signed, damaged or unrelated directory. A failed build leaves the existing bundle intact.
