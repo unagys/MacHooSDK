@@ -19,6 +19,8 @@ RESET_MARKER_A = "RESET_MARKER_9F2A"
 RESET_MARKER_B = "RESET_MARKER_ALT_77777777"
 UPDATE_VERSION = "1.2.4"
 UPDATE_MARKER = "UPDATED_RESOURCE"
+FAILED_VERSION = "1.2.5"
+FAILED_MARKER = "BROKEN_RESOURCE"
 
 HOST_SWIFT = r'''
 import AppKit
@@ -435,7 +437,8 @@ def resolve_sdk_path(local_sdk: str | None) -> Path:
 
 
 def clean_env() -> dict[str, str]:
-    drop = ("MACHOO_LOCAL_SDK", "MACHOO_NATIVE_RUNTIME", "MACHOO_DEV_STATE_DIR", "MACHOO_DEV_WATCH_DIR")
+    drop = ("MACHOO_LOCAL_SDK", "MACHOO_NATIVE_RUNTIME", "MACHOO_NATIVE_REVISION",
+            "MACHOO_DEV_STATE_DIR", "MACHOO_DEV_WATCH_DIR")
     return {k: v for k, v in os.environ.items() if k not in drop}
 
 
@@ -513,10 +516,18 @@ def verify(local_sdk: str | None = None, sdk_scratch: str | None = None) -> dict
 
         # 3. Independently build consumer extension .dylib with MACHOO_LOCAL_SDK + MACHOO_NATIVE_RUNTIME=1.
         runtime_env = dict(base_env, MACHOO_LOCAL_SDK=str(sdk), MACHOO_NATIVE_RUNTIME="1")
+        for value in (None, "0", "../2"):
+            invalid = run_step(
+                "missing or invalid revision", ["swift", "package", "dump-package"], cwd=proj,
+                env=runtime_env if value is None else dict(runtime_env, MACHOO_NATIVE_REVISION=value),
+                expected_exit=1,
+            )
+            require("Set MACHOO_NATIVE_REVISION" in invalid.stderr, f"Missing revision diagnostic: {invalid.stderr}")
+        runtime_env["MACHOO_NATIVE_REVISION"] = "1"
         runtime_pkg = json.loads(
             run_step("dump runtime package", ["swift", "package", "dump-package"], cwd=proj, env=runtime_env).stdout
         )
-        require([t["name"] for t in runtime_pkg["targets"]] == [TARGET]
+        require([t["name"] for t in runtime_pkg["targets"]] == [f"{TARGET}_r1"]
                 and [d["product"][0] for d in runtime_pkg["targets"][0]["dependencies"]] == ["MacHooSDKRuntime"],
                 "Runtime extension must depend only on the shared runtime product")
         consumer_build = root / "consumer-build"
@@ -550,7 +561,10 @@ def verify(local_sdk: str | None = None, sdk_scratch: str | None = None) -> dict
         staged_dir.mkdir()
         staged_dylib = staged_dir / built_dylib.name
         shutil.copy2(built_dylib, staged_dylib)
-        expected_bundle_name = f"{NAME}_{TARGET}.bundle"
+        def bundle_name(revision: int) -> str:
+            return f"{NAME}_{TARGET}_r{revision}.bundle"
+
+        expected_bundle_name = bundle_name(1)
         staged_bundle = staged_dir / expected_bundle_name
         shutil.copytree(consumer_bin / expected_bundle_name, staged_bundle)
         require(staged_bundle.is_dir(), f"Missing staged resource bundle {expected_bundle_name}")
@@ -563,29 +577,34 @@ def verify(local_sdk: str | None = None, sdk_scratch: str | None = None) -> dict
         original = f'version: "{VERSION}"'
         require(source.count(original) == 1, "Generated manifest version not found")
 
-        def build_revision(version: str, marker: str, code: str) -> Path:
+        def build_revision(revision: int, version: str, marker: str, code: str) -> Path:
             plugin_files[0].write_text(code.replace(original, f'version: "{version}"'), encoding="utf-8")
             strings_file.write_text(f'"reset" = "{marker}";\n', encoding="utf-8")
             run_step(
                 f"rebuild extension {version}",
                 ["swift", "build", "--package-path", str(proj), "--scratch-path", str(consumer_build),
                  "--product", TARGET],
-                cwd=proj, env=runtime_env,
+                cwd=proj, env=dict(runtime_env, MACHOO_NATIVE_REVISION=str(revision)),
             )
             directory = root / version
             directory.mkdir()
             artifact = directory / built_dylib.name
             shutil.copy2(built_dylib, artifact)
-            shutil.copytree(consumer_bin / expected_bundle_name, directory / expected_bundle_name)
+            shutil.copytree(consumer_bin / bundle_name(revision), directory / bundle_name(revision))
             return artifact
 
-        update_dylib = build_revision(UPDATE_VERSION, UPDATE_MARKER, source)
+        update_dylib = build_revision(2, UPDATE_VERSION, UPDATE_MARKER, source)
         activation = "try publishActivity(in: context)"
         require(activation in source.split("public func deactivate()", 1)[0], "Missing activation publish")
-        broken_source = source.replace(
-            activation, activation + '\n            throw MacHooError.reloadStateInvalid(reason: "fixture-after-publish")', 1
-        )
-        failed_dylib = build_revision("1.2.5", "BROKEN_RESOURCE", broken_source)
+        failure = f'''
+            let reset = commands.first(where: {{ $0.id == "reset" }})?.title
+            guard manifest.version == "{FAILED_VERSION}", reset == "{FAILED_MARKER} {NAME}" else {{
+                throw MacHooError.reloadStateInvalid(reason: "fixture-stale-revision")
+            }}
+            throw MacHooError.reloadStateInvalid(reason: "fixture-after-publish")
+        '''
+        broken_source = source.replace(activation, activation + failure, 1)
+        failed_dylib = build_revision(3, FAILED_VERSION, FAILED_MARKER, broken_source)
         shutil.rmtree(consumer_build)
         require(not consumer_build.exists(), "Temporary consumer build tree must be removed before host launch")
 
@@ -613,18 +632,22 @@ def verify(local_sdk: str | None = None, sdk_scratch: str | None = None) -> dict
                 f"Unexpected host linkage:\n{host_otool}")
 
         # 5. Positive runtime load + dyld single-image + relocated resource evaluation + lifecycle + teardown.
+        def host_args(marker: str, failed_update: Path) -> list[str]:
+            return [
+                str(host_bin), "--dylib", str(staged_dylib),
+                "--expect-id", PLUGIN_ID, "--expect-name", NAME, "--expect-version", VERSION,
+                "--expect-sdk", str(sdk_dylib), "--expect-reset-marker", marker,
+                "--update", str(update_dylib), "--update-version", UPDATE_VERSION, "--update-marker", UPDATE_MARKER,
+                "--failed-update", str(failed_update),
+            ]
+
         def run_positive(marker: str) -> dict:
             proc = run_step(
                 f"host positive load ({marker})",
-                [
-                    str(host_bin), "--dylib", str(staged_dylib),
-                    "--expect-id", PLUGIN_ID, "--expect-name", NAME, "--expect-version", VERSION,
-                    "--expect-sdk", str(sdk_dylib), "--expect-reset-marker", marker,
-                    "--update", str(update_dylib), "--update-version", UPDATE_VERSION, "--update-marker", UPDATE_MARKER,
-                    "--failed-update", str(failed_dylib),
-                ],
+                host_args(marker, failed_dylib),
                 cwd=root, env=base_env,
             )
+            require("is implemented in both" not in proc.stderr, f"Duplicate runtime class: {proc.stderr}")
             rep = json.loads(proc.stdout.strip().splitlines()[-1])
             require(
                 rep.get("ok") is True
@@ -659,6 +682,17 @@ def verify(local_sdk: str | None = None, sdk_scratch: str | None = None) -> dict
             return rep
 
         report_a = run_positive(RESET_MARKER_A)
+        # Do not accept the intentional activation error if the failing revision has stale resources.
+        stale = root / "stale"
+        stale.mkdir()
+        shutil.copy2(failed_dylib, stale / failed_dylib.name)
+        shutil.copytree(update_dylib.parent / bundle_name(2), stale / bundle_name(3))
+        mismatched = run_step(
+            "failed revision with previous resources", host_args(RESET_MARKER_A, stale / failed_dylib.name),
+            cwd=root, env=base_env, expected_exit=1,
+        )
+        require("fixture-stale-revision" in mismatched.stderr,
+                f"Wrong diagnostic for mismatched revision:\n{mismatched.stderr}")
         repeat_a = run_positive(RESET_MARKER_A)
         require(report_a["expandedRenderSHA256"] == repeat_a["expandedRenderSHA256"],
                 "Identical expanded views rendered different pixels before the localized resource change")
@@ -778,6 +812,8 @@ def verify(local_sdk: str | None = None, sdk_scratch: str | None = None) -> dict
         "expandedRenderSHA256MarkerA": report_a["expandedRenderSHA256"],
         "expandedRenderSHA256MarkerB": report_b["expandedRenderSHA256"],
         "negativeControls": [
+            "missing_and_invalid_module_revisions",
+            "failed_revision_with_stale_resources",
             "failed_activation_after_publish",
             "runtime_opt_in_without_local_sdk",
             "missing_symbol",

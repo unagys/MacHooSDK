@@ -28,14 +28,18 @@ Use a compatible local checkout and the same Swift toolchain for the host and ex
 The host links the dynamic `MacHooSDKRuntime` product once. From the generated project, run
 
 ```sh
-MACHOO_LOCAL_SDK=/path/to/MacHooSDK MACHOO_NATIVE_RUNTIME=1 swift build --product DeskPanelExtension
+MACHOO_LOCAL_SDK=/path/to/MacHooSDK MACHOO_NATIVE_RUNTIME=1 MACHOO_NATIVE_REVISION=1 \
+  swift build --product DeskPanelExtension
 ```
 
 This opt-in build exports `machoo_create_plugin` and includes only the extension target. Omit
 `MACHOO_NATIVE_RUNTIME` for the Harness and tests. The opt-in requires a local SDK and leaves
-the default public pin unchanged. Stage each revision in a new directory with the original
-`DeskPanel_DeskPanelExtension.bundle` beside `libDeskPanelExtension.dylib`. The factory rejects a
-missing or symlinked resource bundle. Use `MacHooDynamicBundleLoader.hotSwap(pluginID:bundleURL:in:)`
+the default public pin unchanged. Increment `MACHOO_NATIVE_REVISION` for every new image that the
+same host will load. Each build gets a unique Swift module name. Avoid explicit, fixed Objective-C
+class names across revisions. Stage each revision in a new directory with its matching bundle
+(`DeskPanel_DeskPanelExtension_r1.bundle` for revision 1) beside `libDeskPanelExtension.dylib`.
+The factory rejects a missing or symlinked resource bundle.
+Use `MacHooDynamicBundleLoader.hotSwap(pluginID:bundleURL:in:)`
 to install or replace an extension in a registry. A failed activation attempts to restore the old
 instance and snapshot. Committed writes and external side effects can survive a failed update.
 

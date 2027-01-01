@@ -37,6 +37,23 @@ if let localSDKOverride, !localSDKOverride.isEmpty {
 
 }
 
+// Swift and Objective-C class metadata from earlier libraries stays in the process.
+// Keep the product and source path stable, but give every loaded revision a distinct module.
+let extensionModule: String
+if useNativeRuntime {
+
+    guard let raw = ProcessInfo.processInfo.environment["MACHOO_NATIVE_REVISION"],
+          let revision = UInt64(raw), revision > 0, String(revision) == raw else {
+        fatalError("Set MACHOO_NATIVE_REVISION to a unique positive integer for each native build.")
+    }
+    extensionModule = "{{TARGET}}_r\(revision)"
+
+} else {
+
+    extensionModule = "{{TARGET}}"
+
+}
+
 let extensionDependencies: [Target.Dependency] = [
     .product(name: useNativeRuntime ? "MacHooSDKRuntime" : "MacHooSDK", package: sdkPackageName)
 ]
@@ -49,14 +66,15 @@ var products: [Product] = [
     .library(
         name: "{{TARGET}}",
         type: .dynamic,
-        targets: ["{{TARGET}}"]
+        targets: [extensionModule]
     )
 ]
 
 var targets: [Target] = [
     .target(
-        name: "{{TARGET}}",
+        name: extensionModule,
         dependencies: extensionDependencies,
+        path: "Sources/{{TARGET}}",
         resources: [
             .process("Resources")
         ],

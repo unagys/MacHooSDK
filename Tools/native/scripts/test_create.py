@@ -62,7 +62,10 @@ class GeneratorTests(unittest.TestCase):
 
                 views_src = (sources / f"{prefix}.views.swift").read_text()
                 self.assertIn("#if MACHOO_NATIVE_RUNTIME", views_src)
-                self.assertIn(f'bundleName = "{name}_{name}Extension"', views_src)
+                self.assertIn(f'bundleName = "{name}_" + String(#fileID.prefix', views_src)
+                self.assertIn("MACHOO_NATIVE_REVISION", manifest)
+                self.assertIn(f'extensionModule = "{name}Extension_r', manifest)
+                self.assertIn(f'path: "Sources/{name}Extension"', manifest)
                 self.assertIn("dladdr(", views_src)
                 self.assertIn("lstat(candidate.path", views_src)
                 self.assertIn("static let bundle: Bundle = .module", views_src)

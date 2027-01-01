@@ -12,7 +12,7 @@ private final class {{NAME}}ResourceBundleToken {}
 
 enum {{NAME}}Resources {
 
-    static let bundleName = "{{NAME}}_{{TARGET}}"
+    static let bundleName = "{{NAME}}_" + String(#fileID.prefix { $0 != "/" })
 
     /// Resolves strictly the non-symlink sibling `<Name>_<Target>.bundle` next to the loaded dylib.
     /// Returns `nil` when missing or symlinked instead of searching the host app bundle, parent
