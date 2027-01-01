@@ -1412,7 +1412,7 @@ public final class DefaultHostCapabilities:
         if !granted.contains(.mediaRead) { currentPlayback = nil }
         if !granted.contains(.mediaRead) && !granted.contains(.mediaControl) {
 
-            onEqualizerChanged.invalidateDelivery()
+            if clearEqualizer { onEqualizerChanged.invalidateDelivery() }
             currentEqualizer = nil
 
         }
@@ -1476,7 +1476,7 @@ public final class DefaultHostCapabilities:
         if !granted.contains(.audioDevice) {
 
             onAudioDeviceChanged.invalidateDelivery()
-            onRoutesChanged.invalidateDelivery()
+            if clearRoutes { onRoutesChanged.invalidateDelivery() }
             currentOutput = nil
             currentRoutes = []
 
@@ -1501,6 +1501,7 @@ public final class DefaultHostCapabilities:
     func invalidateSession() {
 
         permissionReport?.reset()
+        capabilitySessionGeneration &+= 1
         assertionRevision &+= 1
         assertionSession &+= 1
         assertionOwner = nil
@@ -2846,6 +2847,9 @@ public final class DefaultHostCapabilities:
 
     }
 
+    /// Monotonic generation incremented on `invalidateSession()` so suspended async reads from a torn-down session fail closed.
+    private var capabilitySessionGeneration: UInt64 = 0
+
     // MARK: - Extended Native Media Capabilities
 
     private func permitsAny(_ permissions: PluginPermission...) -> Bool {
@@ -2860,6 +2864,7 @@ public final class DefaultHostCapabilities:
     /// Stores `snapshot` in `currentEqualizer` and delivers it with snapshot-replacement semantics.
     public func pushEqualizer(_ snapshot: MediaEqualizerSnapshot?) {
 
+        if snapshot != nil && !permitsAny(.mediaRead, .mediaControl) { return }
         currentEqualizer = snapshot
         onEqualizerChanged.replaceSnapshot(snapshot)
 
@@ -2868,6 +2873,7 @@ public final class DefaultHostCapabilities:
     /// Stores `routes` in `currentRoutes` and delivers them with snapshot-replacement semantics.
     public func pushAudioRoutes(_ routes: [AudioOutputRoute]) {
 
+        if !routes.isEmpty && !permitsAny(.audioDevice) { return }
         currentRoutes = routes
         onRoutesChanged.replaceSnapshot(routes)
 
@@ -2875,36 +2881,40 @@ public final class DefaultHostCapabilities:
 
     public func search(query: String, limit: Int) async throws -> MediaSearchResults {
 
+        let sessionGen = capabilitySessionGeneration
         guard permitsAny(.mediaRead, .mediaControl), let onSearchCatalog else { return .empty }
         let results = try await onSearchCatalog(query, max(1, min(limit, 100)))
-        guard permitsAny(.mediaRead, .mediaControl) else { return .empty }
+        guard capabilitySessionGeneration == sessionGen, permitsAny(.mediaRead, .mediaControl) else { return .empty }
         return results
 
     }
 
     public func loadArtist(id: String) async throws -> MediaArtistDetail? {
 
+        let sessionGen = capabilitySessionGeneration
         guard permitsAny(.mediaRead, .mediaControl), let onLoadArtist else { return nil }
         let detail = try await onLoadArtist(id)
-        guard permitsAny(.mediaRead, .mediaControl) else { return nil }
+        guard capabilitySessionGeneration == sessionGen, permitsAny(.mediaRead, .mediaControl) else { return nil }
         return detail
 
     }
 
     public func loadMostPlayed(limit: Int) async throws -> [MediaCatalogItem] {
 
+        let sessionGen = capabilitySessionGeneration
         guard permitsAny(.mediaRead, .mediaControl), let onLoadMostPlayed else { return [] }
         let items = try await onLoadMostPlayed(max(1, min(limit, 100)))
-        guard permitsAny(.mediaRead, .mediaControl) else { return [] }
+        guard capabilitySessionGeneration == sessionGen, permitsAny(.mediaRead, .mediaControl) else { return [] }
         return items
 
     }
 
     public func loadPlaylists() async throws -> [MediaPlaylistSummary] {
 
+        let sessionGen = capabilitySessionGeneration
         guard permitsAny(.mediaRead, .mediaControl), let onLoadPlaylists else { return [] }
         let playlists = try await onLoadPlaylists()
-        guard permitsAny(.mediaRead, .mediaControl) else { return [] }
+        guard capabilitySessionGeneration == sessionGen, permitsAny(.mediaRead, .mediaControl) else { return [] }
         return playlists
 
     }

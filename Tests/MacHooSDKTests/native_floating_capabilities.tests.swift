@@ -241,6 +241,51 @@ struct NativeFloatingCapabilitiesTests {
             try await caps.audioRouting.setRouteVolume(id: "living-room", volume: 0.5)
         }
 
+        // Post-revocation pushes must be ignored instead of repopulating caches or notifying listeners.
+        caps.simulateEqualizer(eq)
+        caps.simulateAudioRoutes(routes)
+        #expect(caps.mediaEqualizer.currentEqualizer == nil)
+        #expect(observedEQ == nil)
+        #expect(caps.audioRouting.currentRoutes.isEmpty)
+        #expect(observedRoutes.isEmpty)
+
+        // Nested synchronous revoke inside listener 1 must still deliver clear to listener 2.
+        caps.simulatePermissions([.mediaRead, .mediaControl, .audioDevice])
+        caps.simulateEqualizer(eq)
+        caps.simulateAudioRoutes(routes)
+        var listener2ClearedEQ = false
+        var listener2ClearedRoutes = false
+        var nestedRevokeFired = false
+        let eqNested1 = caps.mediaEqualizer.onEqualizerChanged.connect { snap in
+            if snap == nil && !nestedRevokeFired {
+                nestedRevokeFired = true
+                caps.simulatePermissions([])
+            }
+        }
+        let eqNested2 = caps.mediaEqualizer.onEqualizerChanged.connect { snap in
+            if snap == nil { listener2ClearedEQ = true }
+        }
+        let routeNested2 = caps.audioRouting.onRoutesChanged.connect { list in
+            if list.isEmpty { listener2ClearedRoutes = true }
+        }
+        defer {
+            eqNested1.disconnect()
+            eqNested2.disconnect()
+            routeNested2.disconnect()
+        }
+        caps.simulatePermissions([])
+        #expect(listener2ClearedEQ)
+        #expect(listener2ClearedRoutes)
+
+        // Session teardown invalidates suspended async catalog reads so stale session results never leak.
+        caps.simulatePermissions([.mediaRead])
+        caps.backing.onSearchCatalog = { query, _ in
+            caps.backing.invalidateSession()
+            return MediaSearchResults(query: query, tracks: [track])
+        }
+        let staleSearch = try await caps.mediaCatalog.search(query: "M83", limit: 5)
+        #expect(staleSearch.isEmpty)
+
         // Session teardown clears equalizer and audio routes cleanly.
         caps.simulatePermissions([.mediaRead, .mediaControl, .audioDevice])
         caps.simulateEqualizer(eq)
