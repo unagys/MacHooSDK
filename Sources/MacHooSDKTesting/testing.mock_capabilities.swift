@@ -730,8 +730,8 @@ public final class MockHostCapabilities: HostCapabilities {
 
     }
 
-    /// Pushes a synthetic equalizer snapshot to `mediaEqualizer.onEqualizerChanged` listeners.
-    public func simulateEqualizer(_ snapshot: MediaEqualizerSnapshot) {
+    /// Pushes a synthetic equalizer snapshot (or `nil`) to `mediaEqualizer.onEqualizerChanged` listeners.
+    public func simulateEqualizer(_ snapshot: MediaEqualizerSnapshot?) {
 
         backing.pushEqualizer(snapshot)
 

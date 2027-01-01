@@ -46,6 +46,22 @@ public struct MediaCatalogItem: Sendable, Hashable, Codable, Identifiable {
 
     }
 
+    public init(from decoder: any Decoder) throws {
+
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            id: c.decode(String.self, forKey: .id),
+            kind: c.decode(MediaCatalogItemKind.self, forKey: .kind),
+            title: c.decode(String.self, forKey: .title),
+            subtitle: c.decodeIfPresent(String.self, forKey: .subtitle) ?? "",
+            album: c.decodeIfPresent(String.self, forKey: .album),
+            duration: c.decodeIfPresent(TimeInterval.self, forKey: .duration),
+            isExplicit: c.decodeIfPresent(Bool.self, forKey: .isExplicit) ?? false,
+            artworkData: c.decodeIfPresent(Data.self, forKey: .artworkData)
+        )
+
+    }
+
 }
 
 /// Groups search hits returned by `MediaCatalogCapability.search(_:limit:)`.
@@ -148,9 +164,11 @@ public protocol MediaCatalogCapability: AnyObject {
 
 public extension MediaCatalogCapability {
 
-    func search(query: String, limit: Int = 20) async throws -> MediaSearchResults { .empty }
+    func search(query: String, limit: Int) async throws -> MediaSearchResults { .empty }
+    func search(query: String) async throws -> MediaSearchResults { try await search(query: query, limit: 20) }
     func loadArtist(id: String) async throws -> MediaArtistDetail? { nil }
-    func loadMostPlayed(limit: Int = 12) async throws -> [MediaCatalogItem] { [] }
+    func loadMostPlayed(limit: Int) async throws -> [MediaCatalogItem] { [] }
+    func loadMostPlayed() async throws -> [MediaCatalogItem] { try await loadMostPlayed(limit: 12) }
     func loadPlaylists() async throws -> [MediaPlaylistSummary] { [] }
     func playCatalogItem(id: String, kind: MediaCatalogItemKind) async throws {}
     func addTrackToPlaylist(trackID: String, playlistID: String) async throws {}
@@ -197,6 +215,20 @@ public struct MediaEqualizerSnapshot: Sendable, Hashable, Codable {
 
     }
 
+    public init(from decoder: any Decoder) throws {
+
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            isEnabled: c.decode(Bool.self, forKey: .isEnabled),
+            presetName: c.decode(String.self, forKey: .presetName),
+            availablePresets: c.decodeIfPresent([String].self, forKey: .availablePresets) ?? Self.flat.availablePresets,
+            bandGainsDB: c.decodeIfPresent([Double].self, forKey: .bandGainsDB) ?? Array(repeating: 0, count: 10),
+            preampDB: c.decodeIfPresent(Double.self, forKey: .preampDB) ?? 0,
+            isAutomixEnabled: c.decodeIfPresent(Bool.self, forKey: .isAutomixEnabled) ?? false
+        )
+
+    }
+
 }
 
 /// Provides host-owned equalizer, automix, and on-demand live audio spectrum sampling.
@@ -204,7 +236,7 @@ public struct MediaEqualizerSnapshot: Sendable, Hashable, Codable {
 public protocol MediaEqualizerCapability: AnyObject {
 
     var currentEqualizer: MediaEqualizerSnapshot? { get }
-    var onEqualizerChanged: MacHooSignal<MediaEqualizerSnapshot> { get }
+    var onEqualizerChanged: MacHooSignal<MediaEqualizerSnapshot?> { get }
 
     func liveSpectrumLevels() -> [Double]
     func setEnabled(_ enabled: Bool) async throws
@@ -218,7 +250,7 @@ public protocol MediaEqualizerCapability: AnyObject {
 public extension MediaEqualizerCapability {
 
     var currentEqualizer: MediaEqualizerSnapshot? { nil }
-    var onEqualizerChanged: MacHooSignal<MediaEqualizerSnapshot> { DefaultHostCapabilities.noop.onEqualizerChanged }
+    var onEqualizerChanged: MacHooSignal<MediaEqualizerSnapshot?> { DefaultHostCapabilities.noop.onEqualizerChanged }
 
     func liveSpectrumLevels() -> [Double] { [] }
     func setEnabled(_ enabled: Bool) async throws {}
@@ -318,6 +350,23 @@ public struct AudioOutputRoute: Sendable, Hashable, Codable, Identifiable {
         self.supportsMultiRoute = supportsMultiRoute
         self.volume             = volume.map { $0.isFinite ? min(max($0, 0), 1) : 0 }
         self.batteryPercent     = batteryPercent.map { min(max($0, 0), 100) }
+
+    }
+
+    public init(from decoder: any Decoder) throws {
+
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            id: c.decode(String.self, forKey: .id),
+            name: c.decode(String.self, forKey: .name),
+            transport: c.decodeIfPresent(AudioRouteTransport.self, forKey: .transport) ?? .unknown,
+            symbolName: c.decodeIfPresent(String.self, forKey: .symbolName),
+            isCurrent: c.decodeIfPresent(Bool.self, forKey: .isCurrent) ?? false,
+            isSelected: c.decodeIfPresent(Bool.self, forKey: .isSelected) ?? false,
+            supportsMultiRoute: c.decodeIfPresent(Bool.self, forKey: .supportsMultiRoute) ?? false,
+            volume: c.decodeIfPresent(Double.self, forKey: .volume),
+            batteryPercent: c.decodeIfPresent(Int.self, forKey: .batteryPercent)
+        )
 
     }
 

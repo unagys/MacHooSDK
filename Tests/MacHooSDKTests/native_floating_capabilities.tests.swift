@@ -105,6 +105,27 @@ struct NativeFloatingCapabilitiesTests {
         #expect(rendered.pixelWidth == 400)
         #expect(rendered.pixelHeight == 160)
 
+        // Normalization: blank IDs, duplicate presets, unsupported default, mismatched policy, and invalid sizes.
+        let normalized = NativeFloatingScene(
+            id: "   ",
+            pluginID: "dev.example.native-player",
+            title: "Normalized",
+            supportedPresets: [.compact, .compact, .large],
+            defaultPreset: .medium,
+            floatingPolicy: MacHooFloatingSurfacePolicy(
+                supportedSizePresets: [.medium],
+                activeSizePreset: .medium
+            ),
+            sizeForPreset: { _ in CGSize(width: CGFloat.nan, height: -5) },
+            content: { _ in Text("Card") }
+        )
+        #expect(normalized.id == "default")
+        #expect(normalized.supportedPresets == [.compact, .large])
+        #expect(normalized.defaultPreset == .compact)
+        #expect(normalized.floatingPolicy.supportedSizePresets == [.compact, .large])
+        #expect(normalized.floatingPolicy.activeSizePreset == .compact)
+        #expect(normalized.sizeForPreset(.compact) == NativeFloatingScene.defaultSize(for: .compact))
+
     }
 
     @Test("MockHostCapabilities records catalog, equalizer, artwork, and multi-route audio calls with clamping")
@@ -119,8 +140,15 @@ struct NativeFloatingCapabilitiesTests {
         caps.stubArtistsByID["a1"] = artist
         caps.stubMostPlayed = [track]
         caps.stubPlaylists = [MediaPlaylistSummary(id: "p1", name: "Favorites", trackCount: 42)]
-        caps.stubSpectrumLevels = [0.2, 0.7, 0.9]
-        caps.stubMotionArtworkURLs["ref-live"] = URL(fileURLWithPath: "/tmp/cover.mp4")
+        caps.stubSpectrumLevels = [0.2, 0.7, 0.9, .nan, .infinity, -0.5, 2.5]
+        caps.stubMotionArtworkURLs["ref-live"] = URL(string: "https://example.invalid/cover.mp4")!
+
+        // Exercise convenience overloads through the protocol existential (must hit concrete provider, not empty fallback).
+        let catalog: any MediaCatalogCapability = caps.mediaCatalog
+        let defaultSearch = try await catalog.search(query: "M83")
+        #expect(defaultSearch.tracks == [track])
+        let defaultMostPlayed = try await catalog.loadMostPlayed()
+        #expect(defaultMostPlayed == [track])
 
         let results = try await caps.mediaCatalog.search(query: "M83", limit: 15)
         #expect(results.tracks == [track])
@@ -130,11 +158,11 @@ struct NativeFloatingCapabilitiesTests {
         try await caps.mediaCatalog.playCatalogItem(id: "t1", kind: .track)
         try await caps.mediaCatalog.addTrackToPlaylist(trackID: "t1", playlistID: "p1")
 
-        #expect(caps.searchedCatalogQueries.count == 1)
+        #expect(caps.searchedCatalogQueries.count == 2)
         #expect(caps.playedCatalogItems.first?.id == "t1")
         #expect(caps.addedPlaylistTracks.first?.playlistID == "p1")
 
-        // Equalizer + clamping
+        // Equalizer + clamping + non-finite spectrum sanitization
         var observedEQ: MediaEqualizerSnapshot?
         let eqSub = caps.mediaEqualizer.onEqualizerChanged.connect { observedEQ = $0 }
         defer { eqSub.disconnect() }
@@ -150,7 +178,7 @@ struct NativeFloatingCapabilitiesTests {
         #expect(eq.preampDB == 12)
         caps.simulateEqualizer(eq)
         #expect(observedEQ == eq)
-        #expect(caps.mediaEqualizer.liveSpectrumLevels() == [0.2, 0.7, 0.9])
+        #expect(caps.mediaEqualizer.liveSpectrumLevels() == [0.2, 0.7, 0.9, 0, 0, 0, 1])
 
         try await caps.mediaEqualizer.setEnabled(true)
         try await caps.mediaEqualizer.selectPreset("Jazz")
@@ -158,10 +186,10 @@ struct NativeFloatingCapabilitiesTests {
         try await caps.mediaEqualizer.setPreamp(-99)
         try await caps.mediaEqualizer.setAutomixEnabled(true)
         #expect(caps.setEqualizerBandsCalls.last == [12, -12, 0])
-        #expect(caps.setEqualizerPreampCalls.last == [-12].first)
+        #expect(caps.setEqualizerPreampCalls.last == -12)
 
         // Motion artwork URL resolution
-        #expect(caps.mediaArtwork.motionArtworkURL(forReference: "ref-live")?.path == "/tmp/cover.mp4")
+        #expect(caps.mediaArtwork.motionArtworkURL(forReference: "ref-live")?.absoluteString == "https://example.invalid/cover.mp4")
         #expect(caps.mediaArtwork.motionArtworkURL(forReference: "stale") == nil)
 
         // Multi-route audio switching + volume clamping
@@ -193,11 +221,77 @@ struct NativeFloatingCapabilitiesTests {
         #expect(caps.toggledAudioRoutes.first?.selected == true)
         #expect(caps.setAudioRouteVolumes.first?.volume == 0)
 
-        // Revoking media and audioDevice permissions clears cached equalizer and routes immediately.
+        // Revoking media and audioDevice permissions clears caches, notifies observers, and gates subsequent calls.
         caps.simulatePermissions([])
         #expect(caps.mediaEqualizer.currentEqualizer == nil)
+        #expect(observedEQ == nil)
         #expect(caps.audioRouting.currentRoutes.isEmpty)
         #expect(observedRoutes.isEmpty)
+        #expect(caps.mediaArtwork.motionArtworkURL(forReference: "ref-live") == nil)
+        #expect(caps.mediaEqualizer.liveSpectrumLevels().isEmpty)
+        #expect(try await caps.mediaCatalog.search(query: "M83", limit: 5).isEmpty)
+        #expect(try await caps.mediaCatalog.loadMostPlayed(limit: 5).isEmpty)
+        await #expect(throws: MacHooServiceError.denied(.mediaControl)) {
+            try await caps.mediaCatalog.playCatalogItem(id: "t1", kind: .track)
+        }
+        await #expect(throws: MacHooServiceError.denied(.mediaControl)) {
+            try await caps.mediaEqualizer.setPreamp(1.0)
+        }
+        await #expect(throws: MacHooServiceError.denied(.audioDevice)) {
+            try await caps.audioRouting.setRouteVolume(id: "living-room", volume: 0.5)
+        }
+
+        // Session teardown clears equalizer and audio routes cleanly.
+        caps.simulatePermissions([.mediaRead, .mediaControl, .audioDevice])
+        caps.simulateEqualizer(eq)
+        caps.simulateAudioRoutes(routes)
+        caps.backing.invalidateSession()
+        #expect(caps.mediaEqualizer.currentEqualizer == nil)
+        #expect(caps.audioRouting.currentRoutes.isEmpty)
+
+    }
+
+    @Test("Codable decoding enforces bounds and nested snapshot delivery preserves latest order")
+    @MainActor
+    func codableNormalizationAndNestedSnapshots() throws {
+
+        let itemJSON = Data(#"{"id":"t1","kind":"track","title":"Song","subtitle":"Art","duration":-5,"isExplicit":false}"#.utf8)
+        let decodedItem = try JSONDecoder().decode(MediaCatalogItem.self, from: itemJSON)
+        #expect(decodedItem.duration == 0)
+
+        let eqJSON = Data(#"{"isEnabled":true,"presetName":"Custom","availablePresets":["Flat"],"bandGainsDB":[99,-42,3],"preampDB":99,"isAutomixEnabled":true}"#.utf8)
+        let decodedEQ = try JSONDecoder().decode(MediaEqualizerSnapshot.self, from: eqJSON)
+        #expect(decodedEQ.bandGainsDB == [12, -12, 3])
+        #expect(decodedEQ.preampDB == 12)
+
+        let routeJSON = Data(#"{"id":"r1","name":"TV","transport":"wirelessTV","symbolName":"appletv.fill","isCurrent":true,"isSelected":false,"supportsMultiRoute":true,"volume":1.5,"batteryPercent":120}"#.utf8)
+        let decodedRoute = try JSONDecoder().decode(AudioOutputRoute.self, from: routeJSON)
+        #expect(decodedRoute.isSelected == true)
+        #expect(decodedRoute.volume == 1.0)
+        #expect(decodedRoute.batteryPercent == 100)
+
+        // Nested push during first listener delivery must not overwrite second listener with stale snapshot A.
+        let caps = DefaultHostCapabilities()
+        let eqA = MediaEqualizerSnapshot(isEnabled: true, presetName: "A")
+        let eqB = MediaEqualizerSnapshot(isEnabled: true, presetName: "B")
+        var triggeredNested = false
+        var listener2Presets: [String?] = []
+        let sub1 = caps.onEqualizerChanged.connect { snap in
+            if snap?.presetName == "A" && !triggeredNested {
+                triggeredNested = true
+                caps.pushEqualizer(eqB)
+            }
+        }
+        let sub2 = caps.onEqualizerChanged.connect { snap in
+            listener2Presets.append(snap?.presetName)
+        }
+        defer {
+            sub1.disconnect()
+            sub2.disconnect()
+        }
+        caps.pushEqualizer(eqA)
+        #expect(caps.currentEqualizer?.presetName == "B")
+        #expect(listener2Presets == ["B"])
 
     }
 

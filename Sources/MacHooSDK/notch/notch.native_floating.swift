@@ -79,14 +79,54 @@ public struct NativeFloatingScene: Sendable, Identifiable {
         makeMenuBarLabel: (@MainActor @Sendable () -> AnyView)? = nil
     ) {
 
-        self.id                 = id
+        let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedID = trimmedID.isEmpty ? "default" : String(trimmedID.prefix(128))
+
+        // Preserve declared order while removing duplicates so hosts never receive conflicting preset sets.
+        var dedupedPresets: [MacHooFloatingSizePreset] = []
+        for preset in supportedPresets where !dedupedPresets.contains(preset) {
+
+            dedupedPresets.append(preset)
+
+        }
+        let resolvedPresets = dedupedPresets.isEmpty ? [defaultPreset] : dedupedPresets
+        let resolvedDefault = resolvedPresets.contains(defaultPreset) ? defaultPreset : resolvedPresets[0]
+        let syncedActive    = resolvedPresets.contains(floatingPolicy.activeSizePreset)
+            ? floatingPolicy.activeSizePreset
+            : resolvedDefault
+        let syncedPolicy = MacHooFloatingSurfacePolicy(
+            isDraggable: floatingPolicy.isDraggable,
+            supportedSizePresets: resolvedPresets,
+            activeSizePreset: syncedActive,
+            allowsEdgeStash: floatingPolicy.allowsEdgeStash,
+            stashSide: floatingPolicy.stashSide,
+            preservesPositionOnUpdate: floatingPolicy.preservesPositionOnUpdate,
+            hitTestVisibleCardOnly: floatingPolicy.hitTestVisibleCardOnly,
+            anchorDialogsToVisualCard: floatingPolicy.anchorDialogsToVisualCard,
+            windowLevel: floatingPolicy.windowLevel,
+            allowsHoverElevation: floatingPolicy.allowsHoverElevation,
+            allowsPinchResize: floatingPolicy.allowsPinchResize,
+            fullScreenAuxiliary: floatingPolicy.fullScreenAuxiliary,
+            desktopBackdrop: floatingPolicy.desktopBackdrop
+        )
+
+        self.id                 = normalizedID
         self.pluginID           = pluginID
         self.title              = title
-        self.supportedPresets   = supportedPresets.isEmpty ? [defaultPreset] : supportedPresets
-        self.defaultPreset      = defaultPreset
-        self.floatingPolicy     = floatingPolicy
+        self.supportedPresets   = resolvedPresets
+        self.defaultPreset      = resolvedDefault
+        self.floatingPolicy     = syncedPolicy
         self.handoffPolicy      = handoffPolicy
-        self.sizeForPreset      = sizeForPreset
+        self.sizeForPreset      = { preset in
+            let candidate = sizeForPreset(preset)
+            guard candidate.width.isFinite, candidate.height.isFinite,
+                  candidate.width > 0, candidate.height > 0 else {
+
+                return Self.defaultSize(for: preset)
+
+            }
+            return candidate
+        }
         self.makeContent        = { preset in AnyView(content(preset)) }
         self.makeAuxiliaryPanel = makeAuxiliaryPanel
         self.makeMenuBarLabel   = makeMenuBarLabel
