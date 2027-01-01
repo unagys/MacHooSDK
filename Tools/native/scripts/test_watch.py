@@ -12,7 +12,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
+if __package__:
+    from . import watch
+else:
+    import watch
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 WATCH_SCRIPT = SCRIPT_DIR / "watch.py"
@@ -89,6 +94,7 @@ if "INVALID_LAUNCH_FILE" in content:
 
 bundle_dir = control_dir / "bundles" / f"build_{count}.machooext"
 bundle_dir.mkdir(parents=True, exist_ok=True)
+(bundle_dir / "inputs.txt").write_text(content, encoding="utf-8")
 behavior = "normal"
 for token in ("FAIL_ACTIVATE", "CLOSE_IMMEDIATELY", "HANG_ON_STDIN", "CRASH_AFTER_PUBLISH"):
     if token in content:
@@ -168,7 +174,9 @@ log_event(
 # Optional external trigger to fail activation on rollback (for rollback-loop test).
 fail_flag = control_dir / f"fail_activate_build_{args.build_id}"
 if args.behavior == "FAIL_ACTIVATE" or fail_flag.exists():
-    time.sleep(0.05)
+    # Pointerless mode needs an immediate failure. A delayed exit can cross its grace period.
+    if args.promote_pointer:
+        time.sleep(0.05)
     log_event("host_activate_failed")
     sys.exit(2)
 
@@ -404,15 +412,17 @@ class WatchBehaviorTests(WatchHarnessMixin, unittest.TestCase):
         host1 = wait_for_event(control, lambda e: e["kind"] == "host_ready" and e["build_id"] == "1")
 
         swift_file = source / "Sources" / "SampleExtension" / "plugin.swift"
+        # Write a burst. A scheduler can stretch a requested sleep past the entire debounce interval.
         for i in range(2, 8):
             swift_file.write_text(f"public let rev = {i}\n", encoding="utf-8")
-            time.sleep(0.01)
 
         host2 = wait_for_event(control, lambda e: e["kind"] == "host_ready" and e["build_id"] == "2")
         time.sleep(0.15)
         events = read_events(control)
         prep_counts = [e["count"] for e in events if e["kind"] == "prepare_start"]
         self.assertEqual(prep_counts, [1, 2], f"edit burst should collapse into one rebuild: {events}")
+        inputs = control / "bundles" / "build_2.machooext" / "inputs.txt"
+        self.assertIn("public let rev = 7\n", inputs.read_text(encoding="utf-8"))
 
         # Verify strict graceful reload order: prepare_ok(2) -> host_stdin_eof(1) -> host_start(2).
         idx_prep2_ok = next(i for i, e in enumerate(events) if e["kind"] == "prepare_ok" and e["count"] == 2)
@@ -774,14 +784,58 @@ class WatchBehaviorTests(WatchHarnessMixin, unittest.TestCase):
         self.assertEqual(proc.wait(timeout=5.0), 0)
 
 
-class WatchUnitTests(unittest.TestCase):
-    def test_kqueue_watcher_tracks_only_allowed_paths_is_idle_without_polling_and_closes_fds(self):
-        sys.path.insert(0, str(SCRIPT_DIR))
-        try:
-            import watch  # noqa: PLC0415
-        finally:
-            sys.path.pop(0)
+class WatchUnitTests(WatchHarnessMixin, unittest.TestCase):
+    def test_each_distinct_save_restarts_the_quiet_window(self):
+        _, source, _, launch, _, _ = self.make_workspace()
+        supervisor = watch.PlaygroundWatchSupervisor(source, launch, ("unused",), debounce_s=0.08)
+        self.addCleanup(supervisor._shutdown)
+        swift_file = source / "Sources" / "SampleExtension" / "plugin.swift"
+        with patch.object(watch.time, "monotonic") as clock:
+            for revision in range(2, 8):
+                now = 1.0 + (revision - 2) * 0.079
+                clock.return_value = now
+                swift_file.write_text(f"public let rev = {revision}\n", encoding="utf-8")
+                supervisor._handle_vnode_change()
+                self.assertAlmostEqual(supervisor.next_timeout(now), 0.08)
+                clock.return_value = now + 0.045
+                supervisor._handle_vnode_change()  # Duplicate notification for unchanged bytes.
+                self.assertAlmostEqual(supervisor.next_timeout(now + 0.079), 0.001)
+            self.assertEqual(supervisor.next_timeout(now + 0.081), 0)
 
+    def test_delayed_reap_does_not_promote_an_exited_pointerless_host(self):
+        with patch.object(watch.subprocess, "Popen") as spawn:
+            host = watch.ManagedHost(("example",), is_rollback=False, publish_grace_s=0.120)
+            spawn.return_value.poll.return_value = 2
+            self.assertFalse(host.check_published(host.started_at + 0.124))
+
+    def test_pointerless_host_needs_one_live_grace_check_without_idle_polling(self):
+        _, source, _, launch, _, _ = self.make_workspace()
+        supervisor = watch.PlaygroundWatchSupervisor(source, launch, ("unused",))
+        self.addCleanup(supervisor._shutdown)
+        with patch.object(watch.subprocess, "Popen") as spawn:
+            host = watch.ManagedHost(("example",), is_rollback=False, publish_grace_s=0.120)
+            spawn.return_value.poll.return_value = None
+            supervisor.active_host = host
+            try:
+                self.assertFalse(host.check_published(host.started_at + 0.119))
+                self.assertAlmostEqual(supervisor.next_timeout(host.started_at + 0.119), 0.001)
+                self.assertTrue(host.check_published(host.started_at + 0.121))
+                self.assertIsNone(supervisor.next_timeout())
+                spawn.return_value.poll.return_value = 7
+                self.assertTrue(host.check_published(host.started_at + 0.124))
+            finally:
+                supervisor.active_host = None
+
+    def test_explicit_readiness_file_never_uses_the_fallback_clock(self):
+        root, _, _, _, _, _ = self.make_workspace()
+        argv = ("example", "--promote-pointer", str(root / "missing.json"), "--bundle", str(root / "app"))
+        with patch.object(watch.subprocess, "Popen") as spawn:
+            host = watch.ManagedHost(argv, is_rollback=False, publish_grace_s=0.120)
+            spawn.return_value.poll.return_value = None
+            self.assertIsNone(host.grace_deadline)
+            self.assertFalse(host.check_published(host.started_at + 5))
+
+    def test_kqueue_watcher_tracks_only_allowed_paths_is_idle_without_polling_and_closes_fds(self):
         with tempfile.TemporaryDirectory() as tmp_raw:
             root = Path(os.path.realpath(tmp_raw))
             source = root / "ext"
@@ -831,12 +885,6 @@ class WatchUnitTests(unittest.TestCase):
                 watcher2.close()
 
     def test_supervisor_idle_timeout_is_none_and_shutdown_leaks_zero_fds(self):
-        sys.path.insert(0, str(SCRIPT_DIR))
-        try:
-            import watch  # noqa: PLC0415
-        finally:
-            sys.path.pop(0)
-
         with tempfile.TemporaryDirectory() as tmp_raw:
             root = Path(os.path.realpath(tmp_raw))
             source = root / "ext"
