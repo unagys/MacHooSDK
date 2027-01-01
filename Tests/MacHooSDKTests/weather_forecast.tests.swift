@@ -34,15 +34,21 @@ struct WeatherForecastTests {
         let sunrise = base.addingTimeInterval(6 * 3_600)
         let sunset  = base.addingTimeInterval(18 * 3_600)
 
-        let hourly = (0..<WeatherForecast.Limits.maxHourlyCount).map { index in
+        let hourly = (0..<WeatherForecast.Limits.maxHourlyCount).map { index -> WeatherForecast.Hour in
 
-            WeatherForecast.Hour(
-                date: base.addingTimeInterval(Double(index) * 3_600),
-                temperatureCelsius: 18.5 + Double(index % 6),
-                conditionSymbol: index.isMultiple(of: 2) ? "cloud.sun.fill" : "sun.max.fill",
-                precipitationChancePercent: (index * 4) % 101,
+            let date          = base.addingTimeInterval(Double(index) * 3_600)
+            let temperature   = 18.5 + Double(index % 6)
+            let symbol        = index.isMultiple(of: 2) ? "cloud.sun.fill" : "sun.max.fill"
+            let precipitation = (index * 4) % 101
+            let windSpeed     = 12.5 + Double(index)
+
+            return WeatherForecast.Hour(
+                date: date,
+                temperatureCelsius: temperature,
+                conditionSymbol: symbol,
+                precipitationChancePercent: precipitation,
                 uvIndex: index % 12,
-                windSpeedKilometersPerHour: 12.5 + Double(index)
+                windSpeedKilometersPerHour: windSpeed
             )
 
         }
