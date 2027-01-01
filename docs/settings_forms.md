@@ -191,6 +191,7 @@ Each emitted control carries a deterministic, surface-scoped, revision-tagged id
 4. **Revision freshness:** superseded or forged future revisions reject with `.staleAction(expectedRevision:receivedRevision:)`.
 5. **Visibility enforcement:** actions targeting a hidden field or hidden section (even at the current revision) reject with `.hiddenField` / `.hiddenSection`.
 6. **Strict parsing & validation:** malformed wire literals (such as `"yes"` for a toggle, `"NaN"` or `"0x1p2"` for a number, or fractional `"25.4"` for an integer field) reject with `.malformedAction`; out-of-range, off-step, unknown enum, invalid hex color, or failed custom/cross-field checks reject with `.validationFailed`.
+7. **Automatic host reconciliation:** `handleAction(_:in:)` republishes the committed `settingsForm` surface after `.applied`, `.reset`, `.rejected(.validationFailed)`, and `.rejected(.persistenceFailed)` so optimistic host controls snap back to authoritative values without custom plugin glue. Spoofed, mismatched, duplicate, stale, hidden, malformed, unchanged, and ignored actions do not trigger a republish.
 
 ### Safe Hydration & Namespace Isolation
 

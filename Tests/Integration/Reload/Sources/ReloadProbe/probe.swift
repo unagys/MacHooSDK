@@ -54,6 +54,36 @@ struct ProbeMain {
             return
 
         }
+        if CommandLine.arguments.contains("--settings-seed") {
+
+            do {
+
+                try SettingsWorkflowProbe.seedLegacyV0()
+
+            } catch {
+
+                SettingsWorkflowProbe.recordError("\(error)")
+                exit(1)
+
+            }
+            return
+
+        }
+        if CommandLine.arguments.contains("--settings-workflow") {
+
+            do {
+
+                try await SettingsWorkflowProbe.run()
+
+            } catch {
+
+                SettingsWorkflowProbe.recordError("\(error)")
+                exit(1)
+
+            }
+            return
+
+        }
         if CommandLine.arguments.contains("--power") {
 
             let manifest = PluginManifest(
@@ -921,6 +951,489 @@ private enum NetworkServiceProbe {
             try await Task.sleep(for: .milliseconds(10), tolerance: .milliseconds(2))
 
         }
+
+    }
+
+}
+
+@MainActor
+private enum SettingsWorkflowProbe {
+
+    private struct ProbeFailure: Error, CustomStringConvertible {
+
+        let description: String
+
+    }
+
+    private enum InjectedAbort: Error {
+
+        case migrationFailed
+
+    }
+
+    private struct WorkflowPrefs: Sendable, Equatable {
+
+        var enabled: Bool = true
+        var label: String = "Default"
+        var minutes: Int  = 25
+
+    }
+
+    nonisolated private static let pluginID = "dev.machoo.test.settings-workflow"
+    nonisolated private static let localKey = "local_note"
+
+    private static func makeSchema() throws -> SettingsFormSchema<WorkflowPrefs> {
+
+        try SettingsFormSchema<WorkflowPrefs>(
+            surfaceID: "settings.workflow",
+            title: "Workflow Settings",
+            defaults: WorkflowPrefs(),
+            validateState: { prefs in
+
+                if prefs.enabled && prefs.minutes < 15 {
+
+                    return "Enabled sessions need at least 15 minutes."
+
+                }
+                return nil
+
+            }
+        ) {
+
+            SettingsSection(id: "general", title: "General") {
+
+                SettingsField.toggle(key: "enabled", title: "Workflow Enabled", binding: \.enabled)
+                SettingsField.text(
+                    key: "label",
+                    title: "Workflow Label",
+                    binding: \.label,
+                    validation: .nonEmpty(maxLength: 64)
+                )
+                SettingsField.slider(
+                    key: "minutes",
+                    title: "Workflow Minutes",
+                    binding: \.minutes,
+                    in: 5...90,
+                    step: 5
+                )
+
+            }
+
+        }
+
+    }
+
+    private static func v1Migrations() -> [PluginStorageMigration] {
+
+        [
+            PluginStorageMigration(targetVersion: 1, summary: "Upgrade legacy v0 settings keys") { tx in
+
+                if let label: String = try tx.value(forKey: "legacy_label") {
+
+                    try tx.set(label, forKey: "label")
+                    try tx.removeValue(forKey: "legacy_label")
+
+                }
+                if let legacyMinutes: Int = try tx.value(forKey: "legacy_minutes") {
+
+                    let clamped = min(max(legacyMinutes, 5), 90)
+                    let snapped = ((clamped + 4) / 5) * 5
+                    try tx.set(snapped, forKey: "minutes")
+                    try tx.removeValue(forKey: "legacy_minutes")
+
+                }
+
+            },
+        ]
+
+    }
+
+    @MainActor
+    private final class WorkflowPlugin: MacHooPlugin {
+
+        let manifest = PluginManifest(
+            id: SettingsWorkflowProbe.pluginID,
+            name: "Settings Workflow Probe",
+            version: "1.0.0",
+            summary: "Verifies host SettingsForm UI, migration, validation, failed write rollback, and restart",
+            category: .system,
+            symbolName: "slider.horizontal.3",
+            requiredPermissions: [.ipc, .settingsForm]
+        )
+
+        let form: SettingsForm<WorkflowPrefs>
+        private let probeDir: URL
+        private let migrationReport: PluginStorageMigrationReport
+        private let schemaVersion: Int
+        private let localNote: String?
+        private var events: [[String: Any]] = []
+
+        init(
+            form: SettingsForm<WorkflowPrefs>,
+            probeDir: URL,
+            migrationReport: PluginStorageMigrationReport,
+            schemaVersion: Int,
+            localNote: String?
+        ) {
+
+            self.form            = form
+            self.probeDir        = probeDir
+            self.migrationReport = migrationReport
+            self.schemaVersion   = schemaVersion
+            self.localNote       = localNote
+
+        }
+
+        func activate(in context: any MacHooHostContext) async throws {
+
+            try await form.publish(to: context)
+            try writeJSON(
+                [
+                    "pid": Int(getpid()),
+                    "didMigrate": migrationReport.didMigrate,
+                    "appliedVersions": migrationReport.appliedVersions,
+                    "schemaVersion": schemaVersion,
+                    "enabled": form.values.enabled,
+                    "label": form.values.label,
+                    "minutes": form.values.minutes,
+                    "localNote": localNote ?? "",
+                    "loadIssuesCount": form.loadIssues.count,
+                    "revision": Int(form.revision),
+                ],
+                to: probeDir.appending(path: "ready-\(getpid()).json")
+            )
+
+        }
+
+        func handleAction(_ action: PluginAction, in context: any MacHooHostContext) async throws {
+
+            do {
+
+                let result = try await form.handleAction(action, in: context)
+                let outcome: String
+                let reason: String
+                switch result {
+                case .applied:
+                    outcome = "applied"
+                    reason  = ""
+                case .reset:
+                    outcome = "reset"
+                    reason  = ""
+                case .unchanged:
+                    outcome = "unchanged"
+                    reason  = ""
+                case .ignored:
+                    outcome = "ignored"
+                    reason  = ""
+                case .rejected(let rejection):
+                    switch rejection {
+                    case .validationFailed(_, let message):
+                        outcome = "rejected.validationFailed"
+                        reason  = message
+                    case .persistenceFailed(_, let message):
+                        outcome = "rejected.persistenceFailed"
+                        reason  = message
+                    default:
+                        outcome = "rejected.other"
+                        reason  = "\(rejection)"
+                    }
+                }
+
+                events.append([
+                    "index": events.count + 1,
+                    "actionID": action.actionID,
+                    "outcome": outcome,
+                    "reason": reason,
+                    "enabled": form.values.enabled,
+                    "label": form.values.label,
+                    "minutes": form.values.minutes,
+                    "revision": Int(form.revision),
+                ])
+                try writeJSON(
+                    ["pid": Int(getpid()), "events": events],
+                    to: probeDir.appending(path: "events-\(getpid()).json")
+                )
+
+            } catch {
+
+                SettingsWorkflowProbe.recordError("handleAction(\(action.actionID)) failed: \(error)")
+                throw error
+
+            }
+
+        }
+
+    }
+
+    private static func validatedStoreDir(in probeDir: URL, createIfMissing: Bool) throws -> URL {
+
+        let storeDir = probeDir.appending(path: "store", directoryHint: .isDirectory)
+        var info = stat()
+        if lstat(storeDir.path, &info) == 0 {
+
+            guard (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == geteuid() else {
+
+                throw ProbeFailure(description: "Store directory must be a user-owned non-symlink directory.")
+
+            }
+            return storeDir
+
+        }
+        guard createIfMissing else {
+
+            throw ProbeFailure(description: "Expected pre-seeded store directory.")
+
+        }
+        try FileManager.default.createDirectory(
+            at: storeDir,
+            withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700]
+        )
+        return storeDir
+
+    }
+
+    static func seedLegacyV0() throws {
+
+        let probeDir = try requireOwnedDataDir()
+        let storeDir = try validatedStoreDir(in: probeDir, createIfMissing: true)
+
+        let storage = try FilePluginStorage(pluginID: pluginID, directory: storeDir)
+        try storage.transaction { tx in
+
+            try tx.set("Focus", forKey: "legacy_label")
+            try tx.set(12, forKey: "legacy_minutes")
+            try tx.set(true, forKey: "enabled")
+            try tx.set("keep-local", forKey: localKey)
+
+        }
+        let status = try storage.verifyIntegrity()
+        guard status.existsOnDisk, status.schemaVersion == 0, status.keyCount == 4 else {
+
+            throw ProbeFailure(description: "Seeded v0 store status mismatch.")
+
+        }
+        try writeJSON(
+            ["schemaVersion": status.schemaVersion, "keyCount": status.keyCount],
+            to: probeDir.appending(path: "seeded.json")
+        )
+
+    }
+
+    static func run() async throws {
+
+        let env = ProcessInfo.processInfo.environment
+        guard let socketPath = env["MACHOO_IPC_SOCKET"], !socketPath.isEmpty else {
+
+            throw ProbeFailure(description: "MACHOO_IPC_SOCKET is required.")
+
+        }
+        let probeDir = try requireOwnedDataDir()
+        let storeDir = try validatedStoreDir(in: probeDir, createIfMissing: false)
+
+        let storage = try FilePluginStorage(pluginID: pluginID, directory: storeDir)
+        let first   = try storage.migrate(using: v1Migrations())
+        let again   = try storage.migrate(using: v1Migrations())
+        guard !again.didMigrate, again.finalVersion == 1 else {
+
+            throw ProbeFailure(description: "Repeat v1 migration was not idempotent.")
+
+        }
+        let keys = try storage.readAllKeys()
+        guard !keys.contains("legacy_label"), !keys.contains("legacy_minutes") else {
+
+            throw ProbeFailure(description: "Legacy v0 keys remained after migration.")
+
+        }
+        let status    = try storage.verifyIntegrity()
+        let localNote = try storage.readValue(forKey: localKey, as: String.self)
+        let schema    = try makeSchema()
+        let form      = try SettingsForm(pluginID: pluginID, schema: schema, storage: storage)
+        let plugin    = WorkflowPlugin(
+            form: form,
+            probeDir: probeDir,
+            migrationReport: first,
+            schemaVersion: status.schemaVersion,
+            localNote: localNote
+        )
+
+        let runner = MacHooOutOfProcessRunner(plugin: plugin, socketURL: URL(fileURLWithPath: socketPath))
+        var cleanStop = false
+        defer {
+
+            if !cleanStop { runner.client.disconnect() }
+
+        }
+
+        try await runner.start()
+
+        let pid          = getpid()
+        let failV2Trigger = probeDir.appending(path: "go-fail-v2-\(pid)")
+        let stopTrigger   = probeDir.appending(path: "go-stop-\(pid)")
+        var didRunFailV2  = false
+        let deadline      = ContinuousClock.now + .seconds(30)
+
+        while !Task.isCancelled && ContinuousClock.now < deadline {
+
+            if !didRunFailV2 && FileManager.default.fileExists(atPath: failV2Trigger.path) {
+
+                didRunFailV2 = true
+                let failing = v1Migrations() + [
+                    PluginStorageMigration(targetVersion: 2, summary: "Abort v2 migration") { tx in
+
+                        try tx.set("BROKEN", forKey: "label")
+                        try tx.removeValue(forKey: localKey)
+                        throw InjectedAbort.migrationFailed
+
+                    },
+                ]
+                var threwAbort = false
+                do {
+
+                    _ = try storage.migrate(using: failing)
+
+                } catch InjectedAbort.migrationFailed {
+
+                    threwAbort = true
+
+                }
+                let postVersion = try storage.schemaVersion()
+                let postLocal   = try storage.readValue(forKey: localKey, as: String.self) ?? ""
+                try writeJSON(
+                    [
+                        "pid": Int(pid),
+                        "threwAbort": threwAbort,
+                        "schemaVersion": postVersion,
+                        "localNote": postLocal,
+                    ],
+                    to: probeDir.appending(path: "fail-v2-\(pid).json")
+                )
+
+            }
+            if FileManager.default.fileExists(atPath: stopTrigger.path) {
+
+                cleanStop = true
+                await runner.stop()
+                return
+
+            }
+            try await Task.sleep(for: .milliseconds(20), tolerance: .milliseconds(5))
+
+        }
+        throw ProbeFailure(description: "Timed out waiting for settings workflow stop trigger.")
+
+    }
+
+    static func recordError(_ message: String) {
+
+        FileHandle.standardError.write(Data("SettingsWorkflowProbe failed: \(message)\n".utf8))
+        if let dir = try? requireOwnedDataDir() {
+
+            try? Data(message.utf8).write(to: dir.appending(path: "settings-error.txt"))
+
+        }
+
+    }
+
+    private static func requireOwnedDataDir() throws -> URL {
+
+        guard let rawDir = ProcessInfo.processInfo.environment["MACHOO_DATA_DIR"], !rawDir.isEmpty else {
+
+            throw ProbeFailure(description: "MACHOO_DATA_DIR is required.")
+
+        }
+        var trimmed = rawDir
+        while trimmed.count > 1 && trimmed.hasSuffix("/") { trimmed.removeLast() }
+        var info = stat()
+        guard lstat(trimmed, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFDIR,
+              info.st_uid == geteuid()
+        else {
+
+            throw ProbeFailure(description: "MACHOO_DATA_DIR must be an existing user-owned non-symlink directory.")
+
+        }
+        return URL(fileURLWithPath: trimmed, isDirectory: true)
+
+    }
+
+    private static func writeJSON(_ object: [String: Any], to url: URL) throws {
+
+        let data     = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        let dirURL   = url.deletingLastPathComponent()
+        let finalName = url.lastPathComponent
+        let tempName  = ".\(finalName).tmp.\(getpid()).\(UUID().uuidString)"
+
+        let dirFD = Darwin.open(dirURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dirFD >= 0 else {
+
+            throw ProbeFailure(description: "open directory failed with errno \(errno).")
+
+        }
+        defer { _ = Darwin.close(dirFD) }
+
+        var dirStat = stat()
+        guard Darwin.fstat(dirFD, &dirStat) == 0,
+              (dirStat.st_mode & S_IFMT) == S_IFDIR,
+              dirStat.st_uid == geteuid()
+        else {
+
+            throw ProbeFailure(description: "Target directory ownership changed before write.")
+
+        }
+
+        let fd = Darwin.openat(
+            dirFD,
+            tempName,
+            O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC,
+            mode_t(0o600)
+        )
+        guard fd >= 0 else {
+
+            throw ProbeFailure(description: "openat staging file failed with errno \(errno).")
+
+        }
+
+        var committed = false
+        var fdClosed  = false
+        defer {
+
+            if !fdClosed { _ = Darwin.close(fd) }
+            if !committed { _ = Darwin.unlinkat(dirFD, tempName, 0) }
+
+        }
+
+        try data.withUnsafeBytes { raw in
+
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset < raw.count {
+
+                let written = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
+                if written < 0 {
+
+                    if errno == EINTR { continue }
+                    throw ProbeFailure(description: "write failed with errno \(errno).")
+
+                }
+                offset += written
+
+            }
+
+        }
+
+        fdClosed = true
+        guard Darwin.close(fd) == 0 else {
+
+            throw ProbeFailure(description: "close staging file failed with errno \(errno).")
+
+        }
+        guard Darwin.renameat(dirFD, tempName, dirFD, finalName) == 0 else {
+
+            throw ProbeFailure(description: "renameat failed with errno \(errno).")
+
+        }
+        committed = true
 
     }
 
