@@ -109,6 +109,16 @@ public final class MacHooRegistry {
     private var registrationOrder: [String] = []
 
     @ObservationIgnored
+    private var tearingDown = false
+
+    // Nested activation can return to the same entry through another plugin. Only an independent
+    // caller can safely await a coalesced operation already on this call path.
+    @TaskLocal private static var activationPath = Set<ObjectIdentifier>()
+
+    @ObservationIgnored
+    private var retiring: [String: PluginEntry] = [:]
+
+    @ObservationIgnored
     private var activitiesByQualifiedID: [String: NotchActivity] = [:]
 
     @ObservationIgnored
@@ -152,10 +162,13 @@ public final class MacHooRegistry {
     ///   is already registered, or a validation error from `PluginManifest.validate()`.
     public func register(_ plugin: any MacHooPlugin) throws {
 
+        guard !tearingDown else { throw CancellationError() }
         let manifest = plugin.manifest
         try manifest.validate()
 
-        if entries[manifest.id] != nil {
+        if entries[manifest.id] != nil || retiring[manifest.id].map({
+            ($0.plugin as AnyObject) === (plugin as AnyObject)
+        }) == true {
 
             throw MacHooError.duplicatePluginID(manifest.id)
 
@@ -189,69 +202,99 @@ public final class MacHooRegistry {
     ///   by `MacHooPlugin.activate(in:)`.
     public func enable(pluginID: String) async throws {
 
+        try await activate(pluginID: pluginID, restoring: nil)
+
+    }
+
+    private func activate(pluginID: String, restoring snapshot: Data?, ownedByUpdate: Bool = false) async throws {
+
         guard let entry = entries[pluginID] else {
 
             throw MacHooError.pluginNotFound(pluginID)
 
         }
 
+        guard !tearingDown, !entry.stopping else { throw CancellationError() }
         if entry.state == .active { return }
+
+        // A previous generation can release an assertion under the same ID. Waiting here can
+        // self-deadlock when a plugin unregisters and enables its successor from activate().
+        guard retiring[pluginID] == nil else {
+            throw MacHooError.reloadStateInvalid(reason: "Cleanup is pending for \(pluginID).")
+        }
 
         // Coalesce concurrent callers onto the in-flight Task; otherwise two UI clicks across an
         // await boundary invoke activate(in:) twice and double-register every signal subscription.
         if let inFlight = entry.activationTask {
 
+            guard !inFlight.isCancelled else { throw CancellationError() }
+            if Self.activationPath.contains(ObjectIdentifier(entry)) {
+                if entry.restoring { return }
+                throw MacHooError.reloadStateInvalid(reason: "Recursive activation of \(pluginID).")
+            }
             try await inFlight.value
 
             return
 
         }
 
-        // Classic async ABA guard: disable(), unregister(), or hotSwap() can mutate entries[pluginID]
-        // while activate(in:) is suspended. Re-check the generation token after resume so a stale
-        // activation cannot resurrect a dead entry or stomp a freshly hot-swapped replacement.
-        entry.generation &+= 1
-        let expectedGeneration = entry.generation
-        let plugin             = entry.plugin
-        let context            = entry.context
-
+        // A retained view can keep an old context alive across a disable/re-enable of the same object.
+        // Issue a new context per activation, while preserving the installation's storage handle.
+        if entry.context.isRetired {
+            entry.context = RegistryHostContext(pluginID: pluginID, storage: entry.context.storage, registry: self)
+        }
+        let context = entry.context
+        let generation = entry.generation
         let task = Task<Void, any Error> { @MainActor in
-            try await plugin.activate(in: context)
+            defer {
+                if self.retiring[pluginID] === entry { self.retiring.removeValue(forKey: pluginID) }
+                entry.activationTask = nil
+            }
+            do {
+                let path = Self.activationPath.union([ObjectIdentifier(entry)])
+                try await Self.$activationPath.withValue(path) {
+                    try Task.checkCancellation()
+                    try await entry.plugin.activate(in: context)
+                    try Task.checkCancellation()
+                    if let snapshot {
+                        entry.restoring = true
+                        await entry.plugin.restoreReloadState(snapshot, in: context)
+                        entry.restoring = false
+                    }
+                }
+                try Task.checkCancellation()
+                guard self.entries[pluginID] === entry, entry.generation == generation else {
+                    throw CancellationError()
+                }
+                entry.state = .active
+                self.refreshPluginInfos()
+            } catch {
+                // A failed activation may already own subscriptions or have published a partial view.
+                // Never scrub a different instance registered under the same identifier.
+                entry.stopping = true
+                context.stopPublishing()
+                await entry.plugin.deactivate()
+                entry.stopping = false
+                context.retire()
+                if self.entries[pluginID] === entry, entry.generation == generation {
+                    entry.state = .failed
+                    self.dismissAllActivities(for: pluginID)
+                    self.refreshPluginInfos()
+                } else {
+                    throw CancellationError()
+                }
+                throw error
+            }
         }
         entry.activationTask = task
-
-        do {
-
+        if ownedByUpdate {
+            try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        } else {
             try await task.value
-
-            guard let current = entries[pluginID], current.generation == expectedGeneration else {
-
-                dismissAllActivities(for: pluginID)
-
-                return
-
-            }
-
-            current.activationTask = nil
-            current.state          = .active
-            refreshPluginInfos()
-
-        } catch {
-
-            // Scrub anything published before the throw so a half-booted plugin does not strand
-            // zombie activities on screen forever.
-            dismissAllActivities(for: pluginID)
-
-            if let current = entries[pluginID], current.generation == expectedGeneration {
-
-                current.activationTask = nil
-                current.state          = .failed
-                refreshPluginInfos()
-
-            }
-
-            throw error
-
         }
 
     }
@@ -269,25 +312,27 @@ public final class MacHooRegistry {
 
         }
 
-        let wasActive = entry.state == .active
         entry.generation &+= 1
         entry.activationTask?.cancel()
-        entry.activationTask = nil
-
+        entry.context.stopPublishing()
+        let wasActive = entry.state == .active
+        entry.state = .registered
         if wasActive {
-
+            entry.stopping = true
             await entry.plugin.deactivate()
-
+            entry.stopping = false
+            if retiring[pluginID] === entry { retiring.removeValue(forKey: pluginID) }
         }
-
+        // A cancelled activation can finish after unregister. Keep its cleanup services reachable
+        // until deactivate returns, and prevent that same object being reused in the meantime.
+        if entry.activationTask != nil || entry.stopping {
+            retiring[pluginID] = entry
+        } else {
+            entry.context.retire()
+        }
+        guard entries[pluginID] === entry else { return }
         dismissAllActivities(for: pluginID)
-
-        if let current = entries[pluginID] {
-
-            current.state = .registered
-            refreshPluginInfos()
-
-        }
+        refreshPluginInfos()
 
     }
 
@@ -298,16 +343,54 @@ public final class MacHooRegistry {
     /// - Throws: `MacHooError.pluginNotFound` if `pluginID` is not registered.
     public func unregister(pluginID: String) async throws {
 
-        guard entries[pluginID] != nil else {
+        guard let entry = entries[pluginID] else {
 
             throw MacHooError.pluginNotFound(pluginID)
 
         }
 
         try await disable(pluginID: pluginID)
+        guard entries[pluginID] === entry else { return }
         entries.removeValue(forKey: pluginID)
         registrationOrder.removeAll { $0 == pluginID }
         refreshPluginInfos()
+
+    }
+
+    /// First load and subsequent replacements must agree on identity. A failed first load leaves
+    /// no disabled entry for a watcher to mistake for a successful replacement on the next save.
+    func installOrSwap(pluginID: String, with plugin: any MacHooPlugin) async throws -> PluginHotSwapResult {
+
+        try Task.checkCancellation()
+        guard plugin.manifest.id == pluginID else {
+            throw MacHooError.pluginIDMismatch(expected: pluginID, actual: plugin.manifest.id)
+        }
+        guard retiring[pluginID] == nil else {
+            throw MacHooError.reloadStateInvalid(reason: "Cleanup is pending for \(pluginID).")
+        }
+        if entries[pluginID] != nil {
+            return try await hotSwap(pluginID: pluginID, with: plugin)
+        }
+
+        try register(plugin)
+        guard let entry = entries[pluginID] else { throw MacHooError.pluginNotFound(pluginID) }
+        do {
+            try await activate(pluginID: pluginID, restoring: nil, ownedByUpdate: true)
+        } catch {
+            if entries[pluginID] === entry, entry.state == .failed {
+                entries.removeValue(forKey: pluginID)
+                registrationOrder.removeAll { $0 == pluginID }
+                refreshPluginInfos()
+            }
+            throw error
+        }
+        guard entries[pluginID] === entry, entry.state == .active else { throw CancellationError() }
+        return PluginHotSwapResult(
+            pluginID: pluginID,
+            generation: reloadGeneration,
+            restoredState: false,
+            activeActivityCount: activities(for: pluginID).count
+        )
 
     }
 
@@ -315,6 +398,8 @@ public final class MacHooRegistry {
     ///
     /// Preserves the existing scoped `PluginStorage` instance and transfers ephemeral state via
     /// `captureReloadState()` and `restoreReloadState(_:in:)` when the replaced plugin was active.
+    /// Failed activation reactivates the previous instance unless a newer lifecycle request has
+    /// superseded this swap. External effects and committed storage writes are not transactional.
     ///
     /// - Parameters:
     ///   - pluginID: The reverse-DNS identifier of the registered plugin to replace.
@@ -330,6 +415,7 @@ public final class MacHooRegistry {
         with replacement: any MacHooPlugin
     ) async throws -> PluginHotSwapResult {
 
+        try Task.checkCancellation()
         try replacement.manifest.validate()
 
         guard replacement.manifest.id == pluginID else {
@@ -344,23 +430,20 @@ public final class MacHooRegistry {
 
         }
 
+        guard !tearingDown, !existing.stopping, existing.activationTask == nil, retiring[pluginID] == nil else {
+            throw MacHooError.reloadStateInvalid(reason: "A lifecycle change is in progress for \(pluginID).")
+        }
         let wasActive     = existing.state == .active
+        let retryFailure  = existing.state == .failed
         let capturedState = wasActive ? existing.plugin.captureReloadState() : nil
         // Reuse the exact storage handle so persistent state survives the swap untouched.
         let storage       = existing.context.storage
 
-        // Bump generation and cancel any pending enable() before suspending on deactivate().
-        existing.generation &+= 1
-        existing.activationTask?.cancel()
-        existing.activationTask = nil
-
-        if wasActive {
-
-            await existing.plugin.deactivate()
-
+        let retiredGeneration = existing.generation &+ 1
+        try await disable(pluginID: pluginID)
+        guard !tearingDown, entries[pluginID] === existing, existing.generation == retiredGeneration else {
+            throw CancellationError()
         }
-
-        dismissAllActivities(for: pluginID)
 
         let freshContext = RegistryHostContext(
             pluginID: pluginID,
@@ -375,17 +458,33 @@ public final class MacHooRegistry {
         entries[pluginID] = replacementEntry
         refreshPluginInfos()
 
-        var restored = false
+        if wasActive || retryFailure {
 
-        if wasActive {
-
-            try await enable(pluginID: pluginID)
-
-            if let capturedState {
-
-                await replacement.restoreReloadState(capturedState, in: freshContext)
-                restored = true
-
+            let generation = replacementEntry.generation
+            do {
+                try await activate(pluginID: pluginID, restoring: capturedState, ownedByUpdate: true)
+            } catch {
+                guard !tearingDown, entries[pluginID] === replacementEntry,
+                      replacementEntry.generation == generation, replacementEntry.state == .failed else {
+                    throw error
+                }
+                let failure = error
+                entries[pluginID] = existing
+                if retryFailure { existing.state = .failed }
+                refreshPluginInfos()
+                guard wasActive else { throw failure }
+                do {
+                    try await activate(pluginID: pluginID, restoring: capturedState)
+                } catch {
+                    throw MacHooError.reloadStateInvalid(
+                        reason: "\(pluginID) update failed (\(failure)). Recovery also failed (\(error))."
+                    )
+                }
+                throw failure
+            }
+            guard entries[pluginID] === replacementEntry, replacementEntry.generation == generation,
+                  replacementEntry.state == .active else {
+                throw CancellationError()
             }
 
         }
@@ -396,7 +495,7 @@ public final class MacHooRegistry {
         return PluginHotSwapResult(
             pluginID: pluginID,
             generation: reloadGeneration,
-            restoredState: restored,
+            restoredState: capturedState != nil,
             activeActivityCount: activities(for: pluginID).count
         )
 
@@ -406,26 +505,15 @@ public final class MacHooRegistry {
     /// and empties the registry.
     public func tearDownAll() async {
 
+        guard !tearingDown else { return }
+        tearingDown = true
+        defer { tearingDown = false }
         // Snapshot reverse order before awaiting deactivate() so reentrant mutations cannot scramble LIFO teardown.
         let orderedIDs = Array(registrationOrder.reversed())
 
         for pluginID in orderedIDs {
 
-            if let entry = entries[pluginID] {
-
-                entry.generation &+= 1
-                entry.activationTask?.cancel()
-                entry.activationTask = nil
-
-                if entry.state == .active {
-
-                    await entry.plugin.deactivate()
-
-                }
-
-            }
-
-            dismissAllActivities(for: pluginID)
+            try? await disable(pluginID: pluginID)
 
         }
 
@@ -738,8 +826,10 @@ public final class MacHooRegistry {
 private final class PluginEntry {
 
     let plugin: any MacHooPlugin
-    let context: RegistryHostContext
+    var context: RegistryHostContext
     var state: PluginLifecycleState
+    var stopping = false
+    var restoring = false
     var generation: UInt64 = 0
     var activationTask: Task<Void, any Error>?
 
@@ -765,7 +855,15 @@ private final class RegistryHostContext: MacHooHostContext {
 
     // SAFETY: Weak back-reference breaks the MacHooRegistry -> entries -> PluginEntry -> context
     // retain cycle that would otherwise pin every registered plugin in memory until process exit.
-    private weak var registry: MacHooRegistry?
+    private weak var owner: MacHooRegistry?
+    private var publishing = true
+    private var registry: MacHooRegistry? { publishing ? owner : nil }
+
+    var isRetired: Bool { owner == nil }
+
+    func stopPublishing() { publishing = false }
+
+    func retire() { owner = nil }
 
     init(
         pluginID: String,
@@ -775,7 +873,7 @@ private final class RegistryHostContext: MacHooHostContext {
 
         self.pluginID = pluginID
         self.storage  = storage
-        self.registry = registry
+        self.owner    = registry
 
     }
 
@@ -787,7 +885,7 @@ private final class RegistryHostContext: MacHooHostContext {
 
     var capabilities: any HostCapabilities {
 
-        registry?.capabilities ?? DefaultHostCapabilities.noop
+        owner?.capabilities ?? DefaultHostCapabilities.noop
 
     }
 
