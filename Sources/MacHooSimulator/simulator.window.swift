@@ -744,6 +744,11 @@ public struct MacHooSimulatorView: View {
                     ) { actionID, params in
                         model.triggerSurfaceAction(actionID, parameters: params, for: surface)
                     }
+                    .environment(\.macHooEnvironment, HostEnvironmentInfo(
+                        surfaceKind: model.surfaceKind,
+                        cameraCutout: model.surfaceKind == .dynamicIsland ? .standardPill : .none,
+                        prefersReducedMotion: model.prefersReducedMotion
+                    ))
                     .padding(12)
                     .background(
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -993,13 +998,12 @@ public struct MacHooSimulatorView: View {
     private func liveActivityView(_ activity: NotchActivity) -> some View {
 
         let content        = activity.content
-        let isIsland       = model.surfaceKind == .dynamicIsland
-        let textTopPadding = isIsland ? CGFloat(CameraCutoutMetrics.standardPill.minimumBelowCameraOffset) : 8
+        let cutout         = model.surfaceKind.simulator_cutout
+        let textTopPadding = cutout.isPresent ? CGFloat(cutout.minimumBelowCameraOffset) : 8
 
         if model.tier == .compact {
 
-            // Leading symbol and trailing badge flank the top-center camera pill across `Spacer()`.
-            HStack {
+            SimulatorCameraFlanks {
 
                 if let symbol = content?.symbolName {
 
@@ -1008,12 +1012,14 @@ public struct MacHooSimulatorView: View {
                         .foregroundStyle(.white)
 
                 }
-                Spacer()
+            } trailing: {
+
                 if let badge = content?.badgeText {
 
                     Text(badge)
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
 
                 }
 
