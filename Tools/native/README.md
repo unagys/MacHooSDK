@@ -46,6 +46,24 @@ plugin. Replace the starter increment command and its assertions together. Adapt
 dependencies individually. A view that requires an application singleton needs an explicit adapter.
 Put localized strings and images in the extension's `Resources` directory and use `Bundle.module`.
 
+## Try a service before connecting a host
+
+From the toolkit directory, add the [playback example](Examples/service_lifecycle.swift) to the
+test target of the project created above. For a different project, substitute its directory and
+test target name.
+
+```sh
+cp -n Examples/service_lifecycle.swift "$HOME/DeskPanel/Tests/DeskPanelTests/"
+cd "$HOME/DeskPanel"
+python3 scripts/dev.py test
+```
+
+The example reads the current track, retains two subscriptions and disconnects them on disable.
+One subscription fires once. The other receives each update. The action tests cover confirmation,
+a track change, a refused command, an unrelated reply and a reply after disable. They use
+`MockHostCapabilities` and leave real playback and your manifest untouched. An extension using a live
+provider must declare the required permissions and handle a denied or revoked grant.
+
 ## Recovery and limitations
 
 - Close the window or use Ctrl-C to end watch mode. A second writer for the same project is refused.
@@ -65,8 +83,14 @@ Put localized strings and images in the extension's `Resources` directory and us
 
 ```sh
 python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
+python3 scripts/verify_project.py
 ```
 
-The Python tests use temporary files and child processes. For a native check, also run the generated
-project commands above. Change a Swift file, introduce a compile error, fix it, then edit a resource.
+The verifier creates a disposable project, checks the resolved public revision, runs the starter
+and service tests, and verifies that a new failing test is discovered. It then corrects that test
+and checks the result. It also checks storage across launches and rejects corrupt, foreign and
+unsupported data without changing the saved bytes. Pass `--local-sdk /path/to/MacHooSDK` to test
+a local revision, or `--local-sdk ''` to ignore an existing `MACHOO_LOCAL_SDK` override.
+
+For a live watch check, change a Swift file, introduce a compile error, fix it, then edit a resource.
 Verify that the working window survives the compiler error and that saved settings survive the relaunch.
