@@ -42,6 +42,8 @@ import {
 
 const __max_inbox_events = 256;
 
+export { decode_weather_event, fresh_weather_forecast } from "./weather.mjs";
+
 export {
   MAX_FRAME_BYTES,
   PROTOCOL_VERSION,

@@ -76,6 +76,7 @@ from .ui import (
     validated_binding_requirements,
     vstack,
 )
+from .weather import WeatherForecast, WeatherSnapshot, decode_weather_event, fresh_weather_forecast
 
 __all__ = [
     "BINDING_DOMAINS",
@@ -104,6 +105,8 @@ __all__ = [
     "MacHooWireError",
     "PermissionReport",
     "ProtocolVersion",
+    "WeatherForecast",
+    "WeatherSnapshot",
     "apply_patches",
     "binding",
     "bound_action",
@@ -122,8 +125,10 @@ __all__ = [
     "copyable_code",
     "custom_color",
     "decode_host_event_data",
+    "decode_weather_event",
     "default_additional_events",
     "divider",
+    "fresh_weather_forecast",
     "glass_card",
     "hover_overlay",
     "hstack",

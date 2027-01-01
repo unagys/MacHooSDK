@@ -70,3 +70,60 @@ available. An explicit null or unreadable current observation clears the runner'
 constructing fixtures can call `try forecast.validate()` for a diagnostic. Preview with
 `machoo preview --self-check --scenario weather` using the [standalone workflow](projects.md).
 The scenario uses a fixed observation time. Compare against `sample.updatedAt` for deterministic tests.
+
+## Python and TypeScript
+
+Use the same `weather` permission in both clients. Set `report_permissions=True` in Python or
+`reportPermissions: true` in TypeScript. Process every `host.event` in order, including permission
+changes. Choose the event callback or the drained queue as your input so each event is applied once.
+
+```python
+from machoo_sdk import MacHooClient, decode_weather_event, fresh_weather_forecast
+
+current = None
+
+def receive(frame):
+    global current
+    if frame["type"] == "host.event":
+        current = decode_weather_event(client, frame["payload"], current)
+
+client = MacHooClient(
+    "dev.example.weather", "Weather", permissions=["ipc", "weather"],
+    report_permissions=True, on_event=receive,
+)
+
+def next_hour():
+    forecast = fresh_weather_forecast(current)
+    return forecast["hourly"][0] if forecast and forecast["hourly"] else None
+```
+
+```ts
+import { MacHooClient, decode_weather_event, fresh_weather_forecast } from "@machoo/sdk";
+import type { WeatherSnapshot }                                      from "@machoo/sdk";
+
+let current: WeatherSnapshot | null = null;
+const client = new MacHooClient({
+
+  pluginID: "dev.example.weather",
+  clientName: "Weather",
+  permissions: ["ipc", "weather"],
+  reportPermissions: true,
+  onEvent(frame) {
+
+    if (frame.type === "host.event") current = decode_weather_event(client, frame.payload, current);
+
+  },
+
+});
+
+function next_hour() {
+
+  return fresh_weather_forecast(current)?.hourly[0] ?? null;
+
+}
+```
+
+Connect the client in your extension's startup code. Set `current` back to `None` or `null` on
+disconnect. The decoders retain no location data. A host clear or a revoked grant clears the entire
+observation. An invalid forecast preserves the new summary. The freshness check accepts a
+timezone-aware Python `datetime` or JavaScript `Date` as its second argument for deterministic tests.

@@ -358,6 +358,111 @@ export declare function validate_plugin_id(plugin_id: string): void;
 export declare function is_valid_semver(version: string): boolean;
 export declare function validate_handshake_payload(payload: unknown): void;
 export declare function decode_host_event_data(event_payload: unknown): unknown;
+
+export interface WeatherHour {
+
+  readonly date: string;
+  readonly temperatureCelsius: number;
+  readonly conditionSymbol: string;
+  readonly precipitationChancePercent?: number;
+  readonly uvIndex?: number;
+  readonly windSpeedKilometersPerHour?: number;
+
+}
+
+export interface WeatherDay {
+
+  readonly date: string;
+  readonly lowCelsius: number;
+  readonly highCelsius: number;
+  readonly conditionSymbol: string;
+  readonly precipitationChancePercent?: number;
+  readonly precipitationMillimeters?: number;
+  readonly sunrise?: string;
+  readonly sunset?: string;
+
+}
+
+export interface WeatherSky {
+
+  readonly isDaylight?: boolean;
+  readonly cloudCoverFraction?: number;
+  readonly cloudAltitude?: "low" | "medium" | "high";
+  readonly condition?:
+    | "clear" | "mostlyClear" | "partlyCloudy" | "mostlyCloudy" | "cloudy" | "fog" | "haze" | "smoke" | "dust"
+    | "windy" | "breezy" | "drizzle" | "freezingDrizzle" | "rain" | "heavyRain" | "freezingRain" | "showers"
+    | "sleet" | "wintryMix" | "hail" | "flurries" | "snow" | "heavySnow" | "blowingSnow" | "blizzard"
+    | "thunderstorms" | "strongStorms" | "tropicalStorm" | "hurricane" | "tornado" | "hot" | "frigid";
+
+}
+
+export interface WeatherDetail {
+
+  readonly feelsLikeCelsius?: number;
+  readonly dewPointCelsius?: number;
+  readonly humidityPercent?: number;
+  readonly uvIndex?: number;
+  readonly windSpeedKilometersPerHour?: number;
+  readonly windGustKilometersPerHour?: number;
+  readonly windDirectionDegrees?: number;
+  readonly visibilityMeters?: number;
+  readonly pressureHectopascals?: number;
+  readonly pressureTrend?: "rising" | "falling" | "steady";
+  readonly precipitationLast24HoursMillimeters?: number;
+  readonly precipitationNext24HoursMillimeters?: number;
+  readonly moonPhase?:
+    | "newMoon" | "waxingCrescent" | "firstQuarter" | "waxingGibbous"
+    | "fullMoon" | "waningGibbous" | "lastQuarter" | "waningCrescent";
+  readonly moonrise?: string;
+  readonly moonset?: string;
+  readonly averageHighCelsius?: number;
+
+}
+
+/** Up to 24 hours and 10 days. Missing measurements are omitted, percentages use 0–100. */
+export interface WeatherForecast {
+
+  readonly hourly: readonly WeatherHour[];
+  readonly daily: readonly WeatherDay[];
+  readonly timeZoneIdentifier?: string;
+  readonly expiresAt?: string;
+  readonly highCelsius?: number;
+  readonly lowCelsius?: number;
+  readonly sunrise?: string;
+  readonly sunset?: string;
+  readonly sky?: WeatherSky;
+  readonly detail?: WeatherDetail;
+  readonly airQuality?: { readonly index: number; readonly label?: string };
+  readonly attribution?: { readonly providerName: string; readonly legalURL?: string; readonly markURL?: string };
+
+}
+
+/** Current conditions with ISO 8601 timestamps and optional forecast details. */
+export interface WeatherSnapshot {
+
+  readonly locationName: string;
+  readonly temperatureCelsius: number;
+  readonly conditionSymbol: string;
+  readonly conditionSummary: string;
+  readonly updatedAt: string;
+  readonly forecast: WeatherForecast | null;
+
+}
+
+/** Read details before expiry, or indefinitely if the host did not supply an expiry. */
+export declare function fresh_weather_forecast(sample: WeatherSnapshot | null, at?: Date): WeatherForecast | null;
+
+/**
+ * Apply each host.event payload in order from onEvent. Declare weather and enable reportPermissions
+ * for revocations. Unrelated events preserve current. Null, malformed readings and denial clear it.
+ * Reset current on disconnect. Malformed details only clear the forecast.
+ */
+export declare function decode_weather_event(
+  client: Pick<MacHooClient, "pluginID" | "permissionStatus">,
+  event_payload: unknown,
+  current?: WeatherSnapshot | null
+): WeatherSnapshot | null;
+
 export declare function create_permission_report(
   declared_permissions: Iterable<string>,
   options?: { active?: boolean }
