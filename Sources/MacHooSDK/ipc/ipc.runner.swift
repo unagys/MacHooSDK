@@ -161,27 +161,30 @@ public final class MacHooOutOfProcessRunner {
         // issued synchronously inside activate(in:) actually hit the socket instead of vanishing into nil.
         let pluginID = manifest.id
         capabilities.onRespondToRequestWithToken = { [weak self] requestID, instanceToken, actionID in
+            guard let self else { throw MacHooServiceError.inactive }
             var arguments = ["requestID": requestID, "actionID": actionID]
             if let instanceToken, !instanceToken.isEmpty {
 
                 arguments["instanceToken"] = instanceToken
 
             }
-            try self?.sendCapabilityRequest(
+            _ = try await self.sendCapabilityRPC(
                 pluginID: pluginID,
                 action: "notification.respond",
                 arguments: arguments
             )
         }
         capabilities.onRevealFile = { [weak self] url in
-            try self?.sendCapabilityRequest(
+            guard let self else { throw MacHooServiceError.inactive }
+            _ = try await self.sendCapabilityRPC(
                 pluginID: pluginID,
                 action: "transfer.reveal",
                 arguments: ["path": url.path]
             )
         }
         capabilities.onMediaCommand = { [weak self] command in
-            try self?.sendCapabilityRequest(
+            guard let self else { throw MacHooServiceError.inactive }
+            _ = try await self.sendCapabilityRPC(
                 pluginID: pluginID,
                 action: "media.command",
                 arguments: ["command": command.rawValue]
@@ -196,22 +199,25 @@ public final class MacHooOutOfProcessRunner {
             )
         }
         capabilities.onRefreshVPN = { [weak self] in
-            try self?.sendCapabilityRequest(pluginID: pluginID, action: "vpn.refresh", arguments: [:])
+            guard let self else { throw MacHooServiceError.inactive }
+            _ = try await self.sendCapabilityRPC(pluginID: pluginID, action: "vpn.refresh", arguments: [:])
         }
         capabilities.onEjectDriveWithToken = { [weak self] volumeUUID, connectionToken in
+            guard let self else { throw MacHooServiceError.inactive }
             var arguments = ["volumeUUID": volumeUUID]
             if let connectionToken, !connectionToken.isEmpty {
 
                 arguments["connectionToken"] = connectionToken
 
             }
-            try self?.sendCapabilityRequest(
+            _ = try await self.sendCapabilityRPC(
                 pluginID: pluginID,
                 action: "drive.eject",
                 arguments: arguments
             )
         }
         capabilities.onAcquireSleepAssertion = { [weak self] state in
+            guard let self else { throw MacHooServiceError.inactive }
             var args = [
                 "assertionID": state.assertionID,
                 "mode": state.mode.rawValue,
@@ -222,42 +228,52 @@ public final class MacHooOutOfProcessRunner {
                 args["expiresAt"] = ISO8601DateFormatter().string(from: expiresAt)
 
             }
-            try self?.sendCapabilityRequest(pluginID: pluginID, action: "sleep.acquire", arguments: args)
+            _ = try await self.sendCapabilityRPC(pluginID: pluginID, action: "sleep.acquire", arguments: args)
         }
         capabilities.onReleaseSleepAssertion = { [weak self] assertionID in
-            try self?.sendCapabilityRequest(
+            guard let self else { throw MacHooServiceError.inactive }
+            _ = try await self.sendCapabilityRPC(
                 pluginID: pluginID,
                 action: "sleep.release",
                 arguments: ["assertionID": assertionID]
             )
         }
         capabilities.onPresentOverlay = { [weak self] descriptor, metadata in
+            guard let self else { throw MacHooServiceError.inactive }
+            guard descriptor.pluginID == pluginID else {
+
+                throw MacHooError.invalidWirePayload(reason: "An overlay must belong to the active plugin.")
+
+            }
             var args = metadata
             args["surfaceID"]             = descriptor.id
             args["title"]                 = descriptor.title
             args["level"]                 = descriptor.level.rawValue
             args["spansAllDisplays"]      = descriptor.spansAllDisplays ? "true" : "false"
             args["releaseOnDisplaySleep"] = descriptor.releaseOnDisplaySleep ? "true" : "false"
-            try self?.sendCapabilityRequest(pluginID: pluginID, action: "overlay.present", arguments: args)
+            _ = try await self.sendCapabilityRPC(pluginID: pluginID, action: "overlay.present", arguments: args)
         }
         capabilities.onDismissOverlay = { [weak self] surfaceID in
-            try self?.sendCapabilityRequest(
+            guard let self else { throw MacHooServiceError.inactive }
+            _ = try await self.sendCapabilityRPC(
                 pluginID: pluginID,
                 action: "overlay.dismiss",
                 arguments: ["surfaceID": surfaceID]
             )
         }
         capabilities.onWriteClipboard = { [weak self] text in
-            try self?.sendCapabilityRequest(
+            guard let self else { throw MacHooServiceError.inactive }
+            _ = try await self.sendCapabilityRPC(
                 pluginID: pluginID,
                 action: "clipboard.write",
                 arguments: ["text": text]
             )
         }
         capabilities.onRunShortcut = { [weak self] name, input in
+            guard let self else { throw MacHooServiceError.inactive }
             var arguments = ["name": name]
             if let input { arguments["input"] = input }
-            try self?.sendCapabilityRequest(
+            _ = try await self.sendCapabilityRPC(
                 pluginID: pluginID,
                 action: "shortcuts.run",
                 arguments: arguments
@@ -716,6 +732,7 @@ public final class MacHooOutOfProcessRunner {
         timeoutSeconds: Double = 10.0
     ) async throws -> CapabilityResponsePayload {
 
+        try Task.checkCancellation()
         let message = MacHooWireMessage(
             payload: .capabilityRequest(
                 CapabilityRequestPayload(
@@ -728,14 +745,25 @@ public final class MacHooOutOfProcessRunner {
         let reply = try await client.sendRequest(message, timeoutSeconds: timeoutSeconds)
         switch reply.payload {
         case .capabilityResponse(let resp):
+            guard resp.pluginID == pluginID else {
+
+                throw MacHooError.invalidWirePayload(
+                    reason: "Capability response pluginID '\(resp.pluginID)' does not match '\(pluginID)'."
+                )
+
+            }
             if resp.accepted {
 
                 return resp
 
             }
-            throw MacHooError.invalidWirePayload(
-                reason: resp.errorMessage ?? "Host rejected capability '\(action)'."
-            )
+            let message = resp.errorMessage ?? "Host rejected capability '\(action)'."
+            if let code = resp.errorCode {
+
+                throw MacHooError.invalidWirePayload(reason: "\(code.rawValue): \(message)")
+
+            }
+            throw MacHooError.invalidWirePayload(reason: message)
         case .ack(let ack):
             if ack.accepted {
 
@@ -1196,7 +1224,7 @@ public final class MacHooOutOfProcessRunner {
 
             }
         case .overlayChanged:
-            if let value = try? event.decode(OverlaySurfaceUpdate.self) {
+            if let value = try? event.decode(OverlaySurfaceUpdate.self), value.descriptor.pluginID == plugin.manifest.id {
 
                 capabilities.pushOverlayUpdate(value)
 
