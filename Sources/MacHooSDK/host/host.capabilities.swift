@@ -1,4 +1,5 @@
 import Foundation
+import MacHooUI
 
 // MARK: - Signals & Subscriptions
 
@@ -1680,12 +1681,19 @@ public final class DefaultHostCapabilities:
     public private(set) var activeOverlays: [OverlaySurfaceDescriptor] = []
     private var overlaySequence: UInt64 = 0
     private var pendingOverlays: [String: UInt64] = [:]
+    var overlayPluginID: String?
 
     /// Emits when an overlay is presented, updated, or dismissed.
     public let onOverlayChanged = MacHooSignal<OverlaySurfaceUpdate>()
 
     /// The hook invoked by `presentOverlay(_:metadata:)`.
     public var onPresentOverlay: (@MainActor (OverlaySurfaceDescriptor, [String: String]) async throws -> Void)?
+
+    /// The hook invoked by `presentOverlay(_:content:)`.
+    ///
+    /// Unlike `onPresentOverlay`, leaving this hook `nil` fails closed with `MacHooServiceError.unavailable`
+    /// without falling back to metadata presentation or mutating `activeOverlays`.
+    public var onPresentOverlayContent: (@MainActor (OverlaySurfaceDescriptor, MacHooViewNode) async throws -> Void)?
 
     /// The hook invoked by `dismissOverlay(id:)`.
     public var onDismissOverlay: (@MainActor (String) async throws -> Void)?
@@ -2220,6 +2228,11 @@ public final class DefaultHostCapabilities:
     public func presentOverlay(_ descriptor: OverlaySurfaceDescriptor, metadata: [String: String]) async throws {
 
         try Task.checkCancellation()
+        if let overlayPluginID, descriptor.pluginID != overlayPluginID {
+
+            throw MacHooError.invalidWirePayload(reason: "An overlay must belong to the active plugin.")
+
+        }
         if let onPresentOverlay {
 
             let operation = beginOverlayOperation(for: descriptor.id)
@@ -2237,6 +2250,42 @@ public final class DefaultHostCapabilities:
         activeOverlays.removeAll { $0.id == descriptor.id }
         activeOverlays.append(descriptor)
         onOverlayChanged.emit(OverlaySurfaceUpdate(descriptor: descriptor, action: .present, metadata: metadata))
+
+    }
+
+    /// Validates `descriptor` and `content`, invokes `onPresentOverlayContent`, then updates `activeOverlays`
+    /// and emits an overlay presentation update if the operation has not been superseded, cancelled, revoked,
+    /// or torn down.
+    ///
+    /// Fails closed with `MacHooServiceError.unavailable` when `onPresentOverlayContent` is `nil`, without
+    /// falling back to `onPresentOverlay` or mutating overlay state.
+    ///
+    /// - Parameters:
+    ///   - descriptor: The overlay surface descriptor to present.
+    ///   - content: The validated declarative `MacHooViewNode` tree rendered inside the overlay surface.
+    ///
+    /// - Throws: `CancellationError`, `MacHooServiceError.unavailable`, `MacHooError`, or any error thrown
+    ///   by `onPresentOverlayContent`.
+    public func presentOverlay(_ descriptor: OverlaySurfaceDescriptor, content: MacHooViewNode) async throws {
+
+        try Task.checkCancellation()
+        guard let onPresentOverlayContent else { throw MacHooServiceError.unavailable }
+        if let overlayPluginID, descriptor.pluginID != overlayPluginID {
+
+            throw MacHooError.invalidWirePayload(reason: "An overlay must belong to the active plugin.")
+
+        }
+        _ = try OverlayContentCodec.validateAndEncode(descriptor: descriptor, content: content)
+
+        let operation = beginOverlayOperation(for: descriptor.id)
+        defer { finishOverlayOperation(operation, for: descriptor.id) }
+        try await onPresentOverlayContent(descriptor, content)
+        try Task.checkCancellation()
+        guard pendingOverlays[descriptor.id] == operation else { return }
+
+        activeOverlays.removeAll { $0.id == descriptor.id }
+        activeOverlays.append(descriptor)
+        onOverlayChanged.emit(OverlaySurfaceUpdate(descriptor: descriptor, action: .present))
 
     }
 

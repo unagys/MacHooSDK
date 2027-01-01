@@ -1,4 +1,5 @@
 import Foundation
+import MacHooUI
 
 // MARK: - Out-of-Process Runner
 
@@ -238,6 +239,7 @@ public final class MacHooOutOfProcessRunner {
                 arguments: ["assertionID": assertionID]
             )
         }
+        capabilities.overlayPluginID = pluginID
         capabilities.onPresentOverlay = { [weak self] descriptor, metadata in
             guard let self else { throw MacHooServiceError.inactive }
             guard descriptor.pluginID == pluginID else {
@@ -252,6 +254,29 @@ public final class MacHooOutOfProcessRunner {
             args["spansAllDisplays"]      = descriptor.spansAllDisplays ? "true" : "false"
             args["releaseOnDisplaySleep"] = descriptor.releaseOnDisplaySleep ? "true" : "false"
             _ = try await self.sendCapabilityRPC(pluginID: pluginID, action: "overlay.present", arguments: args)
+        }
+        capabilities.onPresentOverlayContent = { [weak self] descriptor, content in
+            guard let self else { throw MacHooServiceError.inactive }
+            guard descriptor.pluginID == pluginID else {
+
+                throw MacHooError.invalidWirePayload(reason: "An overlay must belong to the active plugin.")
+
+            }
+            let contentJSON = try OverlayContentCodec.validateAndEncode(descriptor: descriptor, content: content)
+            let args: [String: String] = [
+                "surfaceID": descriptor.id,
+                "title": descriptor.title,
+                "level": descriptor.level.rawValue,
+                "spansAllDisplays": descriptor.spansAllDisplays ? "true" : "false",
+                "releaseOnDisplaySleep": descriptor.releaseOnDisplaySleep ? "true" : "false",
+                "contentJSON": contentJSON
+            ]
+            _ = try await self.sendCapabilityRPC(
+                pluginID: pluginID,
+                action: "overlay.presentContent",
+                arguments: args,
+                acceptLegacyAck: false
+            )
         }
         capabilities.onDismissOverlay = { [weak self] surfaceID in
             guard let self else { throw MacHooServiceError.inactive }
@@ -729,7 +754,8 @@ public final class MacHooOutOfProcessRunner {
         pluginID: String,
         action: String,
         arguments: [String: String],
-        timeoutSeconds: Double = 10.0
+        timeoutSeconds: Double = 10.0,
+        acceptLegacyAck: Bool = true
     ) async throws -> CapabilityResponsePayload {
 
         try Task.checkCancellation()
@@ -765,13 +791,20 @@ public final class MacHooOutOfProcessRunner {
             }
             throw MacHooError.invalidWirePayload(reason: message)
         case .ack(let ack):
-            if ack.accepted {
+            if ack.accepted && acceptLegacyAck {
 
                 return CapabilityResponsePayload(
                     inReplyTo: ack.inReplyTo,
                     pluginID: pluginID,
                     accepted: true,
                     payloadJSON: ack.message
+                )
+
+            }
+            if ack.accepted {
+
+                throw MacHooError.invalidWirePayload(
+                    reason: "Host did not confirm capability '\(action)' with a capability response."
                 )
 
             }
