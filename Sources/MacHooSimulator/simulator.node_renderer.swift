@@ -2672,17 +2672,51 @@ private struct SimulatorBoundToggleLeafView: View {
 
         let canControl = bindings.canPerformNativeMediaControl(for: pluginID)
         let isOn       = bindings.toggleValue(control, for: pluginID)
-        Toggle(title, isOn: Binding(
+        let toggle = Toggle(title, isOn: Binding(
             get: { isOn },
             set: { desired in
                 _ = bindings.performNativeToggle(control, desiredValue: desired, for: pluginID)
             }
         ))
         .font(.caption)
-        // AppKit-backed checkboxes on earlier systems read the accent instead of the inherited tint.
-        .accentColor(bindingTint)
         .disabled(!canControl)
         .accessibilityLabel(title)
+        if #available(macOS 26, *) {
+            toggle
+        } else if let bindingTint {
+            // Older AppKit checkboxes ignore per-control tint, including the binding's active state.
+            toggle.toggleStyle(SimulatorTintedCheckbox(tint: bindingTint))
+        } else {
+            toggle
+        }
+
+    }
+
+}
+
+private struct SimulatorTintedCheckbox: ToggleStyle {
+
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: configuration.isOn ? "checkmark.square.fill" : "square")
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(configuration.isOn ? Color.white : tint, tint)
+                    .font(.system(size: 16))
+                    .accessibilityHidden(true)
+                configuration.label
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+                .toggleStyle(.checkbox)
+        }
 
     }
 

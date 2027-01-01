@@ -76,6 +76,34 @@ struct SimulatorPresentationTests {
 
     }
 
+    @Test("Tinted bound checkboxes retain native accessibility and toggle the authorized value")
+    func favorite() async throws {
+
+        let session = Session()
+        defer { session.stop() }
+        try await session.connect(id, grants: grants)
+        let model = session.model
+        let node = MacHooViewNode.binding(spec: .toggle(control: .favorite, title: "Favorite"))
+            .tint(when: .favorite, active: .positive, inactive: .secondary)
+        let surface = SurfaceUpsertPayload(
+            pluginID: id, surfaceID: "favorite", kind: .expandedPanel, title: "Playback", node: node
+        )
+        try await session.send(.surfaceUpsert(surface))
+        #expect(model.runScenario(id: "media").succeeded)
+        let pane = Pane(MacHooNodeRendererView(node: node, pluginID: id, bindings: model.bindings) { _, _ in
+            Issue.record("A bound checkbox escaped to the extension")
+        })
+        defer { pane.close() }
+        let initial = model.bindings.toggleValue(.favorite, for: id)
+        let checkbox = try await pane.wait_for_button("Favorite", role: .checkBox)
+        try #require(checkbox.accessibilityPerformPress?() == true)
+        try await wait_until { session.results.count == 1 }
+        #expect(session.results.first?.status == .confirmed)
+        #expect(model.bindings.toggleValue(.favorite, for: id) == !initial)
+        #expect(session.actions.isEmpty)
+
+    }
+
     @Test(
         "Denied events cannot reveal a track before authorization or after regrant",
         arguments: [NotchSurfaceKind.dynamicIsland, .hardwareNotch]
@@ -442,11 +470,11 @@ private final class Pane {
 
     }
 
-    func button(_ label: String) -> AnyObject? {
+    func button(_ label: String, role: NSAccessibility.Role = .button) -> AnyObject? {
 
         elements.first {
 
-            $0.accessibilityRole?() == .button &&
+            $0.accessibilityRole?() == role &&
                 ($0.accessibilityLabel?() == label || $0.accessibilityTitle?() == label)
 
         }
@@ -465,14 +493,14 @@ private final class Pane {
 
     }
 
-    func wait_for_button(_ name: String) async throws -> AnyObject {
+    func wait_for_button(_ name: String, role: NSAccessibility.Role = .button) async throws -> AnyObject {
 
         var control: AnyObject?
         try await wait_until {
 
             host.layoutSubtreeIfNeeded()
             host.displayIfNeeded()
-            control = button(name)
+            control = button(name, role: role)
             return control != nil
 
         }
@@ -501,7 +529,10 @@ private final class Pane {
             y_range.map { y in bitmap.colorAt(x: x, y: y)?.redComponent ?? 0 }.max() ?? 0
 
         }
-        let ink = peaks.indices.filter { peaks[$0] > 0.4 }
+        // The older bordered style draws a continuous highlight (105/255) under the 227/255 glyphs.
+        // Require foreground contrast in addition to the absolute brightness floor.
+        let threshold = max(0.4, (peaks.max() ?? 0) * 0.6)
+        let ink = peaks.indices.filter { peaks[$0] > threshold }
         // The native label separates its symbol from its caption. Pause has two vertical strokes.
         let gaps    = zip(ink, ink.dropFirst()).map { $1 - $0 - 1 }
         let split   = try #require(

@@ -1061,6 +1061,16 @@ struct SimulatorBoundOffscreenVisualTests {
         let islandExpandedImage = try renderAppKitHosted(islandExpandedView, size: CGSize(width: 468, height: 228), scale: 2)
         #expect(islandExpandedImage.width == 936)
         assertActiveControlColorsAndRetinaSharpness(in: islandExpandedImage)
+        // Exercise the 1x capture path on Retina development machines as well as virtual displays.
+        if (NSScreen.main?.backingScaleFactor ?? 1) > 1 {
+
+            let virtualDisplay = try renderAppKitHosted(
+                islandExpandedView, size: CGSize(width: 468, height: 228), scale: 2, backingScale: 1
+            )
+            #expect(virtualDisplay.width == 936 && virtualDisplay.height == 456)
+            assertActiveControlColorsAndRetinaSharpness(in: virtualDisplay)
+
+        }
 
         // 3. Hardware Notch expanded bound panel with fixed hardware-notch guide.
         let notchExpandedView = MacHooNotchPreview(
@@ -1366,12 +1376,17 @@ private func applyBackingScale(_ scale: CGFloat, to layer: CALayer?) {
 private func renderAppKitHosted<Content: View>(
     _ view: Content,
     size: CGSize,
-    scale: CGFloat
+    scale: CGFloat,
+    backingScale: CGFloat = NSScreen.main?.backingScaleFactor ?? 1
 ) throws -> CGImage {
 
     // Native controls consult the window's active appearance and scale independently of SwiftUI.
     _ = NSApplication.shared
-    let bounds  = NSRect(origin: .zero, size: size)
+    // On a 1x virtual display AppKit resamples a detached hosting view's cached text at capture time.
+    // Render at the target size during layout so the glyphs are rasterized at their final pixel density.
+    let bitmapScale = min(scale, backingScale)
+    let magnification = scale / bitmapScale
+    let bounds = NSRect(x: 0, y: 0, width: size.width * magnification, height: size.height * magnification)
     let window = PresentationOffscreenKeyWindow(
         contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false
     )
@@ -1392,6 +1407,8 @@ private func renderAppKitHosted<Content: View>(
             .accentColor(.blue)
             .environment(\.controlActiveState, .key)
             .environment(\.displayScale, scale)
+            .scaleEffect(magnification, anchor: .topLeading)
+            .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)
     )
     hosting.sizingOptions = []
     window.contentView = hosting
@@ -1406,7 +1423,7 @@ private func renderAppKitHosted<Content: View>(
     window.contentView = nil
     hosting.frame = bounds
     hosting.layoutSubtreeIfNeeded()
-    let rep = try capture_retina_view(hosting, scale: scale)
+    let rep = try capture_retina_view(hosting, scale: bitmapScale, layerScale: scale)
     guard let image = rep.cgImage else {
 
         throw MacHooError.invalidWirePayload(reason: "NSHostingView.cacheDisplay produced no CGImage.")
@@ -1418,7 +1435,7 @@ private func renderAppKitHosted<Content: View>(
 
 /// Rasterizes the mounted view at the requested density, independent of the main display.
 @MainActor
-func capture_retina_view(_ host: NSView, scale: CGFloat) throws -> NSBitmapImageRep {
+func capture_retina_view(_ host: NSView, scale: CGFloat, layerScale: CGFloat? = nil) throws -> NSBitmapImageRep {
 
     let size = host.bounds.size
     let pixelWidth  = Int((size.width * scale).rounded())
@@ -1445,7 +1462,8 @@ func capture_retina_view(_ host: NSView, scale: CGFloat) throws -> NSBitmapImage
     defer { NSGraphicsContext.restoreGraphicsState() }
     NSGraphicsContext.current = graphics
     // Ask AppKit to draw into the bitmap context, rather than resampling the screen's cached backing.
-    applyBackingScale(scale, to: host.layer)
+    // SwiftUI's text layers still need the target density when the outer bitmap is already magnified.
+    applyBackingScale(layerScale ?? scale, to: host.layer)
     host.displayIgnoringOpacity(host.bounds, in: graphics)
     return rep
 
