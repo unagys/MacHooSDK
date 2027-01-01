@@ -279,10 +279,11 @@ struct NativeFloatingCapabilitiesTests {
 
         // Session teardown invalidates suspended async catalog reads so stale session results never leak.
         caps.simulatePermissions([.mediaRead])
-        caps.backing.onSearchCatalog = { query, _ in
-            caps.backing.invalidateSession()
+        caps.backing.onSearchCatalog = { [weak caps] query, _ in
+            caps?.backing.invalidateSession()
             return MediaSearchResults(query: query, tracks: [track])
         }
+        defer { caps.backing.onSearchCatalog = nil }
         let staleSearch = try await caps.mediaCatalog.search(query: "M83", limit: 5)
         #expect(staleSearch.isEmpty)
 
