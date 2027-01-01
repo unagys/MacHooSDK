@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/unagys/MacHooSDK/schemas/wire-protocol-v2.schema.json",
   "title": "MacHooSDK Wire Protocol v1.8 / SDK v2.2 NDJSON Envelope",
-  "description": "Language-agnostic newline-delimited JSON (NDJSON) envelope spoken over same-user AF_UNIX sockets (0600, getpeereid verified). Wire 1.8.0 adds the closed MacHooViewNode.binding AST node while remaining wire-compatible with 1.0.x through 1.7.x clients.",
+  "description": "Language-agnostic newline-delimited JSON (NDJSON) envelope spoken over same-user AF_UNIX sockets (0600, getpeereid verified). Wire 1.8.0 adds the closed MacHooViewNode.binding AST node and optional SurfaceUpsertPayload.focusedKeys shortcuts while remaining wire-compatible with 1.0.x through 1.7.x clients.",
   "type": "object",
   "required": ["protocolVersion", "requestID", "sentAt", "type", "payload"],
   "properties": {
@@ -463,6 +463,65 @@
         "preserveAuxiliaryHostSurfaces": { "type": "boolean" }
       },
       "additionalProperties": false
+    },
+    "MacHooFocusedKey": {
+      "description": "Closed semantic shortcut key resolved locally by a supporting host inside a focused expandedPanel (wire 1.8.0). Never carries raw key codes, characters, modifier masks, or wildcards.",
+      "type": "string",
+      "enum": [
+        "digit0",
+        "digit1",
+        "digit2",
+        "digit3",
+        "digit4",
+        "digit5",
+        "digit6",
+        "digit7",
+        "digit8",
+        "digit9",
+        "decimal",
+        "add",
+        "subtract",
+        "multiply",
+        "divide",
+        "percent",
+        "equals",
+        "enter",
+        "delete",
+        "clear",
+        "openParenthesis",
+        "closeParenthesis",
+        "power",
+        "factorial",
+        "exponent",
+        "pi",
+        "primaryMode",
+        "secondaryMode"
+      ]
+    },
+    "MacHooFocusedKeyBinding": {
+      "description": "Closed mapping from one semantic MacHooFocusedKey to an existing parameter-free button actionID on the same expandedPanel.",
+      "type": "object",
+      "required": ["key", "actionID"],
+      "properties": {
+        "key": { "$ref": "#/$defs/MacHooFocusedKey" },
+        "actionID": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "not": {
+            "pattern": "[^A-Za-z0-9._:-]"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "MacHooFocusedKeys": {
+      "description": "Optional bounded map of 1..28 focused panel shortcuts (wire 1.8.0). JSON Schema enforces uniqueItems across binding objects; runtime validators additionally enforce per-key uniqueness across distinct actionIDs (different keys may share one actionID), require wire protocol >= 1.8.0 even for static surfaces, reject panels containing text entry controls (textField, secureField, textArea), and require each actionID to match the exact ASCII id of one visible, enabled, parameter-free button with a non-blank title on the same expandedPanel (not aliased by other controls or inactive branches, and outside conditional, scrolling, disclosure, hover-overlay, dialog, occluded zstack, opacity=0, or zero-sized wrappers; style-only tint bindings remain eligible). Supporting hosts preserve focusedKeys across surface.patch and re-validate the merged tree before committing.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 28,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/MacHooFocusedKeyBinding" }
     },
     "MacHooPickerOption": {
       "type": "object",
@@ -2023,6 +2082,7 @@
       "additionalProperties": false
     },
     "SurfaceUpsertPayload": {
+      "description": "Publishes or replaces a declarative surface. Optional focusedKeys is allowed only when kind is expandedPanel; runtime validation additionally requires protocolVersion >= 1.8.0 (even for static surfaces), per-key uniqueness, and eligible-target validation.",
       "type": "object",
       "required": [
         "pluginID",
@@ -2051,7 +2111,17 @@
         "node": { "$ref": "#/$defs/MacHooViewNode" },
         "metadata": { "$ref": "#/$defs/StringMap" },
         "floatingPolicy": { "$ref": "#/$defs/MacHooFloatingSurfacePolicy" },
-        "handoffPolicy": { "$ref": "#/$defs/MacHooSurfaceHandoffPolicy" }
+        "handoffPolicy": { "$ref": "#/$defs/MacHooSurfaceHandoffPolicy" },
+        "focusedKeys": { "$ref": "#/$defs/MacHooFocusedKeys" }
+      },
+      "if": {
+        "type": "object",
+        "required": ["focusedKeys"]
+      },
+      "then": {
+        "properties": {
+          "kind": { "const": "expandedPanel" }
+        }
       },
       "additionalProperties": false
     },
