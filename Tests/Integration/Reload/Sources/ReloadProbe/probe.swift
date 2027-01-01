@@ -39,6 +39,21 @@ struct ProbeMain {
             return
 
         }
+        if CommandLine.arguments.contains("--network-service") {
+
+            do {
+
+                try await NetworkServiceProbe.run()
+
+            } catch {
+
+                NetworkServiceProbe.recordError("\(error)")
+                exit(1)
+
+            }
+            return
+
+        }
         if CommandLine.arguments.contains("--power") {
 
             let manifest = PluginManifest(
@@ -593,6 +608,319 @@ private enum SleepServiceProbe {
 
         }
         throw ProbeFailure(description: "Timed out waiting for matching authoritative sleepAssertionChanged event.")
+
+    }
+
+}
+
+@MainActor
+private enum NetworkServiceProbe {
+
+    private struct ProbeFailure: Error, CustomStringConvertible {
+
+        let description: String
+
+    }
+
+    private static let waitTimeout: Duration = .seconds(10)
+
+    static func run() async throws {
+
+        let env = ProcessInfo.processInfo.environment
+        guard let socketPath = env["MACHOO_IPC_SOCKET"], !socketPath.isEmpty else {
+
+            throw ProbeFailure(description: "MACHOO_IPC_SOCKET is required.")
+
+        }
+        guard let rawDir = env["MACHOO_DATA_DIR"] ?? env["MACHOO_NETWORK_PROBE_DIR"], !rawDir.isEmpty else {
+
+            throw ProbeFailure(description: "MACHOO_DATA_DIR or MACHOO_NETWORK_PROBE_DIR is required.")
+
+        }
+        let probeDir = try validateOwnedDirectory(rawDir)
+        let port = try parseLoopbackPort(from: CommandLine.arguments)
+        let manifest = PluginManifest(
+            id: "dev.machoo.test.network-service",
+            name: "Network Service Probe",
+            version: "1.0.0",
+            summary: "Verifies live network snapshots, Seatbelt enforcement, display sleep/wake, and reconnect",
+            category: .system,
+            symbolName: "network",
+            requiredPermissions: [.ipc, .network, .systemEvents]
+        )
+
+        let feature1 = MacHooFeature(manifest: manifest) { _ in }
+        let runner1  = MacHooOutOfProcessRunner(plugin: feature1, socketURL: URL(fileURLWithPath: socketPath))
+        var cleanStop1 = false
+        defer {
+
+            if !cleanStop1 { runner1.client.disconnect() }
+
+        }
+
+        try await runner1.start()
+        guard let services1 = feature1.services else {
+
+            throw ProbeFailure(description: "MacHooServices unavailable after ready.")
+
+        }
+
+        let networkStatus = services1.status(for: .network)
+        if networkStatus == .denied {
+
+            // Offline respawn path after live `.network` revocation: confirm zero network snapshot and kernel EPERM.
+            try await Task.sleep(for: .milliseconds(150), tolerance: .milliseconds(25))
+            let tcp = probeLoopbackTCP(port: port)
+            try writeSandboxJSON(
+                [
+                    "pid": Int(getpid()),
+                    "networkPermission": "denied",
+                    "networkCurrentNil": services1.connectivity.current == nil,
+                    "inetConnect": tcp.connected,
+                    "inetErrno": Int(tcp.errorCode),
+                ],
+                to: probeDir.appending(path: "stage-4-offline.json")
+            )
+            try await waitForTrigger("go-teardown", in: probeDir)
+            cleanStop1 = true
+            await runner1.stop()
+            return
+
+        }
+
+        if networkStatus != .granted {
+
+            _ = try await services1.permission(.network).changes
+                .filter { $0 == .granted }
+                .wait(timeout: waitTimeout)
+
+        }
+
+        let initialSnapshot = try await awaitNetworkSnapshot(services: services1)
+        let tcp1            = probeLoopbackTCP(port: port)
+
+        var sleepEvents: [Bool] = []
+        let sleepSub = services1.power.displayAsleep.changes.compactMap { $0 }.connect { sleepEvents.append($0) }
+        defer { sleepSub.disconnect() }
+
+        var networkEvents: [NetworkStatusSnapshot] = []
+        // Observe the raw capability signal so an unchanged post-wake NWPathMonitor reading is still counted.
+        let netSub = runner1.capabilities.onNetworkChanged.connect { networkEvents.append($0) }
+        defer { netSub.disconnect() }
+        let netBeforeWake = networkEvents.count
+
+        try writeSandboxJSON(
+            [
+                "pid": Int(getpid()),
+                "networkPermission": "granted",
+                "inetConnect": tcp1.connected,
+                "inetErrno": Int(tcp1.errorCode),
+                "isOnline": initialSnapshot.isOnline,
+                "interfaceKind": initialSnapshot.interfaceKind.rawValue,
+                "hasInternetReachability": initialSnapshot.hasInternetReachability,
+                "isExpensive": initialSnapshot.isExpensive,
+            ],
+            to: probeDir.appending(path: "stage-1-online.json")
+        )
+
+        try await waitForTrigger("go-sleep-wake", in: probeDir)
+        try await waitUntil { sleepEvents.contains(true) && sleepEvents.last == false }
+        try await waitUntil { networkEvents.count > netBeforeWake }
+        let wakeSnapshot = try requireSnapshot(networkEvents.last)
+        guard services1.connectivity.current == wakeSnapshot else {
+
+            throw ProbeFailure(description: "services.connectivity.current diverged from post-wake snapshot.")
+
+        }
+        try writeSandboxJSON(
+            [
+                "pid": Int(getpid()),
+                "observedSleep": sleepEvents.contains(true),
+                "finalAsleep": sleepEvents.last ?? true,
+                "wakeInterfaceKind": wakeSnapshot.interfaceKind.rawValue,
+                "wakeIsOnline": wakeSnapshot.isOnline,
+            ],
+            to: probeDir.appending(path: "stage-2-sleep-wake.json")
+        )
+
+        try await waitForTrigger("go-reconnect", in: probeDir)
+        sleepSub.disconnect()
+        netSub.disconnect()
+        cleanStop1 = true
+        await runner1.stop()
+
+        let feature2 = MacHooFeature(manifest: manifest) { _ in }
+        let runner2  = MacHooOutOfProcessRunner(plugin: feature2, socketURL: URL(fileURLWithPath: socketPath))
+        var cleanStop2 = false
+        defer {
+
+            if !cleanStop2 { runner2.client.disconnect() }
+
+        }
+
+        try await runner2.start()
+        guard let services2 = feature2.services else {
+
+            throw ProbeFailure(description: "MacHooServices unavailable after reconnect.")
+
+        }
+        let reconnectedSnapshot = try await awaitNetworkSnapshot(services: services2)
+        let tcp2                = probeLoopbackTCP(port: port)
+        try writeSandboxJSON(
+            [
+                "pid": Int(getpid()),
+                "reconnected": true,
+                "inetConnect": tcp2.connected,
+                "inetErrno": Int(tcp2.errorCode),
+                "isOnline": reconnectedSnapshot.isOnline,
+                "interfaceKind": reconnectedSnapshot.interfaceKind.rawValue,
+            ],
+            to: probeDir.appending(path: "stage-3-reconnected.json")
+        )
+
+        // Remain alive cleanly until the host revokes `.network` and respawns under an offline sandbox.
+        while !Task.isCancelled {
+
+            try await Task.sleep(for: .seconds(1), tolerance: .milliseconds(100))
+
+        }
+        cleanStop2 = true
+        await runner2.stop()
+
+    }
+
+    static func recordError(_ message: String) {
+
+        FileHandle.standardError.write(Data("NetworkServiceProbe failed: \(message)\n".utf8))
+        let env = ProcessInfo.processInfo.environment
+        if let dir = env["MACHOO_DATA_DIR"] ?? env["MACHOO_NETWORK_PROBE_DIR"],
+           let validated = try? validateOwnedDirectory(dir)
+        {
+
+            let url = validated.appending(path: "network-error.txt")
+            try? Data(message.utf8).write(to: url)
+
+        }
+
+    }
+
+    private static func parseLoopbackPort(from arguments: [String]) throws -> UInt16 {
+
+        guard let idx = arguments.firstIndex(of: "--network-service"),
+              idx + 1 < arguments.count,
+              let port = UInt16(arguments[idx + 1]),
+              port > 0
+        else {
+
+            throw ProbeFailure(description: "Expected a valid port argument after --network-service.")
+
+        }
+        return port
+
+    }
+
+    private static func awaitNetworkSnapshot(services: MacHooServices) async throws -> NetworkStatusSnapshot {
+
+        if let current = services.connectivity.current { return current }
+        return try await services.connectivity.changes.wait(timeout: waitTimeout)
+
+    }
+
+    private static func requireSnapshot(_ snapshot: NetworkStatusSnapshot?) throws -> NetworkStatusSnapshot {
+
+        guard let snapshot else { throw ProbeFailure(description: "Missing network snapshot after wake.") }
+        return snapshot
+
+    }
+
+    private static func probeLoopbackTCP(port: UInt16) -> (connected: Bool, errorCode: Int32) {
+
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return (false, errno) }
+        defer { Darwin.close(fd) }
+
+        var addr = sockaddr_in()
+        addr.sin_len    = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port   = port.bigEndian
+        _ = "127.0.0.1".withCString { inet_pton(AF_INET, $0, &addr.sin_addr) }
+
+        let rc = withUnsafePointer(to: &addr) { ptr in
+
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+
+            }
+
+        }
+        return rc == 0 ? (true, 0) : (false, errno)
+
+    }
+
+    private static func validateOwnedDirectory(_ path: String) throws -> URL {
+
+        var trimmed = path
+        while trimmed.count > 1 && trimmed.hasSuffix("/") { trimmed.removeLast() }
+        var info = stat()
+        guard lstat(trimmed, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFDIR,
+              info.st_uid == geteuid()
+        else {
+
+            throw ProbeFailure(description: "Probe directory must be an existing user-owned non-symlink directory.")
+
+        }
+        return URL(fileURLWithPath: trimmed, isDirectory: true)
+
+    }
+
+    // Write via a same-directory temporary file and rename(2) so Seatbelt never blocks item-replacement temp paths.
+    private static func writeSandboxJSON(_ object: [String: Any], to url: URL) throws {
+
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        let tmp  = url.appendingPathExtension("tmp.\(getpid())")
+        try data.write(to: tmp)
+        guard Darwin.rename(tmp.path, url.path) == 0 else {
+
+            let code = errno
+            try? FileManager.default.removeItem(at: tmp)
+            throw ProbeFailure(description: "rename failed with errno \(code).")
+
+        }
+
+    }
+
+    private static func waitForTrigger(_ name: String, in directory: URL) async throws {
+
+        let trigger  = directory.appending(path: name)
+        let deadline = ContinuousClock.now + waitTimeout
+        while !FileManager.default.fileExists(atPath: trigger.path) {
+
+            if ContinuousClock.now >= deadline {
+
+                throw ProbeFailure(description: "Timed out waiting for host trigger '\(name)'.")
+
+            }
+            try await Task.sleep(for: .milliseconds(20), tolerance: .milliseconds(5))
+
+        }
+
+    }
+
+    private static func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+
+        let deadline = ContinuousClock.now + waitTimeout
+        while !condition() {
+
+            if ContinuousClock.now >= deadline {
+
+                throw ProbeFailure(description: "Timed out waiting for expected runtime transition.")
+
+            }
+            try await Task.sleep(for: .milliseconds(10), tolerance: .milliseconds(2))
+
+        }
 
     }
 
