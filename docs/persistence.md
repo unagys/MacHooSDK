@@ -122,6 +122,25 @@ restore into a disposable store at its original schema, run the extension's migr
 result and export the upgraded snapshot before applying it to the active store. A plan with no steps supports
 schema zero only. Reopen a storage handle whenever its directory moves.
 
+## Verify settings across process restarts
+
+From a checkout containing [SettingsRestart](../Tests/SettingsRestart/Sources/SettingsRestart/probe.swift),
+run this standalone test on macOS as a regular user.
+
+```sh
+swift run --package-path Tests/SettingsRestart SettingsRestart
+```
+
+The package uses the SDK in this checkout. It is separate from the root test suite.
+Each stage opens the same disposable store in a new process. The test migrates legacy values,
+rejects invalid edits, persists a valid edit and restores selected keys while retaining a local value
+and an excluded setting. It then checks that an aborted migration, a write to a read-only directory
+and a different plugin ID leave the committed bytes unchanged. Each failure is followed by a fresh read.
+
+Look for `SettingsRestart passed` and exit status zero. The test does not open an installed extension's
+store or require a running host. It exercises the public storage and form APIs in this checkout.
+Check that your project's selected SDK revision contains these APIs before using them.
+
 ## Limitations
 
 - **Synchronous transactions:** `transaction(_:)` takes a synchronous closure so kernel `flock(2)` locks are never held across async suspension points.
