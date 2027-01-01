@@ -85,6 +85,20 @@ public final class MacHooServices {
         handoff: MacHooSurfaceHandoffPolicy? = nil
     ) async throws {
 
+        try await show(
+            kind, id: id, title: title, node: node, width: width, height: height, policy: policy,
+            handoff: handoff, focusedKeys: nil
+        )
+
+    }
+
+    /// Declares optional focused shortcuts while preserving the same panel permission and button actions.
+    public func show(
+        _ kind: MacHooSurfaceKind, id: String, title: String, node: MacHooViewNode,
+        width: Double? = nil, height: Double? = nil, policy: MacHooFloatingSurfacePolicy? = nil,
+        handoff: MacHooSurfaceHandoffPolicy? = nil, focusedKeys: MacHooFocusedKeys?
+    ) async throws {
+
         guard let permission = PluginPermission(rawValue: kind.rawValue) else { throw MacHooServiceError.unavailable }
         try require(permission)
         if let handoff {
@@ -97,7 +111,7 @@ public final class MacHooServices {
         let payload = SurfaceUpsertPayload(
             pluginID: context.pluginID, surfaceID: id, kind: kind, title: title,
             preferredWidth: width, preferredHeight: height, node: node,
-            floatingPolicy: policy, handoffPolicy: handoff
+            floatingPolicy: policy, handoffPolicy: handoff, focusedKeys: focusedKeys
         )
         try payload.validate()
         try await runCommand(requiring: permission) { try await context.capabilities.surfaces.publishSurface(payload) }

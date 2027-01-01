@@ -150,6 +150,9 @@ public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
     /// Optional opt-in surface handoff policy claiming a built-in host surface domain while active.
     public let handoffPolicy: MacHooSurfaceHandoffPolicy?
 
+    /// Declares optional button shortcuts for a focused expanded panel on supporting hosts.
+    public let focusedKeys: MacHooFocusedKeys?
+
     // MARK: - Initialization
 
     /// Creates a wire payload to publish or live-update a declarative surface.
@@ -190,6 +193,41 @@ public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
         handoffPolicy: MacHooSurfaceHandoffPolicy? = nil
     ) {
 
+        // Preserve references to the original initializer as well as direct calls with default arguments.
+        self.init(
+            pluginID: pluginID, surfaceID: surfaceID, kind: kind, title: title, subtitle: subtitle,
+            symbolName: symbolName, badgeText: badgeText, cameraCutoutLayout: cameraCutoutLayout,
+            preferredWidth: preferredWidth, preferredHeight: preferredHeight, acceptsFileDrops: acceptsFileDrops,
+            acceptedFileTypes: acceptedFileTypes, node: node, metadata: metadata, floatingPolicy: floatingPolicy,
+            handoffPolicy: handoffPolicy, focusedKeys: nil
+        )
+
+    }
+
+    /// Creates a surface with an optional map from focused keys to existing buttons in `node`.
+    ///
+    /// Only `expandedPanel` accepts a non-`nil` map. Keep all actions available through their buttons
+    /// because a host may ignore this field. Call `validate()` before publishing.
+    public init(
+        pluginID: String,
+        surfaceID: String,
+        kind: MacHooSurfaceKind,
+        title: String,
+        subtitle: String? = nil,
+        symbolName: String? = nil,
+        badgeText: String? = nil,
+        cameraCutoutLayout: CameraCutoutLayout = .belowCamera,
+        preferredWidth: Double? = nil,
+        preferredHeight: Double? = nil,
+        acceptsFileDrops: Bool = false,
+        acceptedFileTypes: [String] = [],
+        node: MacHooViewNode,
+        metadata: [String: String] = [:],
+        floatingPolicy: MacHooFloatingSurfacePolicy? = nil,
+        handoffPolicy: MacHooSurfaceHandoffPolicy? = nil,
+        focusedKeys: MacHooFocusedKeys?
+    ) {
+
         self.pluginID           = pluginID
         self.surfaceID          = surfaceID
         self.kind               = kind
@@ -206,12 +244,13 @@ public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
         self.metadata           = metadata
         self.floatingPolicy     = floatingPolicy
         self.handoffPolicy      = handoffPolicy
+        self.focusedKeys        = focusedKeys
 
     }
 
     // MARK: - Validation
 
-    /// Validates identifiers, title bounds, finite preferred dimensions, and the declarative node tree.
+    /// Validates identifiers, title bounds, dimensions, the declarative tree and any focused key targets.
     ///
     /// - Throws: `MacHooError.invalidWirePayload(reason:)` or `MacHooError.invalidManifest(reason:)` when validation fails.
     public func validate() throws(MacHooError) {
@@ -241,7 +280,15 @@ public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
             throw .invalidWirePayload(reason: "Surface preferredHeight must be finite and within 24...900.")
 
         }
-        try node.validate()
+        if let focusedKeys {
+
+            try focusedKeys.validate(for: kind, node: node)
+
+        } else {
+
+            try node.validate()
+
+        }
         if let handoffPolicy {
 
             do {
@@ -261,6 +308,30 @@ public struct SurfaceUpsertPayload: Sendable, Hashable, Codable {
 }
 
 // MARK: - Surface Patch Payload
+
+extension SurfaceUpsertPayload {
+
+    /// Revalidates declarations against the merged tree before a server or test double publishes the change.
+    package func applying(_ patch: SurfacePatchPayload) throws -> Self {
+
+        guard pluginID == patch.pluginID, surfaceID == patch.surfaceID, kind == patch.kind else {
+
+            throw MacHooError.invalidWirePayload(reason: "A patch must address this exact surface.")
+
+        }
+        let updated = Self(
+            pluginID: pluginID, surfaceID: surfaceID, kind: kind, title: title, subtitle: subtitle,
+            symbolName: symbolName, badgeText: badgeText, cameraCutoutLayout: cameraCutoutLayout,
+            preferredWidth: preferredWidth, preferredHeight: preferredHeight, acceptsFileDrops: acceptsFileDrops,
+            acceptedFileTypes: acceptedFileTypes, node: try node.applying(patches: patch.patches),
+            metadata: metadata, floatingPolicy: floatingPolicy, handoffPolicy: handoffPolicy, focusedKeys: focusedKeys
+        )
+        try updated.validate()
+        return updated
+
+    }
+
+}
 
 /// Carries an atomic batch of keyed node replacements targeting an already-published declarative surface.
 public struct SurfacePatchPayload: Sendable, Hashable, Codable {

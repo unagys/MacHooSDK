@@ -1104,9 +1104,18 @@ public struct MacHooWireMessage: Sendable, Hashable {
 
         case .surfaceUpsert(let surface):
             try surface.validate()
-            if !protocolVersion.supportsBindings, try !surface.node.bindingPermissions().isEmpty {
+            if !protocolVersion.supportsBindings {
 
-                throw .invalidWirePayload(reason: "Host-resolved surfaces require wire 1.8 or later.")
+                if try !surface.node.bindingPermissions().isEmpty {
+
+                    throw .invalidWirePayload(reason: "Host-resolved surfaces require wire 1.8 or later.")
+
+                }
+                if surface.focusedKeys != nil {
+
+                    throw .invalidWirePayload(reason: "Focused panel shortcuts require wire 1.8 or later.")
+
+                }
 
             }
 

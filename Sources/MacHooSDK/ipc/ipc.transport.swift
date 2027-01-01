@@ -902,26 +902,7 @@ public final class MacHooIPCServer {
             }
             do {
 
-                let patchedNode = try existing.node.applying(patches: patch.patches)
-                let updated = SurfaceUpsertPayload(
-                    pluginID: existing.pluginID,
-                    surfaceID: existing.surfaceID,
-                    kind: existing.kind,
-                    title: existing.title,
-                    subtitle: existing.subtitle,
-                    symbolName: existing.symbolName,
-                    badgeText: existing.badgeText,
-                    cameraCutoutLayout: existing.cameraCutoutLayout,
-                    preferredWidth: existing.preferredWidth,
-                    preferredHeight: existing.preferredHeight,
-                    acceptsFileDrops: existing.acceptsFileDrops,
-                    acceptedFileTypes: existing.acceptedFileTypes,
-                    node: patchedNode,
-                    metadata: existing.metadata,
-                    floatingPolicy: existing.floatingPolicy,
-                    handoffPolicy: existing.handoffPolicy
-                )
-                try updated.validate()
+                let updated = try existing.applying(patch)
                 guard permitsBindings(updated, on: conn) else {
 
                     sendError(to: conn.fd, inReplyTo: message.requestID, code: .unauthorizedCapability,
@@ -1124,7 +1105,8 @@ public final class MacHooIPCServer {
     private func permitsBindings(_ surface: SurfaceUpsertPayload, on client: ClientConnection?) -> Bool {
 
         guard let permissions = try? surface.node.bindingPermissions() else { return false }
-        if permissions.isEmpty { return true }
+        // A shortcut is session-only input even when its button is an otherwise static node.
+        if permissions.isEmpty && surface.focusedKeys == nil { return true }
         guard let client, client.pluginID == surface.pluginID, client.protocolVersion.supportsBindings,
             let granted = client.grantedPermissions, surface.kind != .lockScreenWidget,
             let surfacePermission = PluginPermission(rawValue: surface.kind.rawValue),

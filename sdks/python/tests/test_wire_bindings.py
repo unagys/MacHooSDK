@@ -77,6 +77,20 @@ def _resolve_ref(root: dict[str, Any], ref: str) -> dict[str, Any]:
     return target
 
 
+def _json_equal(lhs: Any, rhs: Any) -> bool:
+    if isinstance(lhs, bool) or isinstance(rhs, bool):
+        return type(lhs) is type(rhs) and lhs == rhs
+    if isinstance(lhs, (int, float)) and isinstance(rhs, (int, float)):
+        return lhs == rhs
+    if type(lhs) is not type(rhs):
+        return False
+    if isinstance(lhs, list):
+        return len(lhs) == len(rhs) and all(_json_equal(a, b) for a, b in zip(lhs, rhs))
+    if isinstance(lhs, dict):
+        return lhs.keys() == rhs.keys() and all(_json_equal(lhs[k], rhs[k]) for k in lhs)
+    return lhs == rhs
+
+
 def _matches_schema(instance: Any, schema: dict[str, Any], root: dict[str, Any]) -> list[str]:
     """Zero-dependency Draft 2020-12 validator covering every keyword used in wire-protocol-v2.schema.json."""
     errors: list[str] = []
@@ -124,6 +138,13 @@ def _matches_schema(instance: Any, schema: dict[str, Any], root: dict[str, Any])
             errors.append(f"array length {len(instance)} < {schema['minItems']}")
         if "maxItems" in schema and len(instance) > schema["maxItems"]:
             errors.append(f"array length {len(instance)} > {schema['maxItems']}")
+        if schema.get("uniqueItems") is True:
+            seen: list[Any] = []
+            for idx, item in enumerate(instance):
+                if any(_json_equal(item, prev) for prev in seen):
+                    errors.append(f"[{idx}]: duplicate array item")
+                else:
+                    seen.append(item)
         if "items" in schema:
             for idx, item in enumerate(instance):
                 for err in _matches_schema(item, schema["items"], root):
@@ -673,6 +694,173 @@ class PythonWire18BindingsTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             validate_handshake_payload(negative_envelopes[1]["payload"])
+
+    def test_focused_keys_wire_schema_positive_negative_and_unique_items(self) -> None:
+        expected_keys = [
+            "digit0", "digit1", "digit2", "digit3", "digit4",
+            "digit5", "digit6", "digit7", "digit8", "digit9",
+            "decimal", "add", "subtract", "multiply", "divide",
+            "percent", "equals", "enter", "delete", "clear",
+            "openParenthesis", "closeParenthesis", "power", "factorial",
+            "exponent", "pi", "primaryMode", "secondaryMode",
+        ]
+        schema_keys = self.schema["$defs"]["MacHooFocusedKey"]["enum"]
+        self.assertEqual(len(schema_keys), 28)
+        self.assertEqual(schema_keys, expected_keys)
+
+        # Structural uniqueItems distinguishes booleans from integers and ignores object key order.
+        unique_schema = {"type": "array", "uniqueItems": True}
+        self.assertEqual(_matches_schema([True, 1], unique_schema, self.schema), [])
+        self.assertNotEqual(_matches_schema([1, 1.0], unique_schema, self.schema), [])
+        self.assertNotEqual(
+            _matches_schema(
+                [{"key": "enter", "actionID": "apply"}, {"actionID": "apply", "key": "enter"}],
+                unique_schema,
+                self.schema,
+            ),
+            [],
+        )
+
+        def make_surface_envelope(
+            *,
+            kind: str = "expandedPanel",
+            focused_keys: Any = ...,
+            extra_payload: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
+            payload: dict[str, Any] = {
+                "pluginID": "dev.example.focused",
+                "surfaceID": "pad",
+                "kind": kind,
+                "title": "Pad",
+                "cameraCutoutLayout": "belowCamera",
+                "acceptsFileDrops": False,
+                "acceptedFileTypes": [],
+                "node": {
+                    "button": {
+                        "id": "apply",
+                        "title": "Apply",
+                        "role": "standard",
+                        "parameters": {},
+                    }
+                },
+                "metadata": {},
+            }
+            if focused_keys is not ...:
+                payload["focusedKeys"] = focused_keys
+            if extra_payload:
+                payload.update(extra_payload)
+            return {
+                "protocolVersion": "1.8.0",
+                "requestID": "req-fk",
+                "sentAt": "2026-01-01T00:00:00Z",
+                "type": "surface.upsert",
+                "payload": payload,
+            }
+
+        # Positive: omitted focusedKeys on expandedPanel and non-panel kinds.
+        for kind in ("expandedPanel", "settingsForm"):
+            self.assertEqual(_matches_schema(make_surface_envelope(kind=kind), self.schema, self.schema), [])
+
+        # Positive: single shortcut and full 1..28 map with shared target, 1-char ID, and 128-char ID.
+        self.assertEqual(
+            _matches_schema(
+                make_surface_envelope(focused_keys=[{"key": "enter", "actionID": "apply"}]),
+                self.schema,
+                self.schema,
+            ),
+            [],
+        )
+        max_id = "aZ0._:-" + ("x" * 121)
+        self.assertEqual(len(max_id), 128)
+        full_keypad = [
+            {
+                "key": key,
+                "actionID": max_id if key in ("enter", "equals") else ("-" if key == "clear" else f"act.{key}_1:a-b"),
+            }
+            for key in expected_keys
+        ]
+        self.assertEqual(len(full_keypad), 28)
+        self.assertEqual(
+            _matches_schema(make_surface_envelope(focused_keys=full_keypad), self.schema, self.schema),
+            [],
+        )
+
+        # Negative: every non-expandedPanel kind must reject focusedKeys.
+        all_kinds = self.schema["$defs"]["MacHooSurfaceKind"]["enum"]
+        non_panel_kinds = [kind for kind in all_kinds if kind != "expandedPanel"]
+        self.assertEqual(len(non_panel_kinds), 9)
+        for kind in non_panel_kinds:
+            env = make_surface_envelope(kind=kind, focused_keys=[{"key": "enter", "actionID": "apply"}])
+            self.assertNotEqual(
+                _matches_schema(env, self.schema, self.schema),
+                [],
+                msg=f"Expected schema rejection for non-panel kind {kind}",
+            )
+
+        # Negative: 0 items, 29 distinct items, duplicate pairs (same & reordered keys), closed shape, bad keys/IDs.
+        twenty_nine_distinct = [
+            {"key": key, "actionID": f"act_{key}"} for key in expected_keys
+        ] + [{"key": "enter", "actionID": "act_extra"}]
+        negative_focused_cases: list[tuple[str, Any]] = [
+            ("empty array", []),
+            ("29 distinct items", twenty_nine_distinct),
+            (
+                "duplicate pair same key order",
+                [{"key": "enter", "actionID": "apply"}, {"key": "enter", "actionID": "apply"}],
+            ),
+            (
+                "duplicate pair different key order",
+                [{"key": "enter", "actionID": "apply"}, {"actionID": "apply", "key": "enter"}],
+            ),
+            ("wildcard key", [{"key": "*", "actionID": "apply"}]),
+            ("raw letter key", [{"key": "a", "actionID": "apply"}]),
+            ("modifier combo key", [{"key": "command+v", "actionID": "apply"}]),
+            ("escape key", [{"key": "escape", "actionID": "apply"}]),
+            ("empty key", [{"key": "", "actionID": "apply"}]),
+            ("empty actionID", [{"key": "enter", "actionID": ""}]),
+            ("blank actionID", [{"key": "enter", "actionID": "   "}]),
+            ("129-char actionID", [{"key": "enter", "actionID": "a" * 129}]),
+            ("wildcard actionID", [{"key": "enter", "actionID": "*"}]),
+            ("trailing newline actionID", [{"key": "enter", "actionID": "apply\n"}]),
+            ("embedded newline actionID", [{"key": "enter", "actionID": "ap\nply"}]),
+            ("space actionID", [{"key": "enter", "actionID": "apply now"}]),
+            ("slash actionID", [{"key": "enter", "actionID": "a/b"}]),
+            ("NUL actionID", [{"key": "enter", "actionID": "apply\x00"}]),
+            ("Kelvin sign U+212A actionID", [{"key": "enter", "actionID": "\u212A"}]),
+            ("non-ASCII actionID", [{"key": "enter", "actionID": "applé"}]),
+            ("missing actionID", [{"key": "enter"}]),
+            ("missing key", [{"actionID": "apply"}]),
+            ("extra modifiers field", [{"key": "enter", "actionID": "apply", "modifiers": "command"}]),
+            ("extra parameters field", [{"key": "enter", "actionID": "apply", "parameters": {"v": "1"}}]),
+            ("extra command field", [{"key": "enter", "actionID": "apply", "command": "open"}]),
+            ("object instead of array", {"enter": "apply"}),
+            ("null instead of omitted", None),
+            ("string instead of array", "enter"),
+        ]
+        for label, bad_focused in negative_focused_cases:
+            env = make_surface_envelope(focused_keys=bad_focused)
+            self.assertNotEqual(
+                _matches_schema(env, self.schema, self.schema),
+                [],
+                msg=f"Expected schema rejection for {label}",
+            )
+
+        # Negative: SurfaceUpsertPayload stays closed to unknown properties.
+        extra_surface = make_surface_envelope(
+            focused_keys=[{"key": "enter", "actionID": "apply"}],
+            extra_payload={"unexpectedField": True},
+        )
+        self.assertNotEqual(_matches_schema(extra_surface, self.schema, self.schema), [])
+
+        # Documented structural boundary: duplicate key with different actionIDs has distinct JSON objects,
+        # so JSON Schema uniqueItems accepts it structurally while Swift runtime validation rejects per-key reuse.
+        dup_key_diff_id = make_surface_envelope(
+            focused_keys=[
+                {"key": "enter", "actionID": "apply"},
+                {"key": "enter", "actionID": "other"},
+            ]
+        )
+        self.assertEqual(_matches_schema(dup_key_diff_id, self.schema, self.schema), [])
 
     def test_live_socket_modern_permissions_events_and_legacy_host_compatibility(self) -> None:
         # 1) Modern 1.8.0 host sends interleaved permissionsChanged + weatherChanged before handshake ack.

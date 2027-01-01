@@ -39,6 +39,26 @@ function resolve_ref(root, ref) {
 
 }
 
+function json_equal(lhs, rhs) {
+
+  if (lhs === rhs) return true;
+  if (lhs === null || rhs === null || typeof lhs !== "object" || typeof rhs !== "object") return false;
+  if (Array.isArray(lhs) !== Array.isArray(rhs)) return false;
+
+  if (Array.isArray(lhs)) {
+
+    return lhs.length === rhs.length && lhs.every((item, idx) => json_equal(item, rhs[idx]));
+
+  }
+
+  const lhs_keys = Object.keys(lhs);
+  const rhs_keys = Object.keys(rhs);
+  if (lhs_keys.length !== rhs_keys.length) return false;
+
+  return lhs_keys.every((key) => Object.prototype.hasOwnProperty.call(rhs, key) && json_equal(lhs[key], rhs[key]));
+
+}
+
 function matches_schema(instance, schema, root = __wire_schema) {
 
   const errors = [];
@@ -95,6 +115,24 @@ function matches_schema(instance, schema, root = __wire_schema) {
 
     if (schema.minItems !== undefined && instance.length < schema.minItems) errors.push("below minItems");
     if (schema.maxItems !== undefined && instance.length > schema.maxItems) errors.push("above maxItems");
+    if (schema.uniqueItems === true) {
+
+      const seen = [];
+      instance.forEach((item, idx) => {
+
+        if (seen.some((prev) => json_equal(item, prev))) {
+
+          errors.push(`[${idx}]: duplicate array item`);
+
+        } else {
+
+          seen.push(item);
+
+        }
+
+      });
+
+    }
     if (schema.items !== undefined) {
 
       instance.forEach((item, idx) => {
@@ -589,6 +627,162 @@ test("JSON Schema accepts valid 1.5-1.8 wire envelopes and rejects malformed pay
   }
 
   assert.throws(() => validate_handshake_payload(invalid_envelopes[1].payload));
+
+});
+
+test("JSON Schema enforces focusedKeys bounds, closed shape, uniqueItems, non-panel rejection, and ASCII IDs", () => {
+
+  const expected_keys = [
+    "digit0", "digit1", "digit2", "digit3", "digit4",
+    "digit5", "digit6", "digit7", "digit8", "digit9",
+    "decimal", "add", "subtract", "multiply", "divide",
+    "percent", "equals", "enter", "delete", "clear",
+    "openParenthesis", "closeParenthesis", "power", "factorial",
+    "exponent", "pi", "primaryMode", "secondaryMode",
+  ];
+  const schema_keys = __wire_schema.$defs.MacHooFocusedKey.enum;
+  assert.equal(schema_keys.length, 28);
+  assert.deepEqual(schema_keys, expected_keys);
+
+  // Structural uniqueItems distinguishes booleans from numbers and ignores object key order.
+  const unique_schema = { type: "array", uniqueItems: true };
+  assert.deepEqual(matches_schema([true, 1], unique_schema), []);
+  assert.notEqual(matches_schema([1, 1.0], unique_schema).length, 0);
+  assert.notEqual(
+    matches_schema(
+      [{ key: "enter", actionID: "apply" }, { actionID: "apply", key: "enter" }],
+      unique_schema
+    ).length,
+    0
+  );
+
+  function make_surface_envelope({ kind = "expandedPanel", focused_keys, include_focused = false, extra_payload = null } = {}) {
+
+    const payload = {
+      pluginID:           "dev.example.focused",
+      surfaceID:          "pad",
+      kind,
+      title:              "Pad",
+      cameraCutoutLayout: "belowCamera",
+      acceptsFileDrops:   false,
+      acceptedFileTypes:  [],
+      node:               { button: { id: "apply", title: "Apply", role: "standard", parameters: {} } },
+      metadata:           {},
+    };
+    if (include_focused) payload.focusedKeys = focused_keys;
+    if (extra_payload) Object.assign(payload, extra_payload);
+
+    return {
+      protocolVersion: "1.8.0",
+      requestID:       "req-fk",
+      sentAt:          "2026-01-01T00:00:00Z",
+      type:            "surface.upsert",
+      payload,
+    };
+
+  }
+
+  // Positive: omitted focusedKeys on expandedPanel and non-panel kinds.
+  for (const kind of ["expandedPanel", "settingsForm"]) {
+
+    assert.deepEqual(matches_schema(make_surface_envelope({ kind }), __wire_schema), []);
+
+  }
+
+  // Positive: single shortcut and full 1..28 map with shared target, 1-char ID, and 128-char ID.
+  assert.deepEqual(
+    matches_schema(
+      make_surface_envelope({ include_focused: true, focused_keys: [{ key: "enter", actionID: "apply" }] }),
+      __wire_schema
+    ),
+    []
+  );
+  const max_id = "aZ0._:-" + "x".repeat(121);
+  assert.equal(max_id.length, 128);
+  const full_keypad = expected_keys.map((key) => ({
+    key,
+    actionID: key === "enter" || key === "equals" ? max_id : (key === "clear" ? "-" : `act.${key}_1:a-b`),
+  }));
+  assert.equal(full_keypad.length, 28);
+  assert.deepEqual(
+    matches_schema(make_surface_envelope({ include_focused: true, focused_keys: full_keypad }), __wire_schema),
+    []
+  );
+
+  // Negative: every non-expandedPanel kind must reject focusedKeys.
+  const non_panel_kinds = __wire_schema.$defs.MacHooSurfaceKind.enum.filter((kind) => kind !== "expandedPanel");
+  assert.equal(non_panel_kinds.length, 9);
+  for (const kind of non_panel_kinds) {
+
+    const env = make_surface_envelope({
+      kind,
+      include_focused: true,
+      focused_keys:    [{ key: "enter", actionID: "apply" }],
+    });
+    assert.notEqual(matches_schema(env, __wire_schema).length, 0, `Expected rejection for kind ${kind}`);
+
+  }
+
+  // Negative: 0 items, 29 distinct items, duplicate pairs (same & reordered keys), closed shape, bad keys/IDs.
+  const twenty_nine_distinct = [
+    ...expected_keys.map((key) => ({ key, actionID: `act_${key}` })),
+    { key: "enter", actionID: "act_extra" },
+  ];
+  const negative_focused_cases = [
+    ["empty array", []],
+    ["29 distinct items", twenty_nine_distinct],
+    ["duplicate pair same key order", [{ key: "enter", actionID: "apply" }, { key: "enter", actionID: "apply" }]],
+    ["duplicate pair different key order", [{ key: "enter", actionID: "apply" }, { actionID: "apply", key: "enter" }]],
+    ["wildcard key", [{ key: "*", actionID: "apply" }]],
+    ["raw letter key", [{ key: "a", actionID: "apply" }]],
+    ["modifier combo key", [{ key: "command+v", actionID: "apply" }]],
+    ["escape key", [{ key: "escape", actionID: "apply" }]],
+    ["empty key", [{ key: "", actionID: "apply" }]],
+    ["empty actionID", [{ key: "enter", actionID: "" }]],
+    ["blank actionID", [{ key: "enter", actionID: "   " }]],
+    ["129-char actionID", [{ key: "enter", actionID: "a".repeat(129) }]],
+    ["wildcard actionID", [{ key: "enter", actionID: "*" }]],
+    ["trailing newline actionID", [{ key: "enter", actionID: "apply\n" }]],
+    ["embedded newline actionID", [{ key: "enter", actionID: "ap\nply" }]],
+    ["space actionID", [{ key: "enter", actionID: "apply now" }]],
+    ["slash actionID", [{ key: "enter", actionID: "a/b" }]],
+    ["NUL actionID", [{ key: "enter", actionID: "apply\u0000" }]],
+    ["Kelvin sign U+212A actionID", [{ key: "enter", actionID: "\u212A" }]],
+    ["non-ASCII actionID", [{ key: "enter", actionID: "applé" }]],
+    ["missing actionID", [{ key: "enter" }]],
+    ["missing key", [{ actionID: "apply" }]],
+    ["extra modifiers field", [{ key: "enter", actionID: "apply", modifiers: "command" }]],
+    ["extra parameters field", [{ key: "enter", actionID: "apply", parameters: { v: "1" } }]],
+    ["extra command field", [{ key: "enter", actionID: "apply", command: "open" }]],
+    ["object instead of array", { enter: "apply" }],
+    ["null instead of omitted", null],
+    ["string instead of array", "enter"],
+  ];
+  for (const [label, bad_focused] of negative_focused_cases) {
+
+    const env = make_surface_envelope({ include_focused: true, focused_keys: bad_focused });
+    assert.notEqual(matches_schema(env, __wire_schema).length, 0, `Expected rejection for ${label}`);
+
+  }
+
+  // Negative: SurfaceUpsertPayload stays closed to unknown properties.
+  const extra_surface = make_surface_envelope({
+    include_focused: true,
+    focused_keys:    [{ key: "enter", actionID: "apply" }],
+    extra_payload:   { unexpectedField: true },
+  });
+  assert.notEqual(matches_schema(extra_surface, __wire_schema).length, 0);
+
+  // Documented structural boundary: duplicate key with different actionIDs has distinct JSON objects,
+  // so JSON Schema uniqueItems accepts it structurally while Swift runtime validation rejects per-key reuse.
+  const dup_key_diff_id = make_surface_envelope({
+    include_focused: true,
+    focused_keys:    [
+      { key: "enter", actionID: "apply" },
+      { key: "enter", actionID: "other" },
+    ],
+  });
+  assert.deepEqual(matches_schema(dup_key_diff_id, __wire_schema), []);
 
 });
 

@@ -193,3 +193,37 @@ Conditional layout with status condition and fallback branch:
 - **Native toggles (`MacHooNativeToggle`):** `favorite`, `shuffle`
 - **Conditions (`MacHooCondition`):** unit cases `playing`, `favorite`, `shuffled`, `charging`, `lowPowerMode`, `capsLock`, `fullScreen`, plus `{"status":{"domain":...,"state":...}}`
 - **Color tokens (`MacHooColorToken`):** unit cases `primary`, `secondary`, `tertiary`, `accent`, `positive`, `warning`, `destructive`, `info`, plus `{"custom":{"hex":"#RRGGBB"}}` (6- or 8-digit ASCII hex, optional `#`)
+
+## Focused Panel Shortcuts (`SurfaceUpsertPayload.focusedKeys`, Wire 1.8.0)
+
+Wire `1.8.0` adds the optional `focusedKeys` field to `SurfaceUpsertPayload` so a supporting host can activate an existing parameter-free button while its `expandedPanel` holds keyboard focus (see [`focused_keys.md`](focused_keys.md) for usage examples and host dispatch rules).
+
+### Wire Shape & Closed Schema Rules
+
+Omit `focusedKeys` when declaring no shortcuts (`SurfaceUpsertPayload` remains closed with `additionalProperties: false`). When present:
+
+- `kind` MUST be `"expandedPanel"`.
+- `protocolVersion` MUST be `>= 1.8.0` even when `node` contains no `.binding` nodes; wire validation rejects `focusedKeys` on `< 1.8.0` envelopes with `invalidPayload`, while plain `< 1.8.0` `surface.upsert` and `surface.patch` frames without `.binding` or `focusedKeys` remain valid.
+- `focusedKeys` is an array of `1...28` unique closed objects, each with exactly two required string fields and `additionalProperties: false`:
+  - `key`: one of the 28 closed `MacHooFocusedKey` values (`digit0`–`digit9`, `decimal`, `add`, `subtract`, `multiply`, `divide`, `percent`, `equals`, `enter`, `delete`, `clear`, `openParenthesis`, `closeParenthesis`, `power`, `factorial`, `exponent`, `pi`, `primaryMode`, `secondaryMode`).
+  - `actionID`: `1...128` ASCII letters, digits, `.`, `_`, `:`, or `-` (enforced in JSON Schema with `minLength: 1`, `maxLength: 128`, and `not: { "pattern": "[^A-Za-z0-9._:-]" }` so trailing newlines are rejected across ECMA-262 and Python regex engines).
+
+```json
+"focusedKeys": [
+  {"actionID": "apply", "key": "enter"},
+  {"actionID": "apply", "key": "equals"}
+]
+```
+
+### Runtime Semantic & Authorization Checks
+
+JSON Schema validates closed object shape, `key` vocabulary, `actionID` character class/length, `1...28` bounds, `uniqueItems` across identical objects, and `focusedKeys` => `kind == "expandedPanel"`. Runtime validators and hosts enforce additional semantic and session checks:
+
+- **Per-key uniqueness:** each `key` may appear at most once in `focusedKeys` even when paired with different `actionID` values. Distinct keys (such as `equals` and `enter`) may share one `actionID`.
+- **Eligible-target tree validation:** panels containing text entry controls (`textField`, `secureField`, `textArea`) cannot declare `focusedKeys`. Every mapped `actionID` must match the exact ASCII `id` of one visible, enabled, parameter-free `.button` with a non-blank title on the same panel, must not be aliased by another control or inactive branch, and must sit outside conditional `.binding` branches (style-only `.tint` remains eligible), `.scroll`, `.disclosure`, `.hoverOverlay` overlays, `.presentation` dialogs/details, non-top `.zstack` layers, `opacity == 0`, and zero-width/zero-height `.styled` wrappers.
+- **Distinct error boundaries:**
+  - `invalidPayload`: `< 1.8.0` frame carrying `focusedKeys` (or `.binding`), malformed/duplicate `focusedKeys`, ineligible targets, or a `surface.patch` whose merged tree breaks an existing target.
+  - `unsupportedVersion`: frame `protocolVersion` incompatible with the host or differing from the connection's negotiated session version.
+  - `unauthorizedCapability`: valid `1.8.0` `focusedKeys` surface or patch lacking a live granted `expandedPanel` permission (or any required binding domain permission).
+- **Patch preservation:** `surface.patch` carries no `focusedKeys` field; supporting hosts preserve the existing `focusedKeys` map across patches and re-validate the merged tree before committing. Use a full `surface.upsert` to change or remove `focusedKeys`. Version `1.8.0` alone does not imply host shortcut dispatch; older or non-supporting readers may ignore the optional field and render the same pointer-usable buttons.
+- **Client scope:** structural schema validation in the Python and TypeScript test suites covers `schemas/wire-protocol-v2.schema.json` only and does not provide Python or TypeScript production `focusedKeys` builders or client-side shortcut validation.
