@@ -6,6 +6,9 @@ import PackageDescription
 let localSDKOverride = ProcessInfo.processInfo.environment["MACHOO_LOCAL_SDK"]?
     .trimmingCharacters(in: .whitespacesAndNewlines)
 
+let useNativeRuntime = ProcessInfo.processInfo.environment["MACHOO_NATIVE_RUNTIME"]?
+    .trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+
 let sdkDependency: Package.Dependency
 let sdkPackageName: String
 
@@ -15,6 +18,12 @@ if let localSDKOverride, !localSDKOverride.isEmpty {
     sdkPackageName = URL(fileURLWithPath: localSDKOverride)
         .standardizedFileURL
         .lastPathComponent
+
+} else if useNativeRuntime {
+
+    fatalError(
+        "MACHOO_NATIVE_RUNTIME=1 requires MACHOO_LOCAL_SDK pointing to a compatible MacHooSDK checkout providing MacHooSDKRuntime."
+    )
 
 } else {
 
@@ -28,36 +37,60 @@ if let localSDKOverride, !localSDKOverride.isEmpty {
 
 }
 
-let package = Package(
-    name: "{{NAME}}",
-    defaultLocalization: "en",
-    platforms: [
-        .macOS(.v14)
-    ],
-    products: [
-        .library(
-            name: "{{TARGET}}",
-            type: .dynamic,
-            targets: ["{{TARGET}}"]
-        ),
+// Swift and Objective-C class metadata from earlier libraries stays in the process.
+// Keep the product and source path stable, but give every loaded revision a distinct module.
+let extensionModule: String
+if useNativeRuntime {
+
+    guard let raw = ProcessInfo.processInfo.environment["MACHOO_NATIVE_REVISION"],
+          let revision = UInt64(raw), revision > 0, String(revision) == raw else {
+        fatalError("Set MACHOO_NATIVE_REVISION to a unique positive integer for each native build.")
+    }
+    extensionModule = "{{TARGET}}_r\(revision)"
+
+} else {
+
+    extensionModule = "{{TARGET}}"
+
+}
+
+let extensionDependencies: [Target.Dependency] = [
+    .product(name: useNativeRuntime ? "MacHooSDKRuntime" : "MacHooSDK", package: sdkPackageName)
+]
+
+let extensionSwiftSettings: [SwiftSetting] = useNativeRuntime
+    ? [.define("MACHOO_NATIVE_RUNTIME")]
+    : []
+
+var products: [Product] = [
+    .library(
+        name: "{{TARGET}}",
+        type: .dynamic,
+        targets: [extensionModule]
+    )
+]
+
+var targets: [Target] = [
+    .target(
+        name: extensionModule,
+        dependencies: extensionDependencies,
+        path: "Sources/{{TARGET}}",
+        resources: [
+            .process("Resources")
+        ],
+        swiftSettings: extensionSwiftSettings
+    )
+]
+
+if !useNativeRuntime {
+
+    products.append(
         .executable(
             name: "{{HARNESS}}",
             targets: ["{{HARNESS}}"]
         )
-    ],
-    dependencies: [
-        sdkDependency
-    ],
-    targets: [
-        .target(
-            name: "{{TARGET}}",
-            dependencies: [
-                .product(name: "MacHooSDK", package: sdkPackageName)
-            ],
-            resources: [
-                .process("Resources")
-            ]
-        ),
+    )
+    targets.append(contentsOf: [
         .executableTarget(
             name: "{{HARNESS}}",
             dependencies: [
@@ -74,5 +107,19 @@ let package = Package(
                 .product(name: "MacHooSDKTesting", package: sdkPackageName)
             ]
         )
-    ]
+    ])
+
+}
+
+let package = Package(
+    name: "{{NAME}}",
+    defaultLocalization: "en",
+    platforms: [
+        .macOS(.v14)
+    ],
+    products: products,
+    dependencies: [
+        sdkDependency
+    ],
+    targets: targets
 )

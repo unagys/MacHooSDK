@@ -10,6 +10,7 @@ let package = Package(
     products: [
         .library(name: "MacHooUI", targets: ["MacHooUI"]),
         .library(name: "MacHooSDK", targets: ["MacHooSDK"]),
+        .library(name: "MacHooSDKRuntime", type: .dynamic, targets: ["MacHooUI", "MacHooSDK"]),
         .library(name: "MacHooSDKTesting", targets: ["MacHooSDKTesting"]),
         .library(name: "MacHooSimulator", targets: ["MacHooSimulator"]),
         .executable(name: "machoo", targets: ["MacHooCLI"]),

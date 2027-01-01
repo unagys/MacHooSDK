@@ -145,23 +145,7 @@ public enum MacHooDynamicBundleLoader {
     ) async throws -> PluginHotSwapResult {
 
         let replacement = try loadPlugin(from: bundleURL)
-
-        // First-load fallback lets dev file-watchers call hotSwap() unconditionally on iteration 0
-        // and iteration 47 without maintaining parallel bootstrap code paths.
-        if registry.plugin(id: pluginID) == nil {
-
-            try registry.register(replacement)
-            try await registry.enable(pluginID: replacement.manifest.id)
-            return PluginHotSwapResult(
-                pluginID: replacement.manifest.id,
-                generation: registry.reloadGeneration,
-                restoredState: false,
-                activeActivityCount: registry.activities(for: replacement.manifest.id).count
-            )
-
-        }
-
-        return try await registry.hotSwap(pluginID: pluginID, with: replacement)
+        return try await registry.installOrSwap(pluginID: pluginID, with: replacement)
 
     }
 

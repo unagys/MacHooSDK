@@ -28,3 +28,5 @@ jobs:
         run: python3 Tools/native/scripts/verify_project.py --local-sdk ''
       - name: Verify a generated project against this checkout
         run: python3 Tools/native/scripts/verify_project.py --local-sdk "$GITHUB_WORKSPACE"
+      - name: Verify shared SDK linkage, native reload and rollback
+        run: python3 -B -O Tools/native/scripts/verify_runtime.py --local-sdk "$GITHUB_WORKSPACE"
