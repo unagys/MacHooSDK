@@ -1390,8 +1390,7 @@ public final class DefaultHostCapabilities:
         }
         if !granted.contains(.overlay) {
 
-            onOverlayChanged.invalidateDelivery()
-            activeOverlays = []
+            invalidateOverlays()
 
         }
         if !granted.contains(.clipboard) {
@@ -1457,7 +1456,7 @@ public final class DefaultHostCapabilities:
         currentVPN = nil
         currentNetwork = nil
         activeAssertion = nil
-        activeOverlays = []
+        invalidateOverlays()
         latestEntry = nil
         currentApp = nil
         currentStats = nil
@@ -1679,6 +1678,8 @@ public final class DefaultHostCapabilities:
 
     /// The currently active standalone overlay descriptors.
     public private(set) var activeOverlays: [OverlaySurfaceDescriptor] = []
+    private var overlaySequence: UInt64 = 0
+    private var pendingOverlays: [String: UInt64] = [:]
 
     /// Emits when an overlay is presented, updated, or dismissed.
     public let onOverlayChanged = MacHooSignal<OverlaySurfaceUpdate>()
@@ -1688,6 +1689,30 @@ public final class DefaultHostCapabilities:
 
     /// The hook invoked by `dismissOverlay(id:)`.
     public var onDismissOverlay: (@MainActor (String) async throws -> Void)?
+
+    /// Only the most recent request for each surface may commit. Never reset the sequence on regrant.
+    private func beginOverlayOperation(for surfaceID: String) -> UInt64 {
+
+        overlaySequence &+= 1
+        pendingOverlays[surfaceID] = overlaySequence
+        return overlaySequence
+
+    }
+
+    private func finishOverlayOperation(_ operation: UInt64, for surfaceID: String) {
+
+        // A late completion must not remove its successor's pending token.
+        if pendingOverlays[surfaceID] == operation { pendingOverlays.removeValue(forKey: surfaceID) }
+
+    }
+
+    private func invalidateOverlays() {
+
+        pendingOverlays.removeAll()
+        onOverlayChanged.invalidateDelivery()
+        activeOverlays = []
+
+    }
 
     // MARK: - Extended Desktop & Automation State, Signals & Hooks
 
@@ -1890,6 +1915,7 @@ public final class DefaultHostCapabilities:
     /// - Parameter update: The overlay presentation, update, or dismissal event.
     public func pushOverlayUpdate(_ update: OverlaySurfaceUpdate) {
 
+        pendingOverlays.removeValue(forKey: update.descriptor.id)
         switch update.action {
         case .present, .update:
             activeOverlays.removeAll { $0.id == update.descriptor.id }
@@ -2183,35 +2209,59 @@ public final class DefaultHostCapabilities:
 
     }
 
-    /// Updates `activeOverlays`, emits an overlay presentation update, and invokes `onPresentOverlay`.
+    /// Invokes `onPresentOverlay` when wired, then updates `activeOverlays` and emits an overlay presentation update
+    /// if the operation has not been superseded, cancelled, revoked, or torn down.
     ///
     /// - Parameters:
     ///   - descriptor: The overlay surface descriptor to present.
     ///   - metadata: Key-value metadata forwarded to the host renderer.
     ///
-    /// - Throws: Any error thrown by `onPresentOverlay`.
+    /// - Throws: `CancellationError` or any error thrown by `onPresentOverlay`.
     public func presentOverlay(_ descriptor: OverlaySurfaceDescriptor, metadata: [String: String]) async throws {
 
-        // Optimistically update local overlay state and emit before awaiting the hook so
-        // in-process listeners observe the descriptor immediately even when no IPC hook is wired.
+        try Task.checkCancellation()
+        if let onPresentOverlay {
+
+            let operation = beginOverlayOperation(for: descriptor.id)
+            defer { finishOverlayOperation(operation, for: descriptor.id) }
+            try await onPresentOverlay(descriptor, metadata)
+            try Task.checkCancellation()
+            guard pendingOverlays[descriptor.id] == operation else { return }
+
+        } else {
+
+            pendingOverlays.removeValue(forKey: descriptor.id)
+
+        }
+
         activeOverlays.removeAll { $0.id == descriptor.id }
         activeOverlays.append(descriptor)
         onOverlayChanged.emit(OverlaySurfaceUpdate(descriptor: descriptor, action: .present, metadata: metadata))
 
-        if let onPresentOverlay {
-
-            try await onPresentOverlay(descriptor, metadata)
-
-        }
-
     }
 
-    /// Removes `surfaceID` from `activeOverlays`, emits a dismissal update if present, and invokes `onDismissOverlay`.
+    /// Invokes `onDismissOverlay` when wired, then removes `surfaceID` from `activeOverlays` and emits a dismissal
+    /// update if present and the operation has not been superseded, cancelled, revoked, or torn down.
     ///
     /// - Parameter surfaceID: The identifier of the overlay surface to dismiss.
     ///
-    /// - Throws: Any error thrown by `onDismissOverlay`.
+    /// - Throws: `CancellationError` or any error thrown by `onDismissOverlay`.
     public func dismissOverlay(id surfaceID: String) async throws {
+
+        try Task.checkCancellation()
+        if let onDismissOverlay {
+
+            let operation = beginOverlayOperation(for: surfaceID)
+            defer { finishOverlayOperation(operation, for: surfaceID) }
+            try await onDismissOverlay(surfaceID)
+            try Task.checkCancellation()
+            guard pendingOverlays[surfaceID] == operation else { return }
+
+        } else {
+
+            pendingOverlays.removeValue(forKey: surfaceID)
+
+        }
 
         let removed = activeOverlays.first { $0.id == surfaceID }
         activeOverlays.removeAll { $0.id == surfaceID }
@@ -2219,11 +2269,6 @@ public final class DefaultHostCapabilities:
         if let removed {
 
             onOverlayChanged.emit(OverlaySurfaceUpdate(descriptor: removed, action: .dismiss))
-
-        }
-        if let onDismissOverlay {
-
-            try await onDismissOverlay(surfaceID)
 
         }
 
