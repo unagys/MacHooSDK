@@ -206,8 +206,8 @@ enum MacHooProjectScaffolder {
     /// Public `MacHooSDK` repository URL embedded in generated `Package.swift` manifests.
     static let publicSDKRepositoryURL = "https://github.com/unagys/MacHooSDK.git"
 
-    /// Reachable public `MacHooSDK` 2.2 (wire 1.7) revision pinned for remote builds when `MACHOO_LOCAL_SDK` is unset.
-    static let pinnedPublicSDKRevision = "0f30084e1e7ba2fe7c15f8cdffdbccf61f3c9ae8"
+    /// Reachable public `MacHooSDK` 2.2 (wire 1.8) revision pinned for remote builds when `MACHOO_LOCAL_SDK` is unset.
+    static let pinnedPublicSDKRevision = "537225e312f098e4c3d6a7f87eea581c60f81b13"
 
     // MARK: - Options
 

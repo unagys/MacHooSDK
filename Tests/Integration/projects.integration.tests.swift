@@ -45,7 +45,7 @@ struct MacHooProjectIntegrationTests {
             let homePath     = FileManager.default.homeDirectoryForCurrentUser.path
             #expect(packageSwift.contains("MACHOO_LOCAL_SDK"))
             #expect(packageSwift.contains("https://github.com/unagys/MacHooSDK.git"))
-            #expect(packageSwift.contains("0f30084e1e7ba2fe7c15f8cdffdbccf61f3c9ae8"))
+            #expect(packageSwift.contains("537225e312f098e4c3d6a7f87eea581c60f81b13"))
             #expect(!packageSwift.contains(env.sdkRootURL.path))
             #expect(!packageSwift.contains(homePath))
 

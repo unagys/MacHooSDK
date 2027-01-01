@@ -55,7 +55,7 @@ focus-timer/
 Generated `Package.swift` manifests never hardcode local or private filesystem paths:
 
 - **Local development / offline CI:** export `MACHOO_LOCAL_SDK=/path/to/MacHooSDK` to resolve `.package(path: ...)` dynamically (matching the checkout's directory basename as the SwiftPM package identity).
-- **Remote / standalone builds:** when `MACHOO_LOCAL_SDK` is unset, `Package.swift` resolves `https://github.com/unagys/MacHooSDK.git` pinned to the public 2.2 (wire 1.7) revision `0f30084e1e7ba2fe7c15f8cdffdbccf61f3c9ae8`.
+- **Remote / standalone builds:** when `MACHOO_LOCAL_SDK` is unset, `Package.swift` resolves `https://github.com/unagys/MacHooSDK.git` pinned to the public 2.2 (wire 1.8) revision `537225e312f098e4c3d6a7f87eea581c60f81b13`.
 
 Use the same SwiftPM settings for build, test, preview and pack. Explicit SwiftPM arguments after
 `--` override `MACHOO_BUILD_SYSTEM` and `MACHOO_BUILD_DIR`. For example, if the project was compiled
