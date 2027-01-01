@@ -12,6 +12,29 @@ public final class MacHooSimulatorModel {
     /// Local Unix domain socket IPC server accepting out-of-process `MacHooSDK` plugins.
     public let server: MacHooIPCServer
 
+    /// Wire protocol version configured on `server`.
+    public let hostProtocolVersion: MacHooProtocolVersion
+
+    /// Opt-in development inspector store (zero background tasks or telemetry retention while closed).
+    public let inspector: SimulatorInspectorStore
+
+    /// Per-plugin typed `MacHooBinding` projection store fed by `broadcastHostEvent(_:scenarioID:)`.
+    public let bindings: SimulatorBindingStore
+
+    /// Closed set of local fixture permissions eligible for automatic grants in the standalone
+    /// `machoo-sim` executable. Excludes real-host privileged capabilities such as `.surfaceOverride`,
+    /// `.secrets`, `.oauth`, `.files`, `.fileDialog`, `.windowControl`, `.aiAssist`, and `.openURL`.
+    public static let localFixturePermissions: Set<PluginPermission> = [
+        .ipc,
+        .expandedPanel, .shelfWidget, .menuBarExtra, .lockScreenWidget, .settingsForm,
+        .floatingPopover, .hudToast, .compactWing, .commandCenterTile, .pinnedMiniWidget, .overlay,
+        .mediaRead, .mediaControl, .mediaLyrics, .audioDevice,
+        .systemEvents, .activeApp, .weather, .devices, .calendar, .systemStats,
+        .clipboard, .focus, .network, .vpn, .drives, .sleepAssertion,
+        .launcher, .actionRing, .mcpTools, .notchDropActions, .extensionIntents,
+        .shortcuts, .runShortcuts, .urlRoutes, .notifications, .transfer, .haptics, .audioCue
+    ]
+
     /// Active display surface style previewed in `MacHooSimulatorView`.
     public var surfaceKind: NotchSurfaceKind = .dynamicIsland
 
@@ -45,6 +68,26 @@ public final class MacHooSimulatorModel {
     /// Optional selected surface key (`"<pluginID>:<kind>:<surfaceID>"`) when multiple surfaces are live.
     public var selectedSurfaceKey: String?
 
+    /// Controls visibility and activation of the opt-in development inspector.
+    public var isInspectorVisible: Bool = false {
+
+        didSet {
+
+            inspector.setEnabled(isInspectorVisible)
+
+        }
+
+    }
+
+    /// Canonical identifier of the scenario currently selected in the simulator scenario picker.
+    public var selectedScenarioID: String = "media"
+
+    /// Result summary from the most recently executed deterministic named scenario.
+    public private(set) var lastScenarioResult: SimulatorScenarioResult?
+
+    /// The initial fixture is delivered after activation, including replacement runners.
+    public var startupScenarioID: String?
+
     /// Preview mode for `MacHooSimulatorView`.
     public enum SimulatorPreviewMode: String, CaseIterable, Sendable {
 
@@ -56,6 +99,267 @@ public final class MacHooSimulatorModel {
 
         /// Displays live declarative `MacHooUI` surfaces across all 10 surface kinds.
         case surfaces
+
+    }
+
+    // MARK: - Lifecycle
+
+    /// Creates a simulator model configured to listen on the specified Unix domain socket URL.
+    ///
+    /// - Parameters:
+    ///   - socketURL: Local socket path bound when `start()` is invoked.
+    ///   - protocolVersion: Host wire protocol version enforced by `server`; defaults to `.current`.
+    ///   - inspectOnStart: Pass `true` to enable the opt-in development inspector immediately; defaults to `false`.
+    public init(
+        socketURL: URL = MacHooSDK.defaultSocketURL,
+        protocolVersion: MacHooProtocolVersion = .current,
+        inspectOnStart: Bool = false
+    ) {
+
+        self.hostProtocolVersion = protocolVersion
+        let server               = MacHooIPCServer(socketURL: socketURL, protocolVersion: protocolVersion)
+        let inspector            = SimulatorInspectorStore(server: server, hostWireVersion: protocolVersion)
+        self.server              = server
+        self.inspector           = inspector
+        self.bindings            = SimulatorBindingStore(
+            server: server,
+            onNativeControlAudit: { pluginID, control, accepted in
+                inspector.recordNativeBindingControl(pluginID: pluginID, control: control, accepted: accepted)
+            }
+        )
+        self.bindings.onBroadcastEvent = { [weak self] event in
+            self?.broadcastHostEvent(event)
+        }
+        installDefaultServerObservationHooks()
+
+        if inspectOnStart {
+
+            self.isInspectorVisible = true
+            self.inspector.setEnabled(true)
+
+        }
+
+    }
+
+    // MARK: - Local Fixture Permissions (Opt-In)
+
+    /// Configures a local simulator-only permission provider on `server.resolvePermissions` that grants
+    /// each connecting plugin only the intersection of its declared permissions and `allowed`.
+    ///
+    /// Programmatic `MacHooSimulatorModel` instances leave `server.resolvePermissions` unset (`nil`)
+    /// by default so legacy unknown-permission behavior stays intact. Simulator grants never convey
+    /// authorization to a production host.
+    ///
+    /// - Parameter allowed: Upper bound of local fixture permissions eligible for simulator grants;
+    ///   defaults to `MacHooSimulatorModel.localFixturePermissions`.
+    public func useLocalFixturePermissionProvider(
+        allowing allowed: Set<PluginPermission> = MacHooSimulatorModel.localFixturePermissions
+    ) {
+
+        server.resolvePermissions = { handshake in
+            var declared = Set(handshake.requestedPermissions)
+            if declared.contains(.mediaControl) { declared.insert(.mediaRead) }
+            return declared.intersection(allowed)
+        }
+
+    }
+
+    // MARK: - Server Control
+
+    /// Binds `server` and starts accepting local out-of-process plugin connections.
+    ///
+    /// - Throws: `MacHooError.ipcTransportFailed` if creating, binding, or listening on the socket fails.
+    public func start() throws {
+
+        do {
+
+            try server.start()
+            bindings.startObserving()
+            inspector.recordServerLifecycle(running: true)
+
+        } catch {
+
+            inspector.recordError(
+                source: .transport,
+                code: "serverStartFailed",
+                pluginID: nil,
+                rawMessage: error.localizedDescription
+            )
+            throw error
+
+        }
+
+    }
+
+    /// Stops `server`, disconnects all active plugins, cancels inspector background work, and unlinks the socket.
+    public func stop() {
+
+        inspector.recordServerLifecycle(running: false)
+        bindings.stop()
+        server.stop()
+        inspector.stop()
+        if isInspectorVisible {
+
+            isInspectorVisible = false
+
+        }
+
+    }
+
+    /// Installs an optional request-response capability handler on `server` while preserving redacted inspector telemetry.
+    ///
+    /// - Parameter handler: Async responder invoked for `capability.request` frames, or `nil` to restore default `.ack` behavior.
+    public func installCapabilityResponder(
+        _ handler: (@MainActor (String, CapabilityRequestPayload) async throws -> CapabilityResponsePayload)?
+    ) {
+
+        guard let handler else {
+
+            server.onCapabilityRequestWithResponse = nil
+            return
+
+        }
+
+        server.onCapabilityRequestWithResponse = { [weak self] requestID, request in
+            self?.inspector.recordInboundCapabilityRequest(
+                pluginID: request.pluginID,
+                capabilityAction: request.capabilityAction,
+                argumentCount: request.arguments.count
+            )
+            do {
+
+                let response = try await handler(requestID, request)
+                self?.inspector.recordInboundCapabilityResponse(
+                    pluginID: request.pluginID,
+                    capabilityAction: request.capabilityAction,
+                    accepted: response.accepted,
+                    errorCode: response.errorCode,
+                    errorMessage: response.errorMessage
+                )
+                return response
+
+            } catch {
+
+                self?.inspector.recordError(
+                    source: .capability,
+                    code: "capabilityHandlerFailed",
+                    pluginID: request.pluginID,
+                    rawMessage: error.localizedDescription
+                )
+                throw error
+
+            }
+        }
+
+    }
+
+    // MARK: - Host Event Broadcasts & Scenarios
+
+    /// Broadcasts `event` over `server` and records redacted telemetry when the inspector is open.
+    ///
+    /// - Parameters:
+    ///   - event: Typed `HostEventPayload` to transmit over IPC.
+    ///   - scenarioID: Optional canonical scenario ID tagging the broadcast in the inspector timeline.
+    public func broadcastHostEvent(_ event: HostEventPayload, scenarioID: String? = nil) {
+
+        server.broadcastEvent(event)
+        bindings.ingest(event)
+        if inspector.isEnabled {
+
+            inspector.recordOutboundHostEvent(
+                kind: event.kind,
+                targetPluginID: event.targetPluginID,
+                payloadBytes: event.data.count,
+                scenarioID: scenarioID
+            )
+
+        }
+
+    }
+
+    /// Executes a deterministic named scenario from `SimulatorScenarioCatalog` over real IPC.
+    ///
+    /// - Parameter id: Canonical scenario identifier or alias (for example `"media"`, `"sleep-lock"`, `"provider-loss"`).
+    ///
+    /// - Returns: Execution summary indicating dispatched event count or failure reason.
+    @discardableResult
+    public func runScenario(id: String, targetPluginID: String? = nil) -> SimulatorScenarioResult {
+
+        guard let canonical = SimulatorScenarioCatalog.canonicalID(for: id) else {
+
+            let failure = SimulatorScenarioResult(
+                scenarioID: id,
+                succeeded: false,
+                eventsDispatched: 0,
+                eventKinds: [],
+                errorMessage: "Unknown scenario identifier."
+            )
+            lastScenarioResult = failure
+            inspector.recordScenarioExecution(failure)
+            return failure
+
+        }
+
+        selectedScenarioID = canonical
+
+        guard server.isRunning else {
+
+            let failure = SimulatorScenarioResult(
+                scenarioID: canonical,
+                succeeded: false,
+                eventsDispatched: 0,
+                eventKinds: [],
+                errorMessage: "Simulator IPC server is not running."
+            )
+            lastScenarioResult = failure
+            inspector.recordScenarioExecution(failure)
+            return failure
+
+        }
+
+        do {
+
+            let steps = try SimulatorScenarioCatalog.buildSteps(
+                for: canonical,
+                surfaceKind: surfaceKind,
+                prefersReducedMotion: prefersReducedMotion
+            )
+            for step in steps {
+
+                let event = HostEventPayload(
+                    kind: step.kind,
+                    targetPluginID: targetPluginID ?? step.payload.targetPluginID,
+                    data: step.payload.data
+                )
+                broadcastHostEvent(event, scenarioID: canonical)
+
+            }
+            synchronizeSimulatorControls(afterScenario: canonical)
+
+            let result = SimulatorScenarioResult(
+                scenarioID: canonical,
+                succeeded: true,
+                eventsDispatched: steps.count,
+                eventKinds: steps.map(\.kind)
+            )
+            lastScenarioResult = result
+            inspector.recordScenarioExecution(result)
+            return result
+
+        } catch {
+
+            let failure = SimulatorScenarioResult(
+                scenarioID: canonical,
+                succeeded: false,
+                eventsDispatched: 0,
+                eventKinds: [],
+                errorMessage: error.localizedDescription
+            )
+            lastScenarioResult = failure
+            inspector.recordScenarioExecution(failure)
+            return failure
+
+        }
 
     }
 
@@ -81,7 +385,7 @@ public final class MacHooSimulatorModel {
         )
         if let event = try? HostEventPayload.encode(kind: .mediaPlayback, value: snap) {
 
-            server.broadcastEvent(event)
+            broadcastHostEvent(event)
 
         }
         let lyrics = MediaLyricsSnapshot(
@@ -104,7 +408,7 @@ public final class MacHooSimulatorModel {
         )
         if let lyricsEvent = try? HostEventPayload.encode(kind: .mediaLyrics, value: lyrics) {
 
-            server.broadcastEvent(lyricsEvent)
+            broadcastHostEvent(lyricsEvent)
 
         }
 
@@ -119,7 +423,7 @@ public final class MacHooSimulatorModel {
         ]
         if let event = try? HostEventPayload.encode(kind: .devicesChanged, value: devices) {
 
-            server.broadcastEvent(event)
+            broadcastHostEvent(event)
 
         }
 
@@ -133,23 +437,9 @@ public final class MacHooSimulatorModel {
             value: HotkeyTriggeredEvent(hotkeyID: hotkeyID)
         ) {
 
-            server.broadcastEvent(event)
+            broadcastHostEvent(event)
 
         }
-
-    }
-
-    /// Routes an interactive control action from a rendered declarative `MacHooUI` surface back to its plugin.
-    public func triggerSurfaceAction(_ actionID: String, parameters: [String: String], for surface: SurfaceUpsertPayload) {
-
-        _ = server.sendAction(
-            PluginAction(
-                pluginID: surface.pluginID,
-                actionID: actionID,
-                activityID: surface.surfaceID,
-                parameters: parameters
-            )
-        )
 
     }
 
@@ -169,7 +459,7 @@ public final class MacHooSimulatorModel {
             value: SystemBatterySnapshot(percentage: Int(simulatedBatteryPercent.rounded()), isCharging: false)
         ) {
 
-            server.broadcastEvent(event)
+            broadcastHostEvent(event)
 
         }
 
@@ -188,7 +478,7 @@ public final class MacHooSimulatorModel {
             )
         ) {
 
-            server.broadcastEvent(event)
+            broadcastHostEvent(event)
 
         }
 
@@ -201,7 +491,7 @@ public final class MacHooSimulatorModel {
         guard !trimmed.isEmpty else { return }
         if let event = try? HostEventPayload.encode(kind: .launcherQuery, value: LauncherQueryEvent(query: trimmed)) {
 
-            server.broadcastEvent(event)
+            broadcastHostEvent(event)
 
         }
 
@@ -220,43 +510,27 @@ public final class MacHooSimulatorModel {
             )
         ) {
 
-            server.broadcastEvent(event)
+            broadcastHostEvent(event)
 
         }
 
     }
 
-    // MARK: - Lifecycle
-
-    /// Creates a simulator model configured to listen on the specified Unix domain socket URL.
-    ///
-    /// - Parameters:
-    ///   - socketURL: Local socket path bound when `start()` is invoked.
-    public init(socketURL: URL = MacHooSDK.defaultSocketURL) {
-
-        self.server = MacHooIPCServer(socketURL: socketURL)
-
-    }
-
-    // MARK: - Server Control
-
-    /// Binds `server` and starts accepting local out-of-process plugin connections.
-    ///
-    /// - Throws: `MacHooError.ipcTransportFailed` if creating, binding, or listening on the socket fails.
-    public func start() throws {
-
-        try server.start()
-
-    }
-
-    /// Stops `server`, disconnects all active plugins, and unlinks the bound Unix domain socket.
-    public func stop() {
-
-        server.stop()
-
-    }
-
     // MARK: - Actions
+
+    /// Routes an interactive control action from a rendered declarative `MacHooUI` surface back to its plugin.
+    public func triggerSurfaceAction(_ actionID: String, parameters: [String: String], for surface: SurfaceUpsertPayload) {
+
+        dispatchPluginAction(
+            PluginAction(
+                pluginID: surface.pluginID,
+                actionID: actionID,
+                activityID: surface.surfaceID,
+                parameters: parameters
+            )
+        )
+
+    }
 
     /// Routes an interactive button action from the simulator UI to the plugin owning `activity`.
     ///
@@ -267,13 +541,108 @@ public final class MacHooSimulatorModel {
 
         // Fire-and-forget button trigger: if the out-of-process plugin dropped mid-click,
         // `sendAction` returns `false` cleanly without stalling `MainActor`.
-        _ = server.sendAction(
+        dispatchPluginAction(
             PluginAction(
                 pluginID: activity.pluginID,
                 actionID: actionID,
                 activityID: activity.id
             )
         )
+
+    }
+
+    // MARK: - Private Helpers
+
+    private func dispatchPluginAction(_ action: PluginAction) {
+
+        let delivered = server.sendAction(action)
+        if inspector.isEnabled {
+
+            inspector.recordOutboundAction(
+                pluginID: action.pluginID,
+                actionID: action.actionID,
+                activityID: action.activityID,
+                parameterCount: action.parameters.count,
+                delivered: delivered
+            )
+
+        }
+
+    }
+
+    private func synchronizeSimulatorControls(afterScenario id: String) {
+
+        switch id {
+        case "battery":
+            simulatedBatteryPercent = 22
+        case "power":
+            simulatedBatteryPercent = 14
+            simulatedCPUPercent     = 86
+        case "sleep-lock", "lifecycle":
+            simulatedScreenLocked  = false
+            simulatedDisplayAsleep = false
+        default:
+            break
+        }
+
+    }
+
+    private func installDefaultServerObservationHooks() {
+
+        server.onClientReady = { [weak self] pluginID in
+
+            guard let self, let id = self.startupScenarioID else { return }
+            self.runScenario(id: id, targetPluginID: pluginID)
+
+        }
+
+        // When the inspector is closed (`isEnabled == false`), each closure short-circuits on a
+        // single boolean branch with zero allocations and without altering wire `.ack` behavior.
+        server.onCapabilityRequest = { [weak self] request in
+            guard let self, self.inspector.isEnabled else { return }
+            self.inspector.recordInboundCapabilityRequest(
+                pluginID: request.pluginID,
+                capabilityAction: request.capabilityAction,
+                argumentCount: request.arguments.count
+            )
+        }
+
+        server.onPluginAction = { [weak self] action in
+            guard let self, self.inspector.isEnabled else { return }
+            self.inspector.recordInboundPluginAction(
+                pluginID: action.pluginID,
+                actionID: action.actionID,
+                activityID: action.activityID,
+                parameterCount: action.parameters.count
+            )
+        }
+
+        server.onMCPResult = { [weak self] result in
+            guard let self, self.inspector.isEnabled else { return }
+            self.inspector.recordInboundMCPResult(
+                pluginID: result.pluginID,
+                toolName: result.toolName,
+                isError: result.isError,
+                contentByteCount: result.contentText.utf8.count
+            )
+        }
+
+        server.onLauncherResult = { [weak self] result in
+            guard let self, self.inspector.isEnabled else { return }
+            self.inspector.recordInboundLauncherResult(
+                pluginID: result.pluginID,
+                resultCount: result.results.count
+            )
+        }
+
+        server.onExtensionIntentResult = { [weak self] result in
+            guard let self, self.inspector.isEnabled else { return }
+            self.inspector.recordInboundExtensionIntentResult(
+                pluginID: result.pluginID,
+                intentID: result.intentID,
+                isError: result.isError
+            )
+        }
 
     }
 
@@ -300,8 +669,31 @@ public struct MacHooSimulatorView: View {
 
     // MARK: - View Body
 
-    /// Renders the live notch preview above surface, presentation tier, and accessibility controls.
+    /// Renders the live notch preview, simulation controls, and optional opt-in development inspector.
     public var body: some View {
+
+        HStack(spacing: 0) {
+
+            mainSimulatorPane
+                .frame(minWidth: 740)
+
+            if model.isInspectorVisible {
+
+                Divider()
+                SimulatorInspectorView(model: model, inspector: model.inspector)
+
+            }
+
+        }
+        .frame(minWidth: model.isInspectorVisible ? 1_160 : 740, minHeight: 420)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .environment(\.simulatorBindingStore, model.bindings)
+
+    }
+
+    // MARK: - Private Views
+
+    private var mainSimulatorPane: some View {
 
         VStack(spacing: 0) {
 
@@ -345,9 +737,18 @@ public struct MacHooSimulatorView: View {
                         }
                     }
 
-                    MacHooNodeRendererView(node: surface.node, pluginID: surface.pluginID) { actionID, params in
+                    MacHooNodeRendererView(
+                        node: surface.node,
+                        pluginID: surface.pluginID,
+                        bindings: model.bindings
+                    ) { actionID, params in
                         model.triggerSurfaceAction(actionID, parameters: params, for: surface)
                     }
+                    .environment(\.macHooEnvironment, HostEnvironmentInfo(
+                        surfaceKind: model.surfaceKind,
+                        cameraCutout: model.surfaceKind == .dynamicIsland ? .standardPill : .none,
+                        prefersReducedMotion: model.prefersReducedMotion
+                    ))
                     .padding(12)
                     .background(
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -390,9 +791,9 @@ public struct MacHooSimulatorView: View {
                                 .lineLimit(1)
 
                         }
-                        // Keep idle copy below the 31 pt pill cutout so even the empty state never
-                        // overlaps the orange camera guide.
-                        .padding(.top, model.surfaceKind == .dynamicIsland ? 34 : 18)
+                        // Keep idle copy below the 31 pt pill cutout and 32 pt hardware notch housing
+                        // so the empty state never overlaps either orange camera guide.
+                        .padding(.top, model.surfaceKind == .floating ? 18 : 36)
 
                     }
 
@@ -404,7 +805,7 @@ public struct MacHooSimulatorView: View {
 
             VStack(spacing: 12) {
 
-                HStack(spacing: 16) {
+                HStack(spacing: 12) {
 
                     Picker("Surface", selection: $model.surfaceKind) {
 
@@ -414,6 +815,7 @@ public struct MacHooSimulatorView: View {
 
                     }
                     .pickerStyle(.segmented)
+                    .fixedSize(horizontal: true, vertical: false)
 
                     Picker("Tier", selection: $model.tier) {
 
@@ -423,10 +825,13 @@ public struct MacHooSimulatorView: View {
 
                     }
                     .pickerStyle(.segmented)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    Spacer(minLength: 0)
 
                 }
 
-                HStack(spacing: 16) {
+                HStack(spacing: 10) {
 
                     Picker("View", selection: $model.previewMode) {
 
@@ -435,22 +840,40 @@ public struct MacHooSimulatorView: View {
                         Text("Surfaces (\(model.server.activeSurfaces.count))").tag(MacHooSimulatorModel.SimulatorPreviewMode.surfaces)
 
                     }
+                    .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 260)
+                    .frame(width: 210)
 
-                    Toggle("Camera Cutout Guide", isOn: $model.showCameraGuide)
+                    Toggle("Camera Guide", isOn: $model.showCameraGuide)
+                        .fixedSize()
                     Toggle("Reduce Motion", isOn: $model.prefersReducedMotion)
+                        .fixedSize()
                     if model.hasCameraCutoutCollisionWarning {
 
                         Label("Camera Keepout Risk", systemImage: "exclamationmark.triangle.fill")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.red)
+                            .fixedSize()
 
                     }
-                    Spacer()
+                    Spacer(minLength: 4)
                     Text("Connected: \(model.server.connectedPlugins.count) · Gen #\(model.server.reloadGeneration)")
                         .font(.system(size: 11, design: .monospaced))
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+
+                    Button {
+                        model.isInspectorVisible.toggle()
+                    } label: {
+                        Label("Inspector", systemImage: "sidebar.right")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(model.isInspectorVisible ? .accentColor : nil)
+                    .controlSize(.small)
+                    .fixedSize()
 
                 }
 
@@ -483,7 +906,7 @@ public struct MacHooSimulatorView: View {
                         .onChange(of: model.simulatedScreenLocked) { _, locked in
                             if let event = try? HostEventPayload.encode(kind: .screenLockChanged, value: locked) {
 
-                                model.server.broadcastEvent(event)
+                                model.broadcastHostEvent(event)
 
                             }
                         }
@@ -492,7 +915,7 @@ public struct MacHooSimulatorView: View {
                         .onChange(of: model.simulatedDisplayAsleep) { _, asleep in
                             if let event = try? HostEventPayload.encode(kind: .displaySleepChanged, value: asleep) {
 
-                                model.server.broadcastEvent(event)
+                                model.broadcastHostEvent(event)
 
                             }
                         }
@@ -527,27 +950,60 @@ public struct MacHooSimulatorView: View {
 
                 }
 
+                HStack(spacing: 10) {
+
+                    Picker("Scenario", selection: $model.selectedScenarioID) {
+
+                        ForEach(SimulatorScenarioCatalog.all) { item in
+
+                            Text("\(item.id) — \(item.title)").tag(item.id)
+
+                        }
+
+                    }
+                    .frame(maxWidth: 320)
+
+                    Button("Run Scenario") {
+                        _ = model.runScenario(id: model.selectedScenarioID)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    if let last = model.lastScenarioResult {
+
+                        let unit = last.eventsDispatched == 1 ? "event" : "events"
+                        Text(
+                            last.succeeded
+                                ? "Ran \(last.scenarioID) (\(last.eventsDispatched) \(unit))"
+                                : "Scenario error: \(last.scenarioID)"
+                        )
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(last.succeeded ? Color.secondary : Color.red)
+                        .lineLimit(1)
+
+                    }
+
+                    Spacer()
+
+                }
+
             }
             .padding(16)
 
         }
-        .frame(minWidth: 620, minHeight: 380)
 
     }
-
-    // MARK: - Private Views
 
     @ViewBuilder
     private func liveActivityView(_ activity: NotchActivity) -> some View {
 
         let content        = activity.content
-        let isIsland       = model.surfaceKind == .dynamicIsland
-        let textTopPadding = isIsland ? CGFloat(CameraCutoutMetrics.standardPill.minimumBelowCameraOffset) : 8
+        let cutout         = model.surfaceKind.simulator_cutout
+        let textTopPadding = cutout.isPresent ? CGFloat(cutout.minimumBelowCameraOffset) : 8
 
         if model.tier == .compact {
 
-            // Leading symbol and trailing badge flank the top-center camera pill across `Spacer()`.
-            HStack {
+            SimulatorCameraFlanks {
 
                 if let symbol = content?.symbolName {
 
@@ -556,12 +1012,14 @@ public struct MacHooSimulatorView: View {
                         .foregroundStyle(.white)
 
                 }
-                Spacer()
+            } trailing: {
+
                 if let badge = content?.badgeText {
 
                     Text(badge)
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
 
                 }
 

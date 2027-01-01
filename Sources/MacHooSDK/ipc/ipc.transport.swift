@@ -25,6 +25,21 @@ public struct ConnectedIPCPlugin: Sendable, Hashable, Identifiable {
     /// The capability permissions requested during handshake.
     public let requestedPermissions: [PluginPermission]
 
+    /// Kernel-reported PID. Never derived from a client-provided identity.
+    public let processID: Int32?
+
+    /// The launch generation negotiated on this socket, when supported.
+    public let launchGeneration: UInt64?
+
+    /// Client protocol version accepted during handshake.
+    public let protocolVersion: MacHooProtocolVersion
+
+    /// The last host decision, or nil if no decision has been provided for this connection.
+    public let grantedPermissions: Set<PluginPermission>?
+
+    /// True after this connection has confirmed activation and before it starts handoff.
+    public let isReady: Bool
+
     /// The timestamp when the server accepted this client's socket connection.
     public let connectedAt: Date
 
@@ -51,6 +66,14 @@ public final class MacHooIPCServer {
 
     /// The connected plugin clients that completed a valid wire handshake.
     public private(set) var connectedPlugins: [ConnectedIPCPlugin] = []
+
+    /// Optional permission provider for a local host. A nil result preserves legacy permission semantics.
+    @ObservationIgnored
+    public var resolvePermissions: (@MainActor (HandshakePayload) -> Set<PluginPermission>?)?
+
+    /// Fires once for each activated connection, after its ready acknowledgement has been sent.
+    @ObservationIgnored
+    public var onClientReady: (@MainActor (_ pluginID: String) -> Void)?
 
     /// The monotonically incremented counter bumped whenever a plugin hot-reloads or mutates a surface or activity.
     public private(set) var reloadGeneration: UInt64 = 0
@@ -98,12 +121,21 @@ public final class MacHooIPCServer {
     // MARK: - Private Storage
 
     @ObservationIgnored private var surfacesByKey: [String: SurfaceUpsertPayload] = [:]
-    @ObservationIgnored private var pendingReloadStateByPlugin: [String: ReloadStatePayload] = [:]
+    private struct SavedState {
+
+        let peer: pid_t
+        let payload: ReloadStatePayload
+        let expires: ContinuousClock.Instant
+
+    }
+
+    @ObservationIgnored private var pendingReloadStateByPlugin: [String: SavedState] = [:]
     @ObservationIgnored private let codec: MacHooWireCodec
     // SAFETY: `deinit` is nonisolated on macOS 14 targets, so teardown handles opt out of actor
     // checking. Sound exclusively because ARC guarantees no concurrent callers survive into `deinit`,
     // and every DispatchSource handler captures `[weak self]`.
     @ObservationIgnored private nonisolated(unsafe) var listenFD: Int32 = -1
+    @ObservationIgnored private nonisolated(unsafe) var boundSocket: SocketIdentity?
     @ObservationIgnored private nonisolated(unsafe) var acceptSource: DispatchSourceRead?
     @ObservationIgnored private nonisolated(unsafe) var clients: [Int32: ClientConnection] = [:]
     @ObservationIgnored private var activitiesByQualifiedID: [String: NotchActivity] = [:]
@@ -144,7 +176,6 @@ public final class MacHooIPCServer {
         // WARNING: Never `close()` an fd while a `DispatchSourceRead` still owns it. Canceling the
         // source delegates `close()` to its cancel handler; closing early lets Darwin recycle the
         // integer descriptor underneath libdispatch and corrupt an unrelated open file or socket.
-        let wasListening = acceptSource != nil || listenFD >= 0
         if let source = acceptSource {
 
             source.cancel()
@@ -155,18 +186,7 @@ public final class MacHooIPCServer {
 
         }
 
-        if wasListening {
-
-            // SAFETY: `lstat` (not `stat`) refuses to follow symlinks, and checking `S_IFSOCK`
-            // ensures teardown never unlinks a regular file someone swapped into `socketURL`.
-            var info = stat()
-            if lstat(socketURL.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFSOCK {
-
-                unlink(socketURL.path)
-
-            }
-
-        }
+        boundSocket?.unlinkIfOwned(socketURL)
 
     }
 
@@ -192,17 +212,6 @@ public final class MacHooIPCServer {
             attributes: [.posixPermissions: 0o700]
         )
 
-        try removeStaleSocketIfPresent(at: socketURL)
-
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else {
-
-            throw MacHooError.ipcTransportFailed(reason: "socket() failed: \(String(cString: strerror(errno)))")
-
-        }
-
-        configureNonBlocking(fd)
-
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
 
@@ -212,7 +221,6 @@ public final class MacHooIPCServer {
         let maxLength = MemoryLayout.size(ofValue: address.sun_path)
         guard pathBytes.count <= maxLength else {
 
-            close(fd)
             throw MacHooError.ipcTransportFailed(reason: "Socket path exceeds Unix domain limit (\(maxLength) bytes).")
 
         }
@@ -224,6 +232,15 @@ public final class MacHooIPCServer {
                 buffer.copyMemory(from: source)
             }
         }
+
+        try removeStaleSocketIfPresent(at: socketURL, address: &address)
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+
+            throw MacHooError.ipcTransportFailed(reason: "socket() failed: \(String(cString: strerror(errno)))")
+
+        }
+        configureNonBlocking(fd)
 
         // SAFETY: POSIX `bind(2)` demands a generic `sockaddr *` for every address family; rebinding
         // `sockaddr_un` to `sockaddr` is strictly scoped to the syscall and passes the full struct size.
@@ -241,18 +258,21 @@ public final class MacHooIPCServer {
 
         }
 
-        // Restrict the socket node to the current UID; `getpeereid` on accept closes the tiny
-        // TOCTOU race window between `bind()` and `chmod()`.
-        chmod(socketURL.path, 0o600)
+        guard let identity = SocketIdentity(socketURL) else {
 
-        guard Darwin.listen(fd, 16) == 0 else {
+            close(fd)
+            throw MacHooError.ipcTransportFailed(reason: "Cannot identify bound socket.")
+
+        }
+        guard chmod(socketURL.path, 0o600) == 0, Darwin.listen(fd, 16) == 0 else {
 
             let message = String(cString: strerror(errno))
             close(fd)
-            unlink(socketURL.path)
-            throw MacHooError.ipcTransportFailed(reason: "listen() failed: \(message)")
+            identity.unlinkIfOwned(socketURL)
+            throw MacHooError.ipcTransportFailed(reason: "Cannot listen on a private socket: \(message)")
 
         }
+        boundSocket = identity
 
         listenFD = fd
 
@@ -280,6 +300,7 @@ public final class MacHooIPCServer {
         }
         pendingReloadCleanup.removeAll()
         preparingReloadPlugins.removeAll()
+        pendingReloadStateByPlugin.removeAll()
 
         let existingFDs = Array(clients.keys)
         for fd in existingFDs {
@@ -301,7 +322,11 @@ public final class MacHooIPCServer {
 
         }
 
-        try? removeStaleSocketIfPresent(at: socketURL)
+        boundSocket?.unlinkIfOwned(socketURL)
+        boundSocket = nil
+        surfacesByKey.removeAll()
+        activeSurfaces.removeAll()
+        contributionsByPlugin.removeAll()
 
         if !activitiesByQualifiedID.isEmpty {
 
@@ -314,18 +339,48 @@ public final class MacHooIPCServer {
 
     }
 
-    /// Broadcasts a host capability event to all authenticated clients matching `event.targetPluginID`.
+    /// Updates only a negotiated session. A client declaration can narrow the decision but never expand it.
+    @discardableResult
+    public func setGrantedPermissions(_ permissions: Set<PluginPermission>, for pluginID: String) -> Bool {
+
+        guard let client = clients.values.first(where: { $0.pluginID == pluginID }),
+            client.reportsPermissions
+        else { return false }
+        var declared = Set(client.requestedPermissions)
+        if declared.contains(.mediaControl) { declared.insert(.mediaRead) }
+        let granted = permissions.intersection(declared)
+        guard let event = try? HostEventPayload.encode(
+            kind: .permissionsChanged, value: PermissionUpdate(granted: granted.map(\.rawValue).sorted()),
+            targetPluginID: pluginID
+        ) else { return false }
+        client.grantedPermissions = granted
+        removeIneligibleBindings(for: pluginID, keeping: client)
+        refreshConnectedPlugins()
+        broadcastEvent(event)
+        return true
+
+    }
+
+    /// Broadcasts a host capability event to authenticated clients matching the target and live grant.
     ///
     /// - Parameter event: The JSON-encoded host capability event payload to transmit.
     public func broadcastEvent(_ event: HostEventPayload) {
 
-        let message = MacHooWireMessage(payload: .hostEvent(event))
-        guard let frame = try? codec.encodeLine(message) else { return }
+        var frames: [MacHooProtocolVersion: Data] = [:]
 
         for client in clients.values {
 
             guard let pluginID = client.pluginID else { continue }
             if let target = event.targetPluginID, target != pluginID { continue }
+            if event.kind == .permissionsChanged, !client.reportsPermissions { continue }
+            if let grants = client.grantedPermissions, !event.kind.isAllowed(by: grants) { continue }
+            let version = client.protocolVersion
+            if frames[version] == nil {
+
+                frames[version] = try? codec.encodeLine(.init(protocolVersion: version, payload: .hostEvent(event)))
+
+            }
+            guard let frame = frames[version] else { continue }
             writeFrame(frame, to: client.fd)
 
         }
@@ -341,12 +396,13 @@ public final class MacHooIPCServer {
     @discardableResult
     public func sendAction(_ action: PluginAction) -> Bool {
 
-        let message = MacHooWireMessage(payload: .pluginAction(PluginActionPayload(action: action)))
-        guard let frame = try? codec.encodeLine(message) else { return false }
-
         var delivered = false
         for client in clients.values where client.pluginID == action.pluginID {
 
+            let message = MacHooWireMessage(
+                protocolVersion: client.protocolVersion, payload: .pluginAction(PluginActionPayload(action: action))
+            )
+            guard let frame = try? codec.encodeLine(message) else { continue }
             if writeFrame(frame, to: client.fd) {
 
                 delivered = true
@@ -493,9 +549,22 @@ public final class MacHooIPCServer {
     private func handleFrame(_ line: Data, from conn: ClientConnection) {
 
         let message: MacHooWireMessage
+        var replyID: String?
         do {
 
             message = try codec.decode(line, validateVersion: true)
+            replyID = message.requestID
+            if conn.pluginID == nil {
+
+                conn.protocolVersion = message.protocolVersion
+
+            } else if conn.protocolVersion != message.protocolVersion {
+
+                throw MacHooError.unsupportedProtocolVersion(
+                    received: message.protocolVersion, supported: conn.protocolVersion
+                )
+
+            }
             try message.validate()
 
         } catch let error as MacHooError {
@@ -507,7 +576,7 @@ public final class MacHooIPCServer {
             default:
                 code = .invalidPayload
             }
-            sendError(to: conn.fd, inReplyTo: nil, code: code, message: error.localizedDescription)
+            sendError(to: conn.fd, inReplyTo: replyID, code: code, message: error.localizedDescription)
             return
 
         } catch {
@@ -519,6 +588,24 @@ public final class MacHooIPCServer {
 
         switch message.payload {
         case .handshake(let handshake):
+            guard conn.pluginID == nil else {
+
+                sendError(to: conn.fd, inReplyTo: message.requestID, code: .invalidPayload,
+                          message: "A connection can only handshake once.")
+                return
+
+            }
+            guard !clients.values.contains(where: {
+
+                $0.pluginID == handshake.pluginID && $0.launchGeneration != nil && !$0.prepared
+
+            }) else {
+
+                sendError(to: conn.fd, inReplyTo: message.requestID, code: .unauthorizedPlugin,
+                          message: "Another instance is still active.")
+                return
+
+            }
             // Evict any superseded socket holding the same pluginID with `preserveDuringReload: true`
             // so the incoming hot-swap process takes over ownership without flickering active visuals.
             for (otherFD, other) in clients where otherFD != conn.fd && other.pluginID == handshake.pluginID {
@@ -531,21 +618,36 @@ public final class MacHooIPCServer {
             conn.clientName           = handshake.clientName
             conn.clientVersion        = handshake.clientVersion
             conn.requestedPermissions = handshake.requestedPermissions
+            conn.launchGeneration     = handshake.reloadGeneration
+            conn.protocolVersion      = message.protocolVersion
+            conn.reportsPermissions   = handshake.additionalEvents?.contains(.permissionsChanged) == true
 
             pendingReloadCleanup[handshake.pluginID]?.cancel()
             pendingReloadCleanup.removeValue(forKey: handshake.pluginID)
             preparingReloadPlugins.remove(handshake.pluginID)
 
-            refreshConnectedPlugins()
-            sendAck(to: conn.fd, inReplyTo: message.requestID, message: "connected")
+            if conn.reportsPermissions, let decision = resolvePermissions?(handshake) {
 
-            if let savedState = pendingReloadStateByPlugin.removeValue(forKey: handshake.pluginID),
-                let frame = try? codec.encodeLine(MacHooWireMessage(payload: .reloadRestoreState(savedState)))
+                _ = setGrantedPermissions(decision, for: handshake.pluginID)
+
+            } else {
+
+                refreshConnectedPlugins()
+
+            }
+            // Cross-process CLI replacements use a private file. A plugin ID alone cannot claim state.
+            if let saved = pendingReloadStateByPlugin.removeValue(forKey: handshake.pluginID),
+                saved.peer == conn.peerPID, saved.expires >= .now,
+                handshake.reloadGeneration == nil || handshake.predecessorGeneration == saved.payload.generation,
+                let frame = try? codec.encodeLine(.init(
+                    protocolVersion: conn.protocolVersion, payload: .reloadRestoreState(saved.payload)
+                ))
             {
 
                 writeFrame(frame, to: conn.fd)
 
             }
+            sendAck(to: conn.fd, inReplyTo: message.requestID, message: "connected")
 
         case .activityUpsert(let upsert):
             guard conn.pluginID == upsert.pluginID else {
@@ -648,12 +750,15 @@ public final class MacHooIPCServer {
 
                 let replyFD   = conn.fd
                 let requestID = message.requestID
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
+                Task { @MainActor [weak self, weak conn] in
+                    guard let self, let conn, self.clients[replyFD] === conn else { return }
                     do {
 
                         let response = try await responseHandler(requestID, request)
-                        let envelope = MacHooWireMessage(payload: .capabilityResponse(response))
+                        guard self.clients[replyFD] === conn else { return }
+                        let envelope = MacHooWireMessage(
+                            protocolVersion: conn.protocolVersion, payload: .capabilityResponse(response)
+                        )
                         if let frame = try? self.codec.encodeLine(envelope) {
 
                             self.writeFrame(frame, to: replyFD)
@@ -662,6 +767,7 @@ public final class MacHooIPCServer {
 
                     } catch {
 
+                        guard self.clients[replyFD] === conn else { return }
                         self.sendError(
                             to: replyFD,
                             inReplyTo: requestID,
@@ -698,11 +804,26 @@ public final class MacHooIPCServer {
 
             }
 
+            if let generation = conn.launchGeneration {
+
+                guard generation == notice.generation, !conn.prepared, conn.ready == (notice.phase == .prepare) else {
+
+                    sendError(to: conn.fd, inReplyTo: message.requestID, code: .invalidPayload,
+                              message: "Invalid reload phase or generation.")
+                    return
+
+                }
+
+            }
+            let becameReady = notice.phase == .ready && !conn.ready
+            conn.ready = notice.phase == .ready
+            conn.prepared = notice.phase == .prepare
+            refreshConnectedPlugins()
             switch notice.phase {
             case .prepare:
                 preparingReloadPlugins.insert(notice.pluginID)
                 pendingReloadCleanup[notice.pluginID]?.cancel()
-                let grace = Duration.milliseconds(notice.gracePeriodMilliseconds)
+                let grace = Duration.milliseconds(max(0, min(10_000, notice.gracePeriodMilliseconds)))
                 let targetID = notice.pluginID
                 // Coarse 100 ms timer tolerance avoids burning CPU wakeups while still sweeping
                 // orphaned visuals if the replacement process crashes before reconnecting.
@@ -711,6 +832,7 @@ public final class MacHooIPCServer {
                     guard !Task.isCancelled, let self else { return }
                     self.preparingReloadPlugins.remove(targetID)
                     self.pendingReloadCleanup.removeValue(forKey: targetID)
+                    self.pendingReloadStateByPlugin.removeValue(forKey: targetID)
                     if !self.clients.values.contains(where: { $0.pluginID == targetID }) {
 
                         self.dismissAllActivities(for: targetID)
@@ -725,6 +847,7 @@ public final class MacHooIPCServer {
             }
 
             sendAck(to: conn.fd, inReplyTo: message.requestID, message: notice.phase.rawValue)
+            if becameReady, clients[conn.fd] === conn { onClientReady?(notice.pluginID) }
 
         case .surfaceUpsert(let surface):
             guard conn.pluginID == surface.pluginID else {
@@ -735,6 +858,13 @@ public final class MacHooIPCServer {
                     code: .unauthorizedPlugin,
                     message: "Client is not authorized for '\(surface.pluginID)'."
                 )
+                return
+
+            }
+            guard permitsBindings(surface, on: conn) else {
+
+                sendError(to: conn.fd, inReplyTo: message.requestID, code: .unauthorizedCapability,
+                          message: "Unavailable permission for host-resolved surface.")
                 return
 
             }
@@ -772,26 +902,14 @@ public final class MacHooIPCServer {
             }
             do {
 
-                let patchedNode = try existing.node.applying(patches: patch.patches)
-                let updated = SurfaceUpsertPayload(
-                    pluginID: existing.pluginID,
-                    surfaceID: existing.surfaceID,
-                    kind: existing.kind,
-                    title: existing.title,
-                    subtitle: existing.subtitle,
-                    symbolName: existing.symbolName,
-                    badgeText: existing.badgeText,
-                    cameraCutoutLayout: existing.cameraCutoutLayout,
-                    preferredWidth: existing.preferredWidth,
-                    preferredHeight: existing.preferredHeight,
-                    acceptsFileDrops: existing.acceptsFileDrops,
-                    acceptedFileTypes: existing.acceptedFileTypes,
-                    node: patchedNode,
-                    metadata: existing.metadata,
-                    floatingPolicy: existing.floatingPolicy,
-                    handoffPolicy: existing.handoffPolicy
-                )
-                try updated.validate()
+                let updated = try existing.applying(patch)
+                guard permitsBindings(updated, on: conn) else {
+
+                    sendError(to: conn.fd, inReplyTo: message.requestID, code: .unauthorizedCapability,
+                              message: "Unavailable permission for patched surface.")
+                    return
+
+                }
                 surfacesByKey[key] = updated
                 reloadGeneration &+= 1
                 activeSurfaces = surfacesByKey.values.sorted {
@@ -882,7 +1000,26 @@ public final class MacHooIPCServer {
                 return
 
             }
-            pendingReloadStateByPlugin[state.pluginID] = state
+            if let generation = conn.launchGeneration, generation != state.generation || !conn.ready || conn.prepared {
+
+                sendError(to: conn.fd, inReplyTo: message.requestID, code: .invalidPayload,
+                          message: "Reload state must belong to the active generation.")
+                return
+
+            }
+            pendingReloadStateByPlugin = pendingReloadStateByPlugin.filter { $0.value.expires >= .now }
+            guard let peer = conn.peerPID,
+                pendingReloadStateByPlugin[state.pluginID] != nil || pendingReloadStateByPlugin.count < 64
+            else {
+
+                sendError(to: conn.fd, inReplyTo: message.requestID, code: .invalidPayload,
+                          message: "No available handoff slot for this peer.")
+                return
+
+            }
+            pendingReloadStateByPlugin[state.pluginID] = SavedState(
+                peer: peer, payload: state, expires: .now + .seconds(10)
+            )
             sendAck(to: conn.fd, inReplyTo: message.requestID, message: "saved")
 
         case .launcherResult(let result):
@@ -941,7 +1078,14 @@ public final class MacHooIPCServer {
         conn.writeBuffer.removeAll(keepingCapacity: false)
         conn.source.cancel()
 
-        if let pluginID = conn.pluginID, !preserveDuringReload {
+        if let pluginID = conn.pluginID, preserveDuringReload {
+
+            // Static reload visuals may bridge a launch. Service reads and controls belong to the departing socket.
+            removeIneligibleBindings(for: pluginID, keeping: nil)
+
+        } else if let pluginID = conn.pluginID {
+
+            if conn.launchGeneration != nil { pendingReloadStateByPlugin.removeValue(forKey: pluginID) }
 
             let stillConnected = clients.values.contains { $0.pluginID == pluginID }
             if !stillConnected {
@@ -957,6 +1101,38 @@ public final class MacHooIPCServer {
     }
 
     // MARK: - Private State & Framing Helpers
+
+    private func permitsBindings(_ surface: SurfaceUpsertPayload, on client: ClientConnection?) -> Bool {
+
+        guard let permissions = try? surface.node.bindingPermissions() else { return false }
+        // A shortcut is session-only input even when its button is an otherwise static node.
+        if permissions.isEmpty && surface.focusedKeys == nil { return true }
+        guard let client, client.pluginID == surface.pluginID, client.protocolVersion.supportsBindings,
+            let granted = client.grantedPermissions, surface.kind != .lockScreenWidget,
+            let surfacePermission = PluginPermission(rawValue: surface.kind.rawValue),
+            granted.contains(surfacePermission)
+        else { return false }
+        return permissions.isSubset(of: granted)
+
+    }
+
+    private func removeIneligibleBindings(for pluginID: String, keeping client: ClientConnection?) {
+
+        let keys = surfacesByKey.compactMap { key, surface in
+
+            surface.pluginID == pluginID && !permitsBindings(surface, on: client) ? key : nil
+
+        }
+        guard !keys.isEmpty else { return }
+        for key in keys { surfacesByKey.removeValue(forKey: key) }
+        reloadGeneration &+= 1
+        activeSurfaces = activeSurfaces.filter {
+
+            surfacesByKey["\($0.pluginID):\($0.kind.rawValue):\($0.surfaceID)"] != nil
+
+        }
+
+    }
 
     private func dismissAllActivities(for pluginID: String) {
 
@@ -996,6 +1172,11 @@ public final class MacHooIPCServer {
                     clientName: conn.clientName,
                     clientVersion: conn.clientVersion,
                     requestedPermissions: conn.requestedPermissions,
+                    processID: conn.peerPID,
+                    launchGeneration: conn.launchGeneration,
+                    protocolVersion: conn.protocolVersion,
+                    grantedPermissions: conn.grantedPermissions,
+                    isReady: conn.ready,
                     connectedAt: conn.connectedAt
                 )
             }
@@ -1005,7 +1186,11 @@ public final class MacHooIPCServer {
 
     private func sendAck(to fd: Int32, inReplyTo: String, message: String? = nil) {
 
-        let ack = MacHooWireMessage(payload: .ack(WireAckPayload(inReplyTo: inReplyTo, accepted: true, message: message)))
+        guard let client = clients[fd] else { return }
+        let ack = MacHooWireMessage(
+            protocolVersion: client.protocolVersion,
+            payload: .ack(WireAckPayload(inReplyTo: inReplyTo, accepted: true, message: message))
+        )
         if let frame = try? codec.encodeLine(ack) {
 
             writeFrame(frame, to: fd)
@@ -1016,7 +1201,11 @@ public final class MacHooIPCServer {
 
     private func sendError(to fd: Int32, inReplyTo: String?, code: WireErrorCode, message: String) {
 
-        let err = MacHooWireMessage(payload: .error(WireErrorPayload(inReplyTo: inReplyTo, code: code, message: message)))
+        guard let client = clients[fd] else { return }
+        let err = MacHooWireMessage(
+            protocolVersion: client.protocolVersion,
+            payload: .error(WireErrorPayload(inReplyTo: inReplyTo, code: code, message: message))
+        )
         if let frame = try? codec.encodeLine(err) {
 
             writeFrame(frame, to: fd)
@@ -1101,22 +1290,59 @@ public final class MacHooIPCServer {
 
     }
 
-    private func removeStaleSocketIfPresent(at url: URL) throws {
+    private struct SocketIdentity: Equatable, Sendable {
 
-        // SAFETY: `lstat` inspects the path entry without traversing symlinks so a symlink planted
-        // at `socketURL` can never trick startup into unlinking an arbitrary target file.
-        var info = stat()
-        guard lstat(url.path, &info) == 0 else { return }
+        let device: dev_t
+        let inode: ino_t
 
-        guard (info.st_mode & S_IFMT) == S_IFSOCK else {
+        init?(_ url: URL) {
 
-            throw MacHooError.ipcTransportFailed(
-                reason: "Refusing to overwrite non-socket file at \(url.path)."
-            )
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_uid == geteuid(),
+                info.st_mode & S_IFMT == S_IFSOCK else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
 
         }
 
-        unlink(url.path)
+        func unlinkIfOwned(_ url: URL) {
+
+            if SocketIdentity(url) == self { unlink(url.path) }
+
+        }
+
+    }
+
+    private func removeStaleSocketIfPresent(at url: URL, address: inout sockaddr_un) throws {
+
+        var info = stat()
+        if lstat(url.path, &info) != 0, errno == ENOENT { return }
+        guard let identity = SocketIdentity(url) else {
+
+            throw MacHooError.ipcTransportFailed(reason: "Refusing to replace an unowned or non-socket entry.")
+
+        }
+        let probe = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard probe >= 0 else { throw MacHooError.ipcTransportFailed(reason: "Cannot check socket ownership.") }
+        defer { close(probe) }
+        configureNonBlocking(probe)
+        // SAFETY: The rebound pointer lives only for this syscall. Only a refused connection
+        // establishes staleness. A busy or still-starting owner must keep its socket.
+        let result = withUnsafePointer(to: &address) { pointer in
+
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+
+                Darwin.connect(probe, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+
+            }
+
+        }
+        guard result < 0, errno == ECONNREFUSED else {
+
+            throw MacHooError.ipcTransportFailed(reason: "Socket already in use. Choose a different --socket path.")
+
+        }
+        identity.unlinkIfOwned(url)
 
     }
 
@@ -1161,11 +1387,21 @@ private final class ClientConnection {
     var clientName    = ""
     var clientVersion = "0.0.0"
     var requestedPermissions: [PluginPermission] = []
+    let peerPID: pid_t?
+    var launchGeneration: UInt64?
+    var protocolVersion: MacHooProtocolVersion = .current
+    var reportsPermissions = false
+    var grantedPermissions: Set<PluginPermission>?
+    var ready = false
+    var prepared = false
 
     init(fd: Int32, source: DispatchSourceRead) {
 
         self.fd     = fd
         self.source = source
+        var pid: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        self.peerPID = getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0 && pid > 0 ? pid : nil
 
     }
 
@@ -1187,6 +1423,9 @@ public final class MacHooIPCClient {
 
     /// Invoked when the host closes the socket or an unrecoverable read error occurs.
     public var onDisconnect: (@MainActor () -> Void)?
+
+    // Runner cleanup must survive an application assigning its own public disconnect callback.
+    var connectionEnded: (@MainActor () -> Void)?
 
     /// Indicates whether the client currently holds an open connection to the host socket.
     public var isConnected: Bool { fd >= 0 }
@@ -1453,7 +1692,30 @@ public final class MacHooIPCClient {
         }
         let clampedSec = max(0.2, min(120.0, timeoutSeconds))
 
-        return try await withCheckedThrowingContinuation { continuation in
+        try Task.checkCancellation()
+        return try await withTaskCancellationHandler {
+
+            try await awaitReply(message, id: reqID, timeout: clampedSec)
+
+        } onCancel: {
+
+            Task { @MainActor [weak self] in
+
+                guard let (pending, timer) = self?.pendingRequests.removeValue(forKey: reqID) else { return }
+                timer.cancel()
+                pending.resume(throwing: CancellationError())
+
+            }
+
+        }
+
+    }
+
+    private func awaitReply(
+        _ message: MacHooWireMessage, id reqID: String, timeout clampedSec: Double
+    ) async throws -> MacHooWireMessage {
+
+        try await withCheckedThrowingContinuation { continuation in
 
             let timer = Task { @MainActor [weak self] in
                 try? await Task.sleep(
@@ -1494,6 +1756,8 @@ public final class MacHooIPCClient {
     /// Cancels active dispatch sources, closes the socket descriptor, and releases buffered bytes.
     public func disconnect() {
 
+        let wasConnected = isConnected
+        defer { if wasConnected { connectionEnded?() } }
         let pending = pendingRequests
         pendingRequests.removeAll()
         for (_, (continuation, timer)) in pending {

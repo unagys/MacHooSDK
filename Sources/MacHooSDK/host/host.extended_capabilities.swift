@@ -1,4 +1,5 @@
 import Foundation
+import MacHooUI
 
 // MARK: - VPN Capability
 
@@ -461,6 +462,19 @@ public protocol OverlayCapability: AnyObject {
     /// - Throws: Any host or IPC error if presentation fails.
     func presentOverlay(_ descriptor: OverlaySurfaceDescriptor, metadata: [String: String]) async throws
 
+    /// Presents or updates an overlay surface rendered from a validated declarative `MacHooViewNode` tree.
+    ///
+    /// Unlike `presentOverlay(_:metadata:)`, declarative overlay presentation fails closed when
+    /// unsupported, invalid, or rejected by the host, and never falls back to metadata delivery.
+    ///
+    /// - Parameters:
+    ///   - descriptor: The overlay surface configuration to present.
+    ///   - content: The declarative UI tree rendered inside the overlay surface.
+    ///
+    /// - Throws: `MacHooServiceError.unavailable` when unsupported, `MacHooError` on validation or
+    ///   wire rejection, `CancellationError`, or any host presentation error.
+    func presentOverlay(_ descriptor: OverlaySurfaceDescriptor, content: MacHooViewNode) async throws
+
     /// Dismisses an active overlay surface by identifier.
     ///
     /// - Parameter surfaceID: The identifier of the overlay surface to dismiss.
@@ -482,6 +496,84 @@ public extension OverlayCapability {
     func presentOverlay(_ descriptor: OverlaySurfaceDescriptor) async throws {
 
         try await presentOverlay(descriptor, metadata: [:])
+
+    }
+
+    /// Fails closed on legacy `OverlayCapability` conformers that do not implement declarative overlay content.
+    func presentOverlay(_ descriptor: OverlaySurfaceDescriptor, content: MacHooViewNode) async throws {
+
+        throw MacHooServiceError.unavailable
+
+    }
+
+}
+
+// MARK: - Overlay Content Wire Validation
+
+enum OverlayContentCodec {
+
+    static let maxContentJSONBytes = 262_144
+
+    static func validateAndEncode(
+        descriptor: OverlaySurfaceDescriptor,
+        content: MacHooViewNode
+    ) throws -> String {
+
+        try PluginManifest.validatePluginID(descriptor.pluginID)
+
+        let cleanID = descriptor.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty, cleanID == descriptor.id,
+              descriptor.id.count <= MacHooUIValidationLimits.maxIdentifierLength
+        else {
+
+            throw MacHooError.invalidWirePayload(
+                reason: "Overlay surfaceID must be 1...\(MacHooUIValidationLimits.maxIdentifierLength) trimmed characters."
+            )
+
+        }
+
+        guard !descriptor.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              descriptor.title.count <= 128
+        else {
+
+            throw MacHooError.invalidWirePayload(reason: "Overlay title must be 1...128 characters.")
+
+        }
+
+        try content.validate()
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+
+        let data: Data
+        do {
+
+            data = try encoder.encode(content)
+
+        } catch {
+
+            throw MacHooError.invalidWirePayload(
+                reason: "Failed to encode overlay content: \(error.localizedDescription)"
+            )
+
+        }
+
+        guard data.count <= maxContentJSONBytes else {
+
+            throw MacHooError.invalidWirePayload(
+                reason: "Overlay contentJSON exceeded maximum of \(maxContentJSONBytes) UTF-8 bytes."
+            )
+
+        }
+
+        guard let json = String(data: data, encoding: .utf8) else {
+
+            throw MacHooError.invalidWirePayload(reason: "Overlay contentJSON is not valid UTF-8.")
+
+        }
+
+        return json
 
     }
 

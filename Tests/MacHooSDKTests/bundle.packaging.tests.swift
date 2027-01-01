@@ -10,6 +10,48 @@ struct ExtensionBundleAndExtendedCapabilitiesTests {
 
     // MARK: - Tests
 
+    @Test("Retention requests survive validation while legacy bundle bytes omit the option")
+    func installationStorage() throws {
+
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appending(path: "runner")
+        let bundle     = root.appending(path: "Demo.machooext", directoryHint: .isDirectory)
+        let url        = bundle.appending(path: "extension.json")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        let plugin = PluginManifest(
+            id: "dev.machoo.test.storage", name: "Demo", version: "1.0.0", summary: "Storage example."
+        )
+        _ = try ExtensionBundleTool.pack(plugin: plugin, executableURL: executable, destinationBundleURL: bundle)
+        var payload = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(payload["persistentData"] == nil)
+
+        let installed = root.appending(path: "Installed.machooext", directoryHint: .isDirectory)
+        let packed = try ExtensionBundleTool.pack(
+            plugin: plugin, executableURL: executable, destinationBundleURL: installed, persistentData: true
+        )
+        #expect(packed.persistentData == true)
+        #expect(try ExtensionBundleTool.validateBundle(at: installed) == packed)
+
+        for requested in [true, false] {
+
+            payload["persistentData"] = requested
+            try JSONSerialization.data(withJSONObject: payload).write(to: url)
+            let manifest = try ExtensionBundleTool.validateBundle(at: bundle)
+            let output   = try JSONEncoder().encode(manifest)
+            let fields   = try #require(JSONSerialization.jsonObject(with: output) as? [String: Any])
+            #expect(fields["persistentData"] as? Bool == requested)
+
+        }
+
+        payload["persistentData"] = "true"
+        try JSONSerialization.data(withJSONObject: payload).write(to: url)
+        #expect(throws: (any Error).self) { try ExtensionBundleTool.validateBundle(at: bundle) }
+
+    }
+
     @Test("Packs, validates, and rejects tampered or symlinked .machooext bundles")
     func packValidateAndRejectTampering() throws {
 
@@ -53,6 +95,27 @@ struct ExtensionBundleAndExtendedCapabilitiesTests {
         #expect(validated == packed)
         #expect(validated.arguments == ["--feature", "demo"])
         #expect(validated.backupSchema.boolKeys == ["enabled"])
+
+        let note = bundleURL.appending(path: "local.txt")
+        try Data("local".utf8).write(to: note)
+        #expect(throws: MacHooError.self) {
+
+            try ExtensionBundleTool.pack(plugin: manifest, executableURL: fakeBinary, destinationBundleURL: bundleURL)
+
+        }
+        #expect((try? Data(contentsOf: note)) == Data("local".utf8))
+        #expect((try? ExtensionBundleTool.validateBundle(at: bundleURL)) == packed)
+        try FileManager.default.removeItem(at: note)
+        let linkedDoc = tempDir.appending(path: "link.md")
+        try FileManager.default.createSymbolicLink(at: linkedDoc, withDestinationURL: readmeURL)
+        #expect(throws: MacHooError.self) {
+
+            try ExtensionBundleTool.pack(
+                plugin: manifest, executableURL: fakeBinary, destinationBundleURL: bundleURL, readmeURL: linkedDoc
+            )
+
+        }
+        #expect((try? ExtensionBundleTool.validateBundle(at: bundleURL)) == packed)
 
         // SAFETY: Mutate the installed binary in place while leaving extension.json untouched.
         // `validateBundle(at:)` must re-hash the `lstat`-checked regular file on disk and fail

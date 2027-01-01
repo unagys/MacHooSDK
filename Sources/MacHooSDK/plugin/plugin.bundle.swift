@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 // MARK: - Extension Bundle Manifest
@@ -34,6 +35,9 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
     /// Declares portable preference keys owned by the extension for host backup and restore.
     public let backupSchema: PluginBackupSchema
 
+    /// Requests installation-scoped storage. A missing field preserves the legacy host policy.
+    public let persistentData: Bool?
+
     /// Specifies the idle shutdown timeout in seconds, clamped to `0...86_400`.
     public let idleTimeoutSeconds: Int
 
@@ -61,6 +65,7 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
     ///   - maxMemoryMB: Memory ceiling in megabytes, clamped to `8...512`.
     ///   - licenseFile: Optional license filename bundled at the root.
     ///   - readmeFile: Optional README filename bundled at the root.
+    ///   - persistentData: Opt in to storage that survives process and host restarts.
     public init(
         formatVersion: Int = ExtensionBundleManifest.currentFormatVersion,
         plugin: PluginManifest,
@@ -71,7 +76,8 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
         idleTimeoutSeconds: Int = 300,
         maxMemoryMB: Int = 64,
         licenseFile: String? = "LICENSE.txt",
-        readmeFile: String? = "README.md"
+        readmeFile: String? = "README.md",
+        persistentData: Bool? = nil
     ) {
 
         self.formatVersion      = formatVersion
@@ -80,6 +86,7 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
         self.arguments          = arguments
         self.executableSHA256   = executableSHA256.lowercased()
         self.backupSchema       = backupSchema
+        self.persistentData     = persistentData
         // Clamp resource limits here AND in init(from:) so no extension can request a 64 GB
         // heap cap or a negative timeout that wedges the supervisor watchdog.
         self.idleTimeoutSeconds = max(0, min(86_400, idleTimeoutSeconds))
@@ -94,7 +101,7 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
     private enum CodingKeys: String, CodingKey {
 
         case formatVersion, plugin, executable, arguments, executableSHA256
-        case backupSchema, idleTimeoutSeconds, maxMemoryMB, licenseFile, readmeFile
+        case backupSchema, idleTimeoutSeconds, maxMemoryMB, licenseFile, readmeFile, persistentData
 
     }
 
@@ -113,6 +120,7 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
         self.arguments          = try c.decodeIfPresent([String].self, forKey: .arguments) ?? []
         self.executableSHA256   = try c.decode(String.self, forKey: .executableSHA256).lowercased()
         self.backupSchema       = try c.decodeIfPresent(PluginBackupSchema.self, forKey: .backupSchema) ?? .empty
+        self.persistentData     = try c.decodeIfPresent(Bool.self, forKey: .persistentData)
         self.idleTimeoutSeconds = max(0, min(86_400, try c.decodeIfPresent(Int.self, forKey: .idleTimeoutSeconds) ?? 300))
         self.maxMemoryMB        = max(8, min(512, try c.decodeIfPresent(Int.self, forKey: .maxMemoryMB) ?? 64))
         self.licenseFile        = try c.decodeIfPresent(String.self, forKey: .licenseFile)
@@ -140,12 +148,21 @@ public struct ExtensionBundleManifest: Sendable, Hashable, Codable {
         // SAFETY: Forcing a plain single-component filename closes ../ path traversal out of bin/
         // before URL.appending(path:) ever constructs a filesystem path.
         guard !executable.isEmpty,
+              !executable.contains("\0"),
               !executable.contains("/"),
               !executable.contains(".."),
               executable != "."
         else {
 
             throw .invalidManifest(reason: "Executable name '\(executable)' must be a plain filename.")
+
+        }
+
+        for name in [licenseFile, readmeFile].compactMap({ $0 }) {
+
+            guard !name.isEmpty, !name.contains("/"), !name.contains("\0"), !name.contains(".."), name != ".",
+                name != "bin", name != ExtensionBundleTool.manifestFileName
+            else { throw .invalidManifest(reason: "Document names must be plain filenames.") }
 
         }
 
@@ -203,8 +220,8 @@ public enum ExtensionBundleTool {
 
     /// Creates a self-contained `.machooext` bundle containing `extension.json`, the executable, and optional docs.
     ///
-    /// Replaces any existing directory at `destinationBundleURL`, copies the executable into `bin/`
-    /// with `0755` permissions, and writes a sorted, pretty-printed `extension.json` atomically.
+    /// Stages and validates the entire bundle before publishing it on the same filesystem.
+    /// A previous build can be replaced only when it belongs to this plugin and has no extra files.
     ///
     /// - Parameters:
     ///   - plugin: Static plugin metadata manifest.
@@ -216,6 +233,7 @@ public enum ExtensionBundleTool {
     ///   - readmeURL: Optional README file copied into the bundle root.
     ///   - idleTimeoutSeconds: Idle shutdown timeout in seconds.
     ///   - maxMemoryMB: Memory ceiling in megabytes.
+    ///   - persistentData: Request a private installation directory from compatible supervisors.
     /// - Returns: The validated `ExtensionBundleManifest` written to the bundle.
     /// - Throws: `MacHooError.invalidManifest` on validation failures, or filesystem errors if packing fails.
     public static func pack(
@@ -227,7 +245,8 @@ public enum ExtensionBundleTool {
         licenseURL: URL? = nil,
         readmeURL: URL? = nil,
         idleTimeoutSeconds: Int = 300,
-        maxMemoryMB: Int = 64
+        maxMemoryMB: Int = 64,
+        persistentData: Bool? = nil
     ) throws -> ExtensionBundleManifest {
 
         try plugin.validate()
@@ -236,14 +255,17 @@ public enum ExtensionBundleTool {
         let digest     = try sha256Hex(of: executableURL)
         let execName   = executableURL.lastPathComponent
         let fm         = FileManager.default
-        let binDir     = destinationBundleURL.appending(path: "bin", directoryHint: .isDirectory)
+        let parent     = destinationBundleURL.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let staging = parent.appending(path: ".machoo-pack-\(UUID().uuidString)", directoryHint: .isDirectory)
+        guard mkdir(staging.path, 0o700) == 0 else {
 
-        // Nuke any prior bundle cleanly so orphaned artifacts from an older pack never linger on disk.
-        if fm.fileExists(atPath: destinationBundleURL.path) {
-
-            try fm.removeItem(at: destinationBundleURL)
+            throw MacHooError.invalidManifest(reason: "Cannot create a private staging directory at \(parent.path).")
 
         }
+        defer { try? fm.removeItem(at: staging) }
+        let candidate = staging.appending(path: "candidate.machooext", directoryHint: .isDirectory)
+        let binDir = candidate.appending(path: "bin", directoryHint: .isDirectory)
 
         try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
 
@@ -253,21 +275,21 @@ public enum ExtensionBundleTool {
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destExec.path)
 
         var licenseName: String?
-        if let licenseURL, fm.fileExists(atPath: licenseURL.path) {
+        if let licenseURL {
 
             try ensureRegularNonSymlink(licenseURL)
             let name = licenseURL.lastPathComponent
-            try fm.copyItem(at: licenseURL, to: destinationBundleURL.appending(path: name))
+            try fm.copyItem(at: licenseURL, to: candidate.appending(path: name))
             licenseName = name
 
         }
 
         var readmeName: String?
-        if let readmeURL, fm.fileExists(atPath: readmeURL.path) {
+        if let readmeURL {
 
             try ensureRegularNonSymlink(readmeURL)
             let name = readmeURL.lastPathComponent
-            try fm.copyItem(at: readmeURL, to: destinationBundleURL.appending(path: name))
+            try fm.copyItem(at: readmeURL, to: candidate.appending(path: name))
             readmeName = name
 
         }
@@ -281,7 +303,8 @@ public enum ExtensionBundleTool {
             idleTimeoutSeconds: idleTimeoutSeconds,
             maxMemoryMB: maxMemoryMB,
             licenseFile: licenseName,
-            readmeFile: readmeName
+            readmeFile: readmeName,
+            persistentData: persistentData
         )
         try manifest.validate()
 
@@ -289,9 +312,45 @@ public enum ExtensionBundleTool {
         // Sorted keys keep manifest diffs deterministic across rebuilds; atomic write avoids truncated JSON on crash.
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let manifestData = try encoder.encode(manifest)
-        try manifestData.write(to: destinationBundleURL.appending(path: manifestFileName), options: .atomic)
+        try manifestData.write(to: candidate.appending(path: manifestFileName), options: .atomic)
+        guard try validateBundle(at: candidate) == manifest else {
 
+            throw MacHooError.invalidManifest(reason: "Staged bundle differs from its manifest.")
+
+        }
+        try publishBundle(candidate, at: destinationBundleURL, pluginID: plugin.id)
         return manifest
+
+    }
+
+    /// Atomically replace only a prior build of this project with no extra files.
+    private static func publishBundle(_ candidate: URL, at destination: URL, pluginID: String) throws {
+
+        let files = FileManager.default
+        var info = stat()
+        let exists = lstat(destination.path, &info) == 0
+        if exists {
+
+            let prior = try ExtensionBundleTool.validateBundle(at: destination)
+            let expected = [ExtensionBundleTool.manifestFileName, "bin", prior.licenseFile, prior.readmeFile]
+            let filesAtRoot = try files.contentsOfDirectory(atPath: destination.path)
+            let binaries = try files.contentsOfDirectory(atPath: destination.appending(path: "bin").path)
+            guard prior.plugin.id == pluginID, Set(filesAtRoot) == Set(expected.compactMap { $0 }),
+                binaries == [prior.executable]
+            else {
+
+                throw MacHooError.invalidManifest(reason: "Output contains unrelated files. Choose a different destination.")
+
+            }
+
+        }
+        // Staging shares the destination filesystem. A failed swap leaves the previous bundle untouched.
+        let flags = UInt32(exists ? RENAME_SWAP : RENAME_EXCL)
+        guard renamex_np(candidate.path, destination.path, flags) == 0 else {
+
+            throw MacHooError.invalidManifest(reason: "Cannot publish bundle: \(String(cString: strerror(errno))).")
+
+        }
 
     }
 
@@ -347,6 +406,11 @@ public enum ExtensionBundleTool {
 
         }
 
+        for name in [manifest.licenseFile, manifest.readmeFile].compactMap({ $0 }) {
+
+            try ensureRegularNonSymlink(bundleURL.appending(path: name))
+
+        }
         let actualDigest = try sha256Hex(of: execURL)
         guard actualDigest == manifest.executableSHA256 else {
 

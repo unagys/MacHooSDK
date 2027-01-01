@@ -1,4 +1,5 @@
 import Foundation
+import MacHooUI
 
 // MARK: - Signals & Subscriptions
 
@@ -47,6 +48,13 @@ public final class MacHooSubscription {
 
     // MARK: - Public API
 
+    func onFinish(_ finish: @escaping @MainActor @Sendable () -> Void) {
+
+        guard let previous = onDisconnect else { finish(); return }
+        onDisconnect = { previous(); finish() }
+
+    }
+
     /// Cancels this subscription so no further callbacks begin for it.
     public func disconnect() {
 
@@ -77,8 +85,9 @@ public final class MacHooSignal<Value: Sendable> {
 
     // MARK: - Properties
 
-    private var nextID: UInt64 = 0
+    fileprivate private(set) var nextID: UInt64 = 0
     private var listeners: [Listener] = []
+    private var deliveryRevision: UInt64 = 0
 
     /// The number of currently connected listeners.
     public var listenerCount: Int { listeners.count }
@@ -122,11 +131,33 @@ public final class MacHooSignal<Value: Sendable> {
     /// - Parameter value: The payload delivered to each active listener.
     public func emit(_ value: Value) {
 
+        deliver(value, whileCurrent: { true })
+
+    }
+
+    /// Preserve upstream invalidation while a shared service fans out to multiple consumers.
+    func forward(to target: MacHooSignal<Value>) -> MacHooSubscription {
+
+        connect { [weak self, weak target] value in
+
+            guard let self else { return }
+            let revision = deliveryRevision
+            target?.deliver(value, whileCurrent: { self.deliveryRevision == revision })
+
+        }
+
+    }
+
+    fileprivate func deliver(_ value: Value, after registration: UInt64? = nil, whileCurrent: () -> Bool) {
+
         // Snapshot first, then re-verify membership per entry: callbacks routinely mutate this
         // signal reentrantly (disconnecting peers, adding listeners, or firing nested emissions).
+        let revision = deliveryRevision
         let snapshot = listeners
         for entry in snapshot {
 
+            if let registration, entry.id <= registration { continue }
+            guard revision == deliveryRevision, whileCurrent() else { return }
             guard let index = listeners.firstIndex(where: { $0.id == entry.id }) else {
 
                 continue
@@ -144,6 +175,21 @@ public final class MacHooSignal<Value: Sendable> {
             entry.handler(value)
 
         }
+
+    }
+
+    /// Stops a synchronous delivery that lost its authority without dropping future subscriptions.
+    func invalidateDelivery() {
+
+        deliveryRevision &+= 1
+
+    }
+
+    /// Only state snapshots supersede an interrupted value. Ordinary nested events retain their ordering.
+    func replaceSnapshot(_ value: Value) {
+
+        invalidateDelivery()
+        emit(value)
 
     }
 
@@ -210,11 +256,23 @@ public struct SystemBatterySnapshot: Sendable, Hashable, Codable {
     /// The battery charge percentage clamped to `0...100`.
     public let percentage: Int
 
-    /// Indicates whether the host is connected to external power.
+    /// Indicates active charging. A plugged-in battery can be full or temporarily paused.
     public let isCharging: Bool
 
     /// Indicates whether macOS Low Power Mode is currently active.
     public let isLowPowerMode: Bool
+
+    /// The external power connection reported by the provider, or nil for older hosts.
+    public let isPlugged: Bool?
+
+    /// The provider's unrounded charge fraction, when consistent with the display percentage.
+    public let chargeFraction: Double?
+
+    /// Estimated seconds until empty while discharging, or nil when the estimate is unavailable.
+    public let timeRemainingSeconds: TimeInterval?
+
+    /// Uses the charging flag as the conservative fallback for hosts without adapter information.
+    public var isOnExternalPower: Bool { isCharging || isPlugged == true }
 
     // MARK: - Lifecycle
 
@@ -222,14 +280,50 @@ public struct SystemBatterySnapshot: Sendable, Hashable, Codable {
     ///
     /// - Parameters:
     ///   - percentage: The charge percentage reported by the power source.
-    ///   - isCharging: `true` when connected to external power.
+    ///   - isCharging: Whether the battery is actively charging.
     ///   - isLowPowerMode: `true` when Low Power Mode is enabled; defaults to `false`.
     public init(percentage: Int, isCharging: Bool, isLowPowerMode: Bool = false) {
 
-        // Clamp against occasional bogus negative or >100 readings from power-source probes and fixtures.
-        self.percentage     = max(0, min(100, percentage))
+        self.init(percentage: percentage, isCharging: isCharging, isLowPowerMode: isLowPowerMode, isPlugged: nil)
+
+    }
+
+    /// Creates a snapshot with explicit external power and optional measurements from a single reading.
+    public init(
+        percentage: Int, isCharging: Bool, isLowPowerMode: Bool = false, isPlugged: Bool?,
+        chargeFraction: Double? = nil, timeRemainingSeconds: TimeInterval? = nil
+    ) {
+
+        let percent = max(0, min(100, percentage))
+        self.percentage     = percent
         self.isCharging     = isCharging
         self.isLowPowerMode = isLowPowerMode
+        self.isPlugged      = isPlugged
+        self.chargeFraction = chargeFraction.flatMap {
+
+            (0...1).contains($0) && ($0 * 100).rounded() == Double(percent) ? $0 : nil
+
+        }
+        self.timeRemainingSeconds = timeRemainingSeconds.flatMap {
+
+            isPlugged != true && !isCharging && $0.isFinite && $0 > 0 ? $0 : nil
+
+        }
+
+    }
+
+    /// Decodes legacy and extended power events through the same normalization as local samples.
+    public init(from decoder: any Decoder) throws {
+
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            percentage: values.decode(Int.self, forKey: .percentage),
+            isCharging: values.decode(Bool.self, forKey: .isCharging),
+            isLowPowerMode: values.decode(Bool.self, forKey: .isLowPowerMode),
+            isPlugged: values.decodeIfPresent(Bool.self, forKey: .isPlugged),
+            chargeFraction: values.decodeIfPresent(Double.self, forKey: .chargeFraction),
+            timeRemainingSeconds: values.decodeIfPresent(TimeInterval.self, forKey: .timeRemainingSeconds)
+        )
 
     }
 
@@ -623,6 +717,15 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
     /// Optional upcoming queue items exposed by the active player.
     public let queue: [MediaQueueItem]?
 
+    /// Use with expectedSessionID. Optional flags describe the provider, never an authorization grant.
+    public let sessionID: String?
+    public let isHiResLossless: Bool?
+    public let isExplicit: Bool?
+    public let canSeek: Bool?
+    public let canFavorite: Bool?
+    public let canRepeat: Bool?
+    public let canShuffle: Bool?
+
     // MARK: - Lifecycle
 
     /// Creates a media playback snapshot.
@@ -668,7 +771,14 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
         isFavorite: Bool? = nil,
         volume: Double? = nil,
         activeOutputDeviceID: String? = nil,
-        queue: [MediaQueueItem]? = nil
+        queue: [MediaQueueItem]? = nil,
+        sessionID: String? = nil,
+        isHiResLossless: Bool? = nil,
+        isExplicit: Bool? = nil,
+        canSeek: Bool? = nil,
+        canFavorite: Bool? = nil,
+        canRepeat: Bool? = nil,
+        canShuffle: Bool? = nil
     ) {
 
         self.trackID               = trackID
@@ -691,6 +801,13 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
         self.volume                = volume
         self.activeOutputDeviceID  = activeOutputDeviceID
         self.queue                 = queue
+        self.sessionID             = sessionID
+        self.isHiResLossless       = isHiResLossless
+        self.isExplicit            = isExplicit
+        self.canSeek               = canSeek
+        self.canFavorite           = canFavorite
+        self.canRepeat             = canRepeat
+        self.canShuffle            = canShuffle
 
     }
 
@@ -762,13 +879,22 @@ public extension MediaCapability {
         switch request.action {
         case .playPause:
             try await sendTransportCommand(.playPause)
-            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+            return MediaCommandResult(
+                requestID: request.requestID, status: .timedOut,
+                reason: "Legacy transport did not provide confirmed readback."
+            )
         case .nextTrack:
             try await sendTransportCommand(.nextTrack)
-            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+            return MediaCommandResult(
+                requestID: request.requestID, status: .timedOut,
+                reason: "Legacy transport did not provide confirmed readback."
+            )
         case .previousTrack:
             try await sendTransportCommand(.previousTrack)
-            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+            return MediaCommandResult(
+                requestID: request.requestID, status: .timedOut,
+                reason: "Legacy transport did not provide confirmed readback."
+            )
         default:
             return MediaCommandResult(
                 requestID: request.requestID,
@@ -803,6 +929,9 @@ public struct WeatherSnapshot: Sendable, Hashable, Codable {
     /// The timestamp when the weather reading was refreshed.
     public let updatedAt: Date
 
+    /// Optional details from the same location and observation. Older hosts send current conditions only.
+    public let forecast: WeatherForecast?
+
     // MARK: - Lifecycle
 
     /// Creates a weather snapshot.
@@ -821,11 +950,47 @@ public struct WeatherSnapshot: Sendable, Hashable, Codable {
         updatedAt: Date = Date()
     ) {
 
+        self.init(
+            locationName: locationName, temperatureCelsius: temperatureCelsius, conditionSymbol: conditionSymbol,
+            conditionSummary: conditionSummary, updatedAt: updatedAt, forecast: nil
+        )
+
+    }
+
+    /// Creates a snapshot with optional forecast details. Invalid details are omitted as a unit.
+    /// Use `WeatherForecast.validate()` first when a diagnostic is required.
+    public init(
+        locationName: String,
+        temperatureCelsius: Double,
+        conditionSymbol: String,
+        conditionSummary: String,
+        updatedAt: Date = Date(),
+        forecast: WeatherForecast?
+    ) {
+
         self.locationName       = locationName
         self.temperatureCelsius = temperatureCelsius
         self.conditionSymbol    = conditionSymbol
         self.conditionSummary   = conditionSummary
         self.updatedAt          = updatedAt
+        self.forecast           = forecast.flatMap { value in
+
+            (try? value.validate()) == nil ? nil : value
+
+        }
+
+    }
+
+    /// Accepts legacy snapshots. An incompatible optional section must not retain a previous location.
+    public init(from decoder: any Decoder) throws {
+
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        locationName       = try fields.decode(String.self, forKey: .locationName)
+        temperatureCelsius = try fields.decode(Double.self, forKey: .temperatureCelsius)
+        conditionSymbol    = try fields.decode(String.self, forKey: .conditionSymbol)
+        conditionSummary   = try fields.decode(String.self, forKey: .conditionSummary)
+        updatedAt          = try fields.decode(Date.self, forKey: .updatedAt)
+        forecast           = try? fields.decodeIfPresent(WeatherForecast.self, forKey: .forecast)
 
     }
 
@@ -892,6 +1057,9 @@ public extension HapticsCapability {
 /// Aggregates all typed host capabilities injected through `MacHooHostContext.capabilities`.
 @MainActor
 public protocol HostCapabilities: AnyObject {
+
+    /// The host's last permission report, when negotiated by this session.
+    var permissionReport: MacHooPermissionReport? { get }
 
     /// The multiplexed system events capability.
     var system: any SystemEventsCapability { get }
@@ -982,6 +1150,8 @@ public protocol HostCapabilities: AnyObject {
 // MARK: - HostCapabilities Defaults
 
 public extension HostCapabilities {
+
+    var permissionReport: MacHooPermissionReport? { nil }
 
     // Default v1.1+ and v2.0 capabilities to the shared no-op instance so existing host conformers
     // stay source-compatible without writing empty stub implementations.
@@ -1086,6 +1256,8 @@ public final class DefaultHostCapabilities:
     /// Returns `self` as `SystemEventsCapability`.
     public var system: any SystemEventsCapability { self }
 
+    public let permissionReport: MacHooPermissionReport? = MacHooPermissionReport()
+
     /// Returns `self` as `NotificationBridgeCapability`.
     public var notifications: any NotificationBridgeCapability { self }
 
@@ -1171,6 +1343,129 @@ public final class DefaultHostCapabilities:
 
     /// The latest observed Caps Lock state, or `nil` if unobserved.
     public private(set) var isCapsLockEnabled: Bool?
+
+    /// Applies an authoritative decision before the next snapshot or action is delivered.
+    public func pushPermissions(_ granted: Set<PluginPermission>, playerHandoff: Bool = false) {
+
+        let clearPlayback = currentPlayback != nil && !granted.contains(.mediaRead)
+        let clearLyrics   = currentLyrics != nil && !granted.contains(.mediaLyrics)
+        let clearDevices  = !connectedDevices.isEmpty && !granted.contains(.devices)
+        let clearWeather  = currentWeather != nil && !granted.contains(.weather)
+        let clearVPN      = currentVPN != nil && !granted.contains(.vpn)
+        let clearCalendar = !upcomingEvents.isEmpty && !granted.contains(.calendar)
+
+        if !granted.contains(.systemEvents) {
+
+            onCapsLockChanged.invalidateDelivery()
+            onScreenLockChanged.invalidateDelivery()
+            onDisplaySleepChanged.invalidateDelivery()
+            onBatteryChanged.invalidateDelivery()
+            isCapsLockEnabled = nil
+            isScreenLocked = false
+            isDisplayAsleep = false
+            battery = nil
+
+        }
+        if !granted.contains(.mediaRead) { currentPlayback = nil }
+        if !granted.contains(.mediaLyrics) { currentLyrics = nil }
+        if !granted.contains(.devices) { connectedDevices = [] }
+        if !granted.contains(.weather) {
+
+            currentWeather = nil
+            // A denial also invalidates a predecessor's snapshot when this session has no cached value yet.
+            if case .waiting = weather_activation { weather_activation = .cleared(after: nil) }
+
+        }
+        if !granted.contains(.vpn) { currentVPN = nil }
+        if !granted.contains(.network) {
+
+            onNetworkChanged.invalidateDelivery()
+            currentNetwork = nil
+
+        }
+        if !granted.contains(.sleepAssertion) {
+
+            assertionRevision &+= 1
+            activeAssertion = nil
+
+        }
+        if !granted.contains(.overlay) {
+
+            invalidateOverlays()
+
+        }
+        if !granted.contains(.clipboard) {
+
+            onClipboardChanged.invalidateDelivery()
+            latestEntry = nil
+
+        }
+        if !granted.contains(.activeApp) {
+
+            onActiveAppChanged.invalidateDelivery()
+            currentApp = nil
+
+        }
+        if !granted.contains(.systemStats) {
+
+            onStatsChanged.invalidateDelivery()
+            currentStats = nil
+
+        }
+        if !granted.contains(.calendar) { upcomingEvents = [] }
+        if !granted.contains(.focus) {
+
+            onFocusChanged.invalidateDelivery()
+            currentFocus = nil
+
+        }
+        if !granted.contains(.audioDevice) {
+
+            onAudioDeviceChanged.invalidateDelivery()
+            currentOutput = nil
+
+        }
+        permissionReport?.replace(granted, playerHandoff: playerHandoff && granted.contains(.mediaRead))
+
+        // Disconnect scoped services first. A callback can regrant access and install fresher data
+        // synchronously, so only clear legacy observers whose value is still absent.
+        if clearPlayback && currentPlayback == nil { onPlaybackChanged.replaceSnapshot(nil) }
+        if clearLyrics && currentLyrics == nil { onLyricsChanged.replaceSnapshot(nil) }
+        if clearDevices && connectedDevices.isEmpty { onDevicesChanged.replaceSnapshot([]) }
+        if clearWeather && currentWeather == nil { pushWeather(nil) }
+        if clearVPN && currentVPN == nil { onVPNChanged.replaceSnapshot(nil) }
+        if clearCalendar && upcomingEvents.isEmpty { onEventsChanged.replaceSnapshot([]) }
+
+    }
+
+    /// Never transfer a previous connection's observations to a new authorization context.
+    func invalidateSession() {
+
+        permissionReport?.reset()
+        assertionRevision &+= 1
+
+        isCapsLockEnabled = nil
+        isScreenLocked = false
+        isDisplayAsleep = false
+        battery = nil
+        currentPlayback = nil
+        currentLyrics = nil
+        connectedDevices = []
+        currentWeather = nil
+        weather_activation = nil
+        onWeatherChanged.invalidateDelivery()
+        currentVPN = nil
+        currentNetwork = nil
+        activeAssertion = nil
+        invalidateOverlays()
+        latestEntry = nil
+        currentApp = nil
+        currentStats = nil
+        upcomingEvents = []
+        currentFocus = nil
+        currentOutput = nil
+
+    }
 
     /// Indicates whether the host session is currently locked.
     public private(set) var isScreenLocked = false
@@ -1306,6 +1601,36 @@ public final class DefaultHostCapabilities:
     /// Emits when `pushWeather(_:)` updates `currentWeather`.
     public let onWeatherChanged = MacHooSignal<WeatherSnapshot?>()
 
+    private enum WeatherActivation {
+
+        case waiting
+        case cleared(after: UInt64?)
+
+    }
+
+    private var weather_activation: WeatherActivation?
+
+    /// Tracks explicit invalidation separately from an empty cache until activation completes.
+    func begin_weather_activation() {
+
+        weather_activation = .waiting
+
+    }
+
+    /// Delivers a missed clear once to registrations that joined after the last live delivery.
+    func finish_weather_activation() {
+
+        let activation = weather_activation
+        weather_activation = nil
+        guard case .cleared(let registration) = activation else { return }
+        onWeatherChanged.deliver(nil, after: registration) {
+
+            self.permissionReport?.granted?.contains(.weather) != false
+
+        }
+
+    }
+
     /// The hook invoked by `play(_:)`.
     public var onHaptic: (@MainActor (HapticFeedbackStyle) -> Void)?
 
@@ -1342,6 +1667,7 @@ public final class DefaultHostCapabilities:
 
     /// The currently active stay-awake sleep assertion, or `nil` when none is held.
     public private(set) var activeAssertion: SleepAssertionState?
+    private var assertionRevision: UInt64 = 0
 
     /// The hook invoked by `acquireAssertion(_:)`.
     public var onAcquireSleepAssertion: (@MainActor (SleepAssertionState) async throws -> Void)?
@@ -1353,6 +1679,9 @@ public final class DefaultHostCapabilities:
 
     /// The currently active standalone overlay descriptors.
     public private(set) var activeOverlays: [OverlaySurfaceDescriptor] = []
+    private var overlaySequence: UInt64 = 0
+    private var pendingOverlays: [String: UInt64] = [:]
+    var overlayPluginID: String?
 
     /// Emits when an overlay is presented, updated, or dismissed.
     public let onOverlayChanged = MacHooSignal<OverlaySurfaceUpdate>()
@@ -1360,8 +1689,38 @@ public final class DefaultHostCapabilities:
     /// The hook invoked by `presentOverlay(_:metadata:)`.
     public var onPresentOverlay: (@MainActor (OverlaySurfaceDescriptor, [String: String]) async throws -> Void)?
 
+    /// The hook invoked by `presentOverlay(_:content:)`.
+    ///
+    /// Unlike `onPresentOverlay`, leaving this hook `nil` fails closed with `MacHooServiceError.unavailable`
+    /// without falling back to metadata presentation or mutating `activeOverlays`.
+    public var onPresentOverlayContent: (@MainActor (OverlaySurfaceDescriptor, MacHooViewNode) async throws -> Void)?
+
     /// The hook invoked by `dismissOverlay(id:)`.
     public var onDismissOverlay: (@MainActor (String) async throws -> Void)?
+
+    /// Only the most recent request for each surface may commit. Never reset the sequence on regrant.
+    private func beginOverlayOperation(for surfaceID: String) -> UInt64 {
+
+        overlaySequence &+= 1
+        pendingOverlays[surfaceID] = overlaySequence
+        return overlaySequence
+
+    }
+
+    private func finishOverlayOperation(_ operation: UInt64, for surfaceID: String) {
+
+        // A late completion must not remove its successor's pending token.
+        if pendingOverlays[surfaceID] == operation { pendingOverlays.removeValue(forKey: surfaceID) }
+
+    }
+
+    private func invalidateOverlays() {
+
+        pendingOverlays.removeAll()
+        onOverlayChanged.invalidateDelivery()
+        activeOverlays = []
+
+    }
 
     // MARK: - Extended Desktop & Automation State, Signals & Hooks
 
@@ -1511,7 +1870,7 @@ public final class DefaultHostCapabilities:
     public func pushMediaPlayback(_ snapshot: MediaPlaybackSnapshot?) {
 
         currentPlayback = snapshot
-        onPlaybackChanged.emit(snapshot)
+        onPlaybackChanged.replaceSnapshot(snapshot)
 
     }
 
@@ -1521,7 +1880,12 @@ public final class DefaultHostCapabilities:
     public func pushWeather(_ snapshot: WeatherSnapshot?) {
 
         currentWeather = snapshot
-        onWeatherChanged.emit(snapshot)
+        if weather_activation != nil {
+
+            weather_activation = snapshot == nil ? .cleared(after: onWeatherChanged.nextID) : .waiting
+
+        }
+        onWeatherChanged.replaceSnapshot(snapshot)
 
     }
 
@@ -1531,7 +1895,7 @@ public final class DefaultHostCapabilities:
     public func pushVPN(_ snapshot: VPNSnapshot?) {
 
         currentVPN = snapshot
-        onVPNChanged.emit(snapshot)
+        onVPNChanged.replaceSnapshot(snapshot)
 
     }
 
@@ -1559,6 +1923,7 @@ public final class DefaultHostCapabilities:
     /// - Parameter update: The overlay presentation, update, or dismissal event.
     public func pushOverlayUpdate(_ update: OverlaySurfaceUpdate) {
 
+        pendingOverlays.removeValue(forKey: update.descriptor.id)
         switch update.action {
         case .present, .update:
             activeOverlays.removeAll { $0.id == update.descriptor.id }
@@ -1606,7 +1971,7 @@ public final class DefaultHostCapabilities:
     public func pushCalendarEvents(_ events: [CalendarEventSummary]) {
 
         upcomingEvents = events
-        onEventsChanged.emit(events)
+        onEventsChanged.replaceSnapshot(events)
 
     }
 
@@ -1620,12 +1985,12 @@ public final class DefaultHostCapabilities:
 
     }
 
-    /// Stores `audio` in `currentOutput` and emits it on `onAudioDeviceChanged`.
+    /// Emits the route list even when it has no default. Legacy events keep their single output.
     ///
     /// - Parameter audio: The latest default audio output snapshot.
     public func pushAudioDevice(_ audio: AudioDeviceSnapshot) {
 
-        currentOutput = audio
+        currentOutput = audio.outputDevices?.contains(where: \.isCurrent) == false ? nil : audio
         onAudioDeviceChanged.emit(audio)
 
     }
@@ -1826,12 +2191,10 @@ public final class DefaultHostCapabilities:
     /// - Throws: Any error thrown by `onAcquireSleepAssertion`.
     public func acquireAssertion(_ state: SleepAssertionState) async throws {
 
-        activeAssertion = state
-        if let onAcquireSleepAssertion {
-
-            try await onAcquireSleepAssertion(state)
-
-        }
+        assertionRevision &+= 1
+        let revision = assertionRevision
+        try await onAcquireSleepAssertion?(state)
+        if assertionRevision == revision { activeAssertion = state }
 
     }
 
@@ -1842,48 +2205,112 @@ public final class DefaultHostCapabilities:
     /// - Throws: Any error thrown by `onReleaseSleepAssertion`.
     public func releaseAssertion(id assertionID: String) async throws {
 
-        if activeAssertion?.assertionID == assertionID {
+        let matches = activeAssertion?.assertionID == assertionID
+        if matches { assertionRevision &+= 1 }
+        let revision = assertionRevision
+        try await onReleaseSleepAssertion?(assertionID)
+        if matches, assertionRevision == revision {
 
             activeAssertion = nil
-
-        }
-        if let onReleaseSleepAssertion {
-
-            try await onReleaseSleepAssertion(assertionID)
 
         }
 
     }
 
-    /// Updates `activeOverlays`, emits an overlay presentation update, and invokes `onPresentOverlay`.
+    /// Invokes `onPresentOverlay` when wired, then updates `activeOverlays` and emits an overlay presentation update
+    /// if the operation has not been superseded, cancelled, revoked, or torn down.
     ///
     /// - Parameters:
     ///   - descriptor: The overlay surface descriptor to present.
     ///   - metadata: Key-value metadata forwarded to the host renderer.
     ///
-    /// - Throws: Any error thrown by `onPresentOverlay`.
+    /// - Throws: `CancellationError` or any error thrown by `onPresentOverlay`.
     public func presentOverlay(_ descriptor: OverlaySurfaceDescriptor, metadata: [String: String]) async throws {
 
-        // Optimistically update local overlay state and emit before awaiting the hook so
-        // in-process listeners observe the descriptor immediately even when no IPC hook is wired.
+        try Task.checkCancellation()
+        if let overlayPluginID, descriptor.pluginID != overlayPluginID {
+
+            throw MacHooError.invalidWirePayload(reason: "An overlay must belong to the active plugin.")
+
+        }
+        if let onPresentOverlay {
+
+            let operation = beginOverlayOperation(for: descriptor.id)
+            defer { finishOverlayOperation(operation, for: descriptor.id) }
+            try await onPresentOverlay(descriptor, metadata)
+            try Task.checkCancellation()
+            guard pendingOverlays[descriptor.id] == operation else { return }
+
+        } else {
+
+            pendingOverlays.removeValue(forKey: descriptor.id)
+
+        }
+
         activeOverlays.removeAll { $0.id == descriptor.id }
         activeOverlays.append(descriptor)
         onOverlayChanged.emit(OverlaySurfaceUpdate(descriptor: descriptor, action: .present, metadata: metadata))
 
-        if let onPresentOverlay {
+    }
 
-            try await onPresentOverlay(descriptor, metadata)
+    /// Validates `descriptor` and `content`, invokes `onPresentOverlayContent`, then updates `activeOverlays`
+    /// and emits an overlay presentation update if the operation has not been superseded, cancelled, revoked,
+    /// or torn down.
+    ///
+    /// Fails closed with `MacHooServiceError.unavailable` when `onPresentOverlayContent` is `nil`, without
+    /// falling back to `onPresentOverlay` or mutating overlay state.
+    ///
+    /// - Parameters:
+    ///   - descriptor: The overlay surface descriptor to present.
+    ///   - content: The validated declarative `MacHooViewNode` tree rendered inside the overlay surface.
+    ///
+    /// - Throws: `CancellationError`, `MacHooServiceError.unavailable`, `MacHooError`, or any error thrown
+    ///   by `onPresentOverlayContent`.
+    public func presentOverlay(_ descriptor: OverlaySurfaceDescriptor, content: MacHooViewNode) async throws {
+
+        try Task.checkCancellation()
+        guard let onPresentOverlayContent else { throw MacHooServiceError.unavailable }
+        if let overlayPluginID, descriptor.pluginID != overlayPluginID {
+
+            throw MacHooError.invalidWirePayload(reason: "An overlay must belong to the active plugin.")
 
         }
+        _ = try OverlayContentCodec.validateAndEncode(descriptor: descriptor, content: content)
+
+        let operation = beginOverlayOperation(for: descriptor.id)
+        defer { finishOverlayOperation(operation, for: descriptor.id) }
+        try await onPresentOverlayContent(descriptor, content)
+        try Task.checkCancellation()
+        guard pendingOverlays[descriptor.id] == operation else { return }
+
+        activeOverlays.removeAll { $0.id == descriptor.id }
+        activeOverlays.append(descriptor)
+        onOverlayChanged.emit(OverlaySurfaceUpdate(descriptor: descriptor, action: .present))
 
     }
 
-    /// Removes `surfaceID` from `activeOverlays`, emits a dismissal update if present, and invokes `onDismissOverlay`.
+    /// Invokes `onDismissOverlay` when wired, then removes `surfaceID` from `activeOverlays` and emits a dismissal
+    /// update if present and the operation has not been superseded, cancelled, revoked, or torn down.
     ///
     /// - Parameter surfaceID: The identifier of the overlay surface to dismiss.
     ///
-    /// - Throws: Any error thrown by `onDismissOverlay`.
+    /// - Throws: `CancellationError` or any error thrown by `onDismissOverlay`.
     public func dismissOverlay(id surfaceID: String) async throws {
+
+        try Task.checkCancellation()
+        if let onDismissOverlay {
+
+            let operation = beginOverlayOperation(for: surfaceID)
+            defer { finishOverlayOperation(operation, for: surfaceID) }
+            try await onDismissOverlay(surfaceID)
+            try Task.checkCancellation()
+            guard pendingOverlays[surfaceID] == operation else { return }
+
+        } else {
+
+            pendingOverlays.removeValue(forKey: surfaceID)
+
+        }
 
         let removed = activeOverlays.first { $0.id == surfaceID }
         activeOverlays.removeAll { $0.id == surfaceID }
@@ -1891,11 +2318,6 @@ public final class DefaultHostCapabilities:
         if let removed {
 
             onOverlayChanged.emit(OverlaySurfaceUpdate(descriptor: removed, action: .dismiss))
-
-        }
-        if let onDismissOverlay {
-
-            try await onDismissOverlay(surfaceID)
 
         }
 
@@ -2013,13 +2435,22 @@ public final class DefaultHostCapabilities:
         switch request.action {
         case .playPause:
             try await sendTransportCommand(.playPause)
-            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+            return MediaCommandResult(
+                requestID: request.requestID, status: .timedOut,
+                reason: "Legacy transport did not provide confirmed readback."
+            )
         case .nextTrack:
             try await sendTransportCommand(.nextTrack)
-            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+            return MediaCommandResult(
+                requestID: request.requestID, status: .timedOut,
+                reason: "Legacy transport did not provide confirmed readback."
+            )
         case .previousTrack:
             try await sendTransportCommand(.previousTrack)
-            return MediaCommandResult(requestID: request.requestID, status: .confirmed, confirmedSnapshot: currentPlayback)
+            return MediaCommandResult(
+                requestID: request.requestID, status: .timedOut,
+                reason: "Legacy transport did not provide confirmed readback."
+            )
         default:
             return MediaCommandResult(
                 requestID: request.requestID,
@@ -2034,7 +2465,7 @@ public final class DefaultHostCapabilities:
     public func pushMediaLyrics(_ lyrics: MediaLyricsSnapshot?) {
 
         currentLyrics = lyrics
-        onLyricsChanged.emit(lyrics)
+        onLyricsChanged.replaceSnapshot(lyrics)
 
     }
 
@@ -2063,7 +2494,7 @@ public final class DefaultHostCapabilities:
     public func pushConnectedDevices(_ devices: [ConnectedDeviceSnapshot]) {
 
         connectedDevices = devices
-        onDevicesChanged.emit(devices)
+        onDevicesChanged.replaceSnapshot(devices)
 
     }
 

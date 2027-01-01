@@ -1,0 +1,10 @@
+import MacHooScenarios
+
+// Keep the simulator API source-compatible while the CLI reads the same Foundation-only catalog.
+public typealias SimulatorLaunchOptions = MacHooScenarios.SimulatorLaunchOptions
+public typealias SimulatorLaunchOptionsError = MacHooScenarios.SimulatorLaunchOptionsError
+public typealias SimulatorScenarioCatalog = MacHooScenarios.SimulatorScenarioCatalog
+public typealias SimulatorScenarioCategory = MacHooScenarios.SimulatorScenarioCategory
+public typealias SimulatorScenarioDescriptor = MacHooScenarios.SimulatorScenarioDescriptor
+public typealias SimulatorScenarioResult = MacHooScenarios.SimulatorScenarioResult
+public typealias SimulatorScenarioStep = MacHooScenarios.SimulatorScenarioStep

@@ -11,6 +11,15 @@ public final class MockHostCapabilities: HostCapabilities {
     /// Underlying `DefaultHostCapabilities` container wired to record every capability invocation.
     public let backing = DefaultHostCapabilities()
 
+    public var permissionReport: MacHooPermissionReport? { backing.permissionReport }
+
+    /// Simulates a grant update or partial revocation, clearing any removed capability snapshots.
+    public func simulatePermissions(_ granted: Set<PluginPermission>) {
+
+        backing.pushPermissions(granted)
+
+    }
+
     /// Stores `(requestID, actionID)` pairs recorded from `notifications.respond(...)`.
     public private(set) var notificationResponses: [(requestID: String, actionID: String)] = []
 
@@ -272,25 +281,7 @@ public final class MockHostCapabilities: HostCapabilities {
             }) {
 
                 let existing = self.publishedSurfaces[idx]
-                let updatedNode = try existing.node.applying(patches: patch.patches)
-                self.publishedSurfaces[idx] = SurfaceUpsertPayload(
-                    pluginID: existing.pluginID,
-                    surfaceID: existing.surfaceID,
-                    kind: existing.kind,
-                    title: existing.title,
-                    subtitle: existing.subtitle,
-                    symbolName: existing.symbolName,
-                    badgeText: existing.badgeText,
-                    cameraCutoutLayout: existing.cameraCutoutLayout,
-                    preferredWidth: existing.preferredWidth,
-                    preferredHeight: existing.preferredHeight,
-                    acceptsFileDrops: existing.acceptsFileDrops,
-                    acceptedFileTypes: existing.acceptedFileTypes,
-                    node: updatedNode,
-                    metadata: existing.metadata,
-                    floatingPolicy: existing.floatingPolicy,
-                    handoffPolicy: existing.handoffPolicy
-                )
+                self.publishedSurfaces[idx] = try existing.applying(patch)
 
             }
         }

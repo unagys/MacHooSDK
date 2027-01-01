@@ -1,12 +1,12 @@
 {
   "name": "@machoo/sdk",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "description": "Zero-dependency TypeScript/Node/Bun thin client for MacHooSDK out-of-process Unix socket IPC.",
   "type": "module",
   "main": "./src/index.mjs",
   "types": "./src/index.d.ts",
   "license": "MIT",
   "scripts": {
-    "test": "node --test test/client.test.mjs"
+    "test": "node --test test/*.test.mjs"
   }
 }

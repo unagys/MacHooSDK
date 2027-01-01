@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.0 (unreleased)
+
+- Wire `1.7.0` adds optional session, transport availability, Explicit and Hi-Res Lossless fields to playback events.
+  Audio device events can list available output routes. A present, empty list clears the current output.
+- Swift, Python and TypeScript expose presentation hints for responsive media cards, compact progress, timed lyrics,
+  swipe actions and anchored details. Both the primary node and its detail support keyed patches.
+- Floating surfaces can request full-screen participation and a desktop backdrop.
+  The new `mediaRead` permission supports read-only clients. `surfaceOverride` requests separate user approval.
+- Use a wire 1.7 host with this SDK. Older clients can keep using the previous node set on an updated host.
+  Custom exhaustive Swift switches over `MacHooViewNode` or `PluginPermission` need the new cases.
+
 ## 2.1.0
 
 - **Correlated Request-Response IPC (`capability.response`, wire `1.6.0`):**

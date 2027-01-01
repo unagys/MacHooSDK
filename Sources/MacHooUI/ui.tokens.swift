@@ -404,6 +404,12 @@ public struct MacHooFloatingSurfacePolicy: Sendable, Hashable, Codable {
     /// Permits trackpad pinch magnification gestures to resize the floating surface smoothly.
     public let allowsPinchResize: Bool
 
+    /// Overrides the host's default full-screen Space policy.
+    public let fullScreenAuxiliary: Bool?
+
+    /// Requests a noninteractive, media-derived desktop background on the card's display.
+    public let desktopBackdrop: Bool?
+
     // MARK: - Lifecycle
 
     /// Creates an interactive floating surface behavior policy.
@@ -431,7 +437,9 @@ public struct MacHooFloatingSurfacePolicy: Sendable, Hashable, Codable {
         anchorDialogsToVisualCard: Bool = true,
         windowLevel: MacHooFloatingWindowLevel = .floating,
         allowsHoverElevation: Bool = false,
-        allowsPinchResize: Bool = false
+        allowsPinchResize: Bool = false,
+        fullScreenAuxiliary: Bool? = nil,
+        desktopBackdrop: Bool? = nil
     ) {
 
         self.isDraggable               = isDraggable
@@ -445,6 +453,8 @@ public struct MacHooFloatingSurfacePolicy: Sendable, Hashable, Codable {
         self.windowLevel               = windowLevel
         self.allowsHoverElevation      = allowsHoverElevation
         self.allowsPinchResize         = allowsPinchResize
+        self.fullScreenAuxiliary       = fullScreenAuxiliary
+        self.desktopBackdrop           = desktopBackdrop
 
     }
 
@@ -452,7 +462,7 @@ public struct MacHooFloatingSurfacePolicy: Sendable, Hashable, Codable {
 
         case isDraggable, supportedSizePresets, activeSizePreset, allowsEdgeStash, stashSide
         case preservesPositionOnUpdate, hitTestVisibleCardOnly, anchorDialogsToVisualCard
-        case windowLevel, allowsHoverElevation, allowsPinchResize
+        case windowLevel, allowsHoverElevation, allowsPinchResize, fullScreenAuxiliary, desktopBackdrop
 
     }
 
@@ -473,6 +483,69 @@ public struct MacHooFloatingSurfacePolicy: Sendable, Hashable, Codable {
         self.windowLevel               = try c.decodeIfPresent(MacHooFloatingWindowLevel.self, forKey: .windowLevel) ?? .floating
         self.allowsHoverElevation      = try c.decodeIfPresent(Bool.self, forKey: .allowsHoverElevation) ?? false
         self.allowsPinchResize         = try c.decodeIfPresent(Bool.self, forKey: .allowsPinchResize) ?? false
+        self.fullScreenAuxiliary       = try c.decodeIfPresent(Bool.self, forKey: .fullScreenAuxiliary)
+        self.desktopBackdrop           = try c.decodeIfPresent(Bool.self, forKey: .desktopBackdrop)
+
+    }
+
+}
+
+/// Optional presentation hints. Unspecified fields preserve the original node appearance.
+public struct MacHooPresentation: Codable, Sendable, Hashable {
+
+    public enum Dialog: String, Codable, Sendable, Hashable {
+
+        case popover
+        case alert
+
+    }
+
+    public let fillWidth: Bool?
+    public let fillHeight: Bool?
+    public let liquidGlass: Bool?
+    public let replaceSymbols: Bool?
+    public let compactProgress: Bool?
+    public let liveSpectrum: Bool?
+    public let lyricLines: Int?
+    public let lyricSeekActionID: String?
+    public let swipeLeftActionID: String?
+    public let swipeRightActionID: String?
+    public let backdropData: String?
+    public let dialog: Dialog?
+
+    public init(
+        fillWidth: Bool? = nil,
+        fillHeight: Bool? = nil,
+        liquidGlass: Bool? = nil,
+        replaceSymbols: Bool? = nil,
+        compactProgress: Bool? = nil,
+        liveSpectrum: Bool? = nil,
+        lyricLines: Int? = nil,
+        lyricSeekActionID: String? = nil,
+        swipeLeftActionID: String? = nil,
+        swipeRightActionID: String? = nil,
+        backdropData: String? = nil,
+        dialog: Dialog? = nil
+    ) {
+
+        self.fillWidth            = fillWidth
+        self.fillHeight           = fillHeight
+        self.liquidGlass          = liquidGlass
+        self.replaceSymbols       = replaceSymbols
+        self.compactProgress      = compactProgress
+        self.liveSpectrum         = liveSpectrum
+        self.lyricLines           = lyricLines
+        self.lyricSeekActionID    = lyricSeekActionID
+        self.swipeLeftActionID    = swipeLeftActionID
+        self.swipeRightActionID   = swipeRightActionID
+        self.backdropData         = backdropData
+        self.dialog               = dialog
+
+    }
+
+    public var actionIDs: [String] {
+
+        [lyricSeekActionID, swipeLeftActionID, swipeRightActionID].compactMap { $0 }
 
     }
 

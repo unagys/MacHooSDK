@@ -234,6 +234,9 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
     /// Attaches a native macOS right-click context menu (`1...16` items) to a child subtree.
     case contextMenu(items: [MacHooMenuItem], child: MacHooViewNode)
 
+    /// Presents an optional anchored detail when the user activates the child.
+    case presentation(style: MacHooPresentation, child: MacHooViewNode, detail: MacHooViewNode? = nil)
+
     /// Renders a clickable native link restricted to safe URL schemes (`https`, `http`, `mailto`, `machoo`).
     case link(
         title: String,
@@ -253,6 +256,9 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
         components: MacHooDatePickerComponents = .dateAndTime,
         actionID: String
     )
+
+    /// Resolves a closed selector against a currently authorized host provider.
+    case binding(spec: MacHooBinding, content: MacHooViewNode? = nil, alternate: MacHooViewNode? = nil)
 
     // MARK: - Fluent Modifiers
 
@@ -401,9 +407,24 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
     ///   identifier, or size invariant is violated.
     public func validateTree() throws(MacHooUIValidationError) {
 
+        _ = try validatedBindingRequirements()
+
+    }
+
+    /// Validates all branches in one pass and derives the union of required service grants.
+    public func validatedBindingRequirements() throws(MacHooUIValidationError) -> MacHooBindingRequirements {
+
+        var validation = Validation()
+        try validateRecursive(depth: 1, validation: &validation)
+        return validation.requirements
+
+    }
+
+    private struct Validation {
+
         var totalNodes = 0
-        var keyedIDs   = Set<String>()
-        try validateRecursive(depth: 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+        var keyedIDs = Set<String>()
+        var requirements = MacHooBindingRequirements()
 
     }
 
@@ -411,8 +432,7 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
 
     private func validateRecursive(
         depth: Int,
-        totalNodes: inout Int,
-        keyedIDs: inout Set<String>
+        validation: inout Validation
     ) throws(MacHooUIValidationError) {
 
         // Indirect enums heap-box every recursive node; capping depth and total count together stops
@@ -425,8 +445,8 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
 
         }
 
-        totalNodes += 1
-        guard totalNodes <= MacHooUIValidationLimits.maxNodes else {
+        validation.totalNodes += 1
+        guard validation.totalNodes <= MacHooUIValidationLimits.maxNodes else {
 
             throw .invalidPayload(
                 reason: "MacHooViewNode count exceeded maximum of \(MacHooUIValidationLimits.maxNodes)."
@@ -436,18 +456,30 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
 
         switch self {
 
+        case .binding(let spec, let content, let alternate):
+            validation.totalNodes += try spec.validate(content: content, alternate: alternate)
+            guard validation.totalNodes <= MacHooUIValidationLimits.maxNodes else {
+
+                throw .invalidPayload(reason: "Bound rows exceed the shared node limit.")
+
+            }
+            validation.requirements.domains.insert(spec.domain)
+            if spec.requiresMediaControl { validation.requirements.requiresMediaControl = true }
+            try content?.validateRecursive(depth: depth + 1, validation: &validation)
+            try alternate?.validateRecursive(depth: depth + 1, validation: &validation)
+
         case .vstack(let spacing, _, let children), .hstack(let spacing, _, let children):
             try Self.validateFinite(spacing, name: "spacing", range: 0...120)
             for child in children {
 
-                try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+                try child.validateRecursive(depth: depth + 1, validation: &validation)
 
             }
 
         case .zstack(_, let children):
             for child in children {
 
-                try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+                try child.validateRecursive(depth: depth + 1, validation: &validation)
 
             }
 
@@ -455,22 +487,22 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
             try Self.validateFinite(cornerRadius, name: "cornerRadius", range: 0...64)
             try Self.validateFinite(padding, name: "padding", range: 0...64)
             try Self.validateOptionalHex(accentHex)
-            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+            try child.validateRecursive(depth: depth + 1, validation: &validation)
 
         case .cameraKeepoutRow(let leading, let centerBelowCamera, let trailing):
             if let leading {
 
-                try leading.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+                try leading.validateRecursive(depth: depth + 1, validation: &validation)
 
             }
             if let centerBelowCamera {
 
-                try centerBelowCamera.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+                try centerBelowCamera.validateRecursive(depth: depth + 1, validation: &validation)
 
             }
             if let trailing {
 
-                try trailing.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+                try trailing.validateRecursive(depth: depth + 1, validation: &validation)
 
             }
 
@@ -480,7 +512,7 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
                 try Self.validateFinite(maxHeight, name: "maxHeight", range: 24...1_200)
 
             }
-            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+            try child.validateRecursive(depth: depth + 1, validation: &validation)
 
         case .text(let value, _, _, let colorHex, let lineLimit):
             guard value.count <= MacHooUIValidationLimits.maxTextLength else {
@@ -657,16 +689,16 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
             try Self.validateFinite(leading, name: "padding leading", range: 0...128)
             try Self.validateFinite(bottom, name: "padding bottom", range: 0...128)
             try Self.validateFinite(trailing, name: "padding trailing", range: 0...128)
-            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+            try child.validateRecursive(depth: depth + 1, validation: &validation)
 
         case .keyed(let id, let child):
             try Self.validateIdentifier(id, field: "keyed node id")
-            guard keyedIDs.insert(id).inserted else {
+            guard validation.keyedIDs.insert(id).inserted else {
 
                 throw .invalidPayload(reason: "Duplicate keyed node id '\(id)' in tree.")
 
             }
-            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+            try child.validateRecursive(depth: depth + 1, validation: &validation)
 
         case .liveTimer(let referenceEpochSeconds, _, _, _, let color):
             // Bound to 2000-01-01...2200-01-01 UTC: prevents Date formatter overflow and catches the
@@ -749,7 +781,7 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
             try Self.validateFinite(spacing, name: "grid spacing", range: 0...64)
             for child in children {
 
-                try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+                try child.validateRecursive(depth: depth + 1, validation: &validation)
 
             }
 
@@ -767,7 +799,7 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
             }
             if let symbolName { try Self.validateIdentifier(symbolName, field: "disclosure symbolName") }
             if let actionID { try Self.validateIdentifier(actionID, field: "disclosure actionID") }
-            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+            try child.validateRecursive(depth: depth + 1, validation: &validation)
 
         case .secureField(let key, let placeholder, let submitActionID):
             try Self.validateIdentifier(key, field: "secureField key")
@@ -888,7 +920,7 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
             }
 
         case .animated(_, let child):
-            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+            try child.validateRecursive(depth: depth + 1, validation: &validation)
 
         case .localizedText(let content, _, _, let color, let lineLimit):
             try content.validate(maxLength: MacHooUIValidationLimits.maxTextLength)
@@ -923,12 +955,12 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
             try background?.validate()
             try border?.validate()
             try Self.validateFinite(borderWidth, name: "styled borderWidth", range: 0...12)
-            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+            try child.validateRecursive(depth: depth + 1, validation: &validation)
 
         case .hoverOverlay(let scrimOpacity, _, let content, let overlay):
             try Self.validateFinite(scrimOpacity, name: "hoverOverlay scrimOpacity", range: 0...0.85)
-            try content.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
-            try overlay.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+            try content.validateRecursive(depth: depth + 1, validation: &validation)
+            try overlay.validateRecursive(depth: depth + 1, validation: &validation)
 
         case .mediaArtwork(let base64Data, let motionReference, let size, let cornerRadius):
             try Self.validateFinite(size, name: "mediaArtwork size", range: 16...600)
@@ -976,6 +1008,25 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
             if let seekActionID { try Self.validateIdentifier(seekActionID, field: "mediaProgress seekActionID") }
             try color?.validate()
 
+        case .presentation(let style, let child, let detail):
+            guard (style.dialog != nil) == (detail != nil), (1...2).contains(style.lyricLines ?? 1) else {
+
+                throw .invalidPayload(reason: "Pair dialog and detail. Compact lyrics show one or two lines.")
+
+            }
+            for id in style.actionIDs { try Self.validateIdentifier(id, field: "presentation actionID") }
+            if let data = style.backdropData {
+
+                guard let bytes = Data(base64Encoded: data), !bytes.isEmpty, bytes.count <= 65_536 else {
+
+                    throw .invalidPayload(reason: "Backdrop requires up to 64 KiB of image data.")
+
+                }
+
+            }
+            try child.validateRecursive(depth: depth + 1, validation: &validation)
+            try detail?.validateRecursive(depth: depth + 1, validation: &validation)
+
         case .contextMenu(let items, let child):
             guard !items.isEmpty, items.count <= MacHooUIValidationLimits.maxContextMenuItems else {
 
@@ -1004,7 +1055,7 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
                 }
 
             }
-            try child.validateRecursive(depth: depth + 1, totalNodes: &totalNodes, keyedIDs: &keyedIDs)
+            try child.validateRecursive(depth: depth + 1, validation: &validation)
 
         case .link(let title, let url, let symbolName, let color):
             guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.count <= 128 else {

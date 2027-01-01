@@ -2,9 +2,16 @@ import Darwin
 import Foundation
 import MacHooSDK
 
-/// Dispatches `machoo-dev` command-line subcommands for hot-reload, packaging, signing, and testing.
+/// Dispatches `machoo` / `machoo-dev` command-line subcommands for standalone projects, hot-reload, packaging, signing, and testing.
 @main
 struct MacHooCLI {
+
+    private static var invocationName: String {
+
+        let raw = CommandLine.arguments.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "machoo-dev"
+        return raw.isEmpty ? "machoo-dev" : raw
+
+    }
 
     // MARK: - Entry Point
 
@@ -22,6 +29,18 @@ struct MacHooCLI {
         do {
 
             switch command {
+            case "create":
+                try MacHooProjectCommands.runCreate(Array(args.dropFirst()))
+            case "build":
+                try MacHooProjectCommands.runBuild(Array(args.dropFirst()))
+            case "preview":
+                try MacHooProjectCommands.runPreview(Array(args.dropFirst()))
+            case "list":
+                try MacHooProjectCommands.runList(Array(args.dropFirst()))
+            case "inspect":
+                try MacHooProjectCommands.runInspect(Array(args.dropFirst()))
+            case "simulate":
+                try MacHooProjectCommands.runSimulate(Array(args.dropFirst()))
             case "dev":
                 try runDev(Array(args.dropFirst()))
             case "status":
@@ -61,7 +80,7 @@ struct MacHooCLI {
 
         } catch {
 
-            fputs("[machoo-dev] Error: \(error.localizedDescription)\n", stderr)
+            fputs("[\(invocationName)] Error: \(error.localizedDescription)\n", stderr)
             exit(1)
 
         }
@@ -72,22 +91,29 @@ struct MacHooCLI {
 
     private static func runDev(_ args: [String]) throws {
 
-        var packagePath = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-        var product     = ""
+        var packagePath         = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        var hasExplicitPackage  = false
+        var projectPath: String?
+        var product             = ""
         var watchDir: URL?
-        var socketURL   = MacHooSDK.defaultSocketURL
+        var socketURL           = MacHooSDK.defaultSocketURL
         var featureArgs: [String] = []
-        var runOnce     = false
+        var runOnce             = false
 
         var index = 0
         while index < args.count {
 
             let arg = args[index]
             switch arg {
+            case "--project":
+                index += 1
+                guard index < args.count else { throw MacHooError.invalidWirePayload(reason: "Missing value for --project.") }
+                projectPath = args[index]
             case "--package":
                 index += 1
                 guard index < args.count else { throw MacHooError.invalidWirePayload(reason: "Missing value for --package.") }
-                packagePath = URL(fileURLWithPath: args[index])
+                packagePath        = URL(fileURLWithPath: args[index])
+                hasExplicitPackage = true
             case "--product":
                 index += 1
                 guard index < args.count else { throw MacHooError.invalidWirePayload(reason: "Missing value for --product.") }
@@ -114,9 +140,41 @@ struct MacHooCLI {
 
         }
 
+        if let projectPath {
+
+            let project = try ResolvedMacHooProject.resolve(explicitPath: projectPath)
+            if !hasExplicitPackage { packagePath = project.rootURL }
+            if product.isEmpty { product = project.descriptor.package.executableProduct }
+            if watchDir == nil { watchDir = project.watchDirectoryURL }
+            if !project.descriptor.package.launchArguments.isEmpty {
+
+                featureArgs = project.descriptor.package.launchArguments + featureArgs
+
+            }
+
+        } else if product.isEmpty {
+
+            let searchStart = hasExplicitPackage ? packagePath : URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+            if let project = try ResolvedMacHooProject.discoverUpward(from: searchStart) {
+
+                packagePath = project.rootURL
+                product     = project.descriptor.package.executableProduct
+                if watchDir == nil { watchDir = project.watchDirectoryURL }
+                if !project.descriptor.package.launchArguments.isEmpty {
+
+                    featureArgs = project.descriptor.package.launchArguments + featureArgs
+
+                }
+
+            }
+
+        }
+
         guard !product.isEmpty else {
 
-            throw MacHooError.invalidWirePayload(reason: "Specify --product <ExecutableName>.")
+            throw MacHooError.invalidWirePayload(
+                reason: "Specify --product <ExecutableName> or run inside a project containing \(MacHooProjectDescriptor.fileName)."
+            )
 
         }
 
@@ -159,16 +217,27 @@ struct MacHooCLI {
 
     private static func runInit(_ args: [String]) throws {
 
-        guard let name = args.first, !name.isEmpty else {
+        guard let name = args.first, !name.isEmpty, !name.hasPrefix("-") else {
 
-            throw MacHooError.invalidWirePayload(reason: "Usage: machoo-dev init <FeatureName> [--dir <path>]")
+            throw MacHooError.invalidWirePayload(reason: "Usage: \(invocationName) init <FeatureName> [--template <notch|shelf|launcher|menubar|mcp|widget|panel|settings|ondemand>] [--layout 5file] [--dir <path>] [--force]")
 
         }
 
+        let identity = try MacHooProjectIdentity(
+            rawSlug: name,
+            pluginID: nil
+        )
+        let slug      = identity.canonicalSlug
+        let typeName  = identity.swiftPrefix
+        let titleLit  = MacHooProjectIdentity.swiftStringLiteral(identity.displayName)
+        let pluginID  = "dev.machoo.feature.\(slug)"
+        try PluginManifest.validatePluginID(pluginID)
+
         var destination = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appending(path: name.lowercased(), directoryHint: .isDirectory)
-        var template = "notch"
+            .appending(path: slug, directoryHint: .isDirectory)
+        var template          = "notch"
         var useFiveFileLayout = false
+        var forceOverwrite    = false
 
         if let idx = args.firstIndex(of: "--dir"), idx + 1 < args.count {
 
@@ -185,85 +254,107 @@ struct MacHooCLI {
             useFiveFileLayout = args[idx + 1].lowercased() == "5file"
 
         }
+        if args.contains("--force") {
 
-        let slug = name.lowercased()
+            forceOverwrite = true
+
+        }
+
         let sourcesDir = destination.appending(path: "Sources", directoryHint: .isDirectory)
         let testsDir   = destination.appending(path: "Tests", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: sourcesDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: testsDir, withIntermediateDirectories: true)
 
         let permissionList: String
+        let activationPolicyLine: String
+        let extraProperties: String
+        let deactivateBlock: String
         let activationSnippet: String
+        let toolPrefix = slug.replacingOccurrences(of: "-", with: "_")
+
         switch template {
         case "shelf":
-            permissionList = "[.ipc, .shelfWidget]"
-            activationSnippet = """
+            permissionList       = "[.ipc, .shelfWidget]"
+            activationPolicyLine = ""
+            extraProperties      = ""
+            deactivateBlock      = ""
+            activationSnippet    = """
                 try await context.capabilities.surfaces.publishSurface(
                     SurfaceUpsertPayload(
                         pluginID: manifest.id,
                         surfaceID: "shelf",
                         kind: .shelfWidget,
-                        title: "\(name)",
+                        title: \(titleLit),
                         acceptsFileDrops: true,
                         acceptedFileTypes: ["public.data"],
-                        node: MacHooDropZone(id: "drop", title: "Drop files for \(name)", actionID: "handle-drop")
+                        node: MacHooDropZone(id: "drop", title: "Drop files for \(identity.displayName)", actionID: "handle-drop")
                     )
                 )
             """
         case "launcher":
-            permissionList = "[.ipc, .launcher]"
-            activationSnippet = """
+            permissionList       = "[.ipc, .launcher]"
+            activationPolicyLine = ""
+            extraProperties      = ""
+            deactivateBlock      = ""
+            activationSnippet    = """
                 try await context.capabilities.surfaces.syncContributions(
                     ContributionSyncPayload(
                         pluginID: manifest.id,
                         launcherItems: [
-                            LauncherItemContribution(id: "open", title: "Run \(name)", actionID: "run")
+                            LauncherItemContribution(id: "open", title: "Run \(identity.displayName)", actionID: "run")
                         ],
                         supportsLiveLauncherQuery: true
                     )
                 )
             """
-        case "menubar":
-            permissionList = "[.ipc, .menuBarExtra]"
-            activationSnippet = """
+        case "menubar", "menu-bar":
+            permissionList       = "[.ipc, .menuBarExtra]"
+            activationPolicyLine = ""
+            extraProperties      = ""
+            deactivateBlock      = ""
+            activationSnippet    = """
                 try await context.capabilities.surfaces.publishSurface(
                     SurfaceUpsertPayload(
                         pluginID: manifest.id,
                         surfaceID: "menubar",
                         kind: .menuBarExtra,
-                        title: "\(name)",
+                        title: \(titleLit),
                         symbolName: "sparkles",
-                        node: MacHooText("\(name) ready")
+                        node: MacHooText("\(identity.displayName) ready")
                     )
                 )
             """
         case "mcp":
-            permissionList = "[.ipc, .mcpTools]"
-            activationSnippet = """
+            permissionList       = "[.ipc, .mcpTools]"
+            activationPolicyLine = ""
+            extraProperties      = ""
+            deactivateBlock      = ""
+            activationSnippet    = """
                 try await context.capabilities.surfaces.syncContributions(
                     ContributionSyncPayload(
                         pluginID: manifest.id,
                         mcpTools: [
                             MCPToolContribution(
-                                name: "\(slug)_status",
-                                title: "\(name) Status",
-                                description: "Returns status from \(name)."
+                                name: "\(toolPrefix)_status",
+                                title: "\(identity.displayName) Status",
+                                description: "Returns status from \(identity.displayName)."
                             )
                         ]
                     )
                 )
             """
-        case "widget":
-            permissionList = "[.ipc, .pinnedMiniWidget]"
-            activationSnippet = """
+        case "widget", "desktop-widget":
+            permissionList       = "[.ipc, .pinnedMiniWidget]"
+            activationPolicyLine = ""
+            extraProperties      = ""
+            deactivateBlock      = ""
+            activationSnippet    = """
                 try await context.capabilities.surfaces.publishSurface(
                     SurfaceUpsertPayload(
                         pluginID: manifest.id,
                         surfaceID: "widget",
                         kind: .pinnedMiniWidget,
-                        title: "\(name)",
+                        title: \(titleLit),
                         node: MacHooGlassCard {
-                            MacHooText("\(name)", style: .headline, weight: .semibold)
+                            MacHooText(\(titleLit), style: .headline, weight: .semibold)
                         },
                         floatingPolicy: MacHooFloatingSurfacePolicy(
                             isDraggable: true,
@@ -275,57 +366,83 @@ struct MacHooCLI {
                 )
             """
         case "panel":
-            permissionList = "[.ipc, .expandedPanel]"
-            activationSnippet = """
+            permissionList       = "[.ipc, .expandedPanel]"
+            activationPolicyLine = ""
+            extraProperties      = ""
+            deactivateBlock      = ""
+            activationSnippet    = """
                 try await context.capabilities.surfaces.publishSurface(
                     SurfaceUpsertPayload(
                         pluginID: manifest.id,
                         surfaceID: "panel",
                         kind: .expandedPanel,
-                        title: "\(name)",
+                        title: \(titleLit),
                         cameraCutoutLayout: .belowCamera,
                         node: MacHooVStack {
-                            MacHooText("\(name)", style: .headline, weight: .semibold)
+                            MacHooText(\(titleLit), style: .headline, weight: .semibold)
                             MacHooButton(id: "refresh", title: "Refresh", symbolName: "arrow.clockwise")
                         }
                     )
                 )
             """
         case "settings":
-            permissionList = "[.ipc, .settingsForm]"
-            activationSnippet = """
+            permissionList       = "[.ipc, .settingsForm]"
+            activationPolicyLine = ""
+            extraProperties      = ""
+            deactivateBlock      = ""
+            activationSnippet    = """
                 try await context.capabilities.surfaces.publishSurface(
                     SurfaceUpsertPayload(
                         pluginID: manifest.id,
                         surfaceID: "settings",
                         kind: .settingsForm,
-                        title: "\(name) Settings",
+                        title: "\(identity.displayName) Settings",
                         node: MacHooVStack {
-                            MacHooToggle(key: "enabled", title: "Enable \(name)", isOn: true, actionID: "toggle")
+                            MacHooToggle(key: "enabled", title: "Enable \(identity.displayName)", isOn: true, actionID: "toggle")
                             MacHooColorPicker(key: "accent", title: "Accent", hexValue: "#0A84FF", actionID: "accent")
                         }
                     )
                 )
             """
         case "ondemand":
-            permissionList = "[.ipc, .urlRoutes]"
-            activationSnippet = """
-                _ = context.capabilities.urlRoutes.onURLRoute.connect { route in
-                    _ = route
+            permissionList       = "[.ipc, .urlRoutes]"
+            activationPolicyLine = ",\n        activationPolicy: .onDemand(triggers: [.urlRoute], idleTimeoutSeconds: 60)"
+            // Retain the subscription token on `self`; discarding it with `_ = ...` calls `deinit`
+            // immediately and silently disconnects the route listener before activation returns.
+            extraProperties      = "\n    private var routeSubscription: MacHooSubscription?\n    public private(set) var lastRoutePath: String?\n"
+            deactivateBlock      = """
+
+                public func deactivate() async {
+
+                    routeSubscription?.disconnect()
+                    routeSubscription = nil
+
                 }
             """
-        default:
-            permissionList = "[.ipc]"
-            activationSnippet = """
+            activationSnippet    = """
+                routeSubscription = context.capabilities.urlRoutes.onURLRoute.connect { [weak self] route in
+                    self?.lastRoutePath = route.path
+                }
+            """
+        case "notch", "blank":
+            permissionList       = "[.ipc]"
+            activationPolicyLine = ""
+            extraProperties      = ""
+            deactivateBlock      = ""
+            activationSnippet    = """
                 try context.publish(
                     NotchActivity(
                         id: "status",
                         pluginID: manifest.id,
                         cameraCutoutLayout: .flankCamera,
-                        content: NotchContent(title: "\(name)", symbolName: "sparkles")
+                        content: NotchContent(title: \(titleLit), symbolName: "sparkles")
                     )
                 )
             """
+        default:
+            throw MacHooError.invalidManifest(
+                reason: "Unknown init template '\(template)'. Supported: notch, shelf, launcher, menubar, mcp, widget, panel, settings, ondemand."
+            )
         }
 
         // Scaffold defaults to `.flankCamera` so freshly generated plugins clear the top-center
@@ -335,18 +452,18 @@ struct MacHooCLI {
         import MacHooSDK
 
         @MainActor
-        public final class \(name)Plugin: MacHooPlugin {
+        public final class \(typeName)Plugin: MacHooPlugin {
 
             public let manifest = PluginManifest(
-                id: "dev.machoo.feature.\(slug)",
-                name: "\(name)",
+                id: "\(pluginID)",
+                name: \(titleLit),
                 version: "0.1.0",
-                summary: "\(name) plugin (template: \(template)).",
+                summary: "\(identity.displayName) plugin (template: \(template)).",
                 category: .utilities,
                 symbolName: "sparkles",
-                requiredPermissions: \(permissionList)
+                requiredPermissions: \(permissionList)\(activationPolicyLine)
             )
-
+        \(extraProperties)
             public init() {}
 
             public func activate(in context: any MacHooHostContext) async throws {
@@ -354,56 +471,79 @@ struct MacHooCLI {
         \(activationSnippet)
 
             }
-
+        \(deactivateBlock)
         }
         """
 
-        try moduleSource.write(
-            to: sourcesDir.appending(path: "\(slug).module.swift"),
-            atomically: true,
-            encoding: .utf8
-        )
+        var plannedWrites: [(url: URL, content: String)] = [
+            (sourcesDir.appending(path: "\(slug).module.swift"), moduleSource),
+            (destination.appending(path: "README.md"), "# \(identity.displayName)\n\nBuilt on `MacHooSDK` (`--template \(template)`).\n")
+        ]
+
         if useFiveFileLayout {
 
-            try "import Foundation\n\npublic enum \(name)ActionID {\n    public static let refresh = \"refresh\"\n}\n".write(
-                to: sourcesDir.appending(path: "\(slug).interfaces.swift"),
-                atomically: true,
-                encoding: .utf8
-            )
-            try "import Foundation\n\npublic struct \(name)State: Sendable, Codable, Equatable {\n    public var isActive: Bool = true\n    public init() {}\n}\n".write(
-                to: sourcesDir.appending(path: "\(slug).state.swift"),
-                atomically: true,
-                encoding: .utf8
-            )
-            try "import Foundation\n\npublic struct \(name)Settings: Sendable, Codable, Equatable {\n    public var isEnabled: Bool = true\n    public init() {}\n}\n".write(
-                to: sourcesDir.appending(path: "\(slug).settings.swift"),
-                atomically: true,
-                encoding: .utf8
-            )
-            try "import MacHooUI\n\npublic enum \(name)Views {\n    public static func root(title: String) -> MacHooViewNode {\n        MacHooGlassCard { MacHooText(title, style: .headline, weight: .semibold) }\n    }\n}\n".write(
-                to: sourcesDir.appending(path: "\(slug).views.swift"),
-                atomically: true,
-                encoding: .utf8
-            )
-            try "import Testing\nimport MacHooSDK\nimport MacHooSDKTesting\n\n@Suite(\"\(name) Feature\")\nstruct \(name)Tests {\n    @Test(\"Validates manifest\")\n    @MainActor func testManifest() throws {\n        #expect(!\"\(slug)\".isEmpty)\n    }\n}\n".write(
-                to: testsDir.appending(path: "\(slug).module.tests.swift"),
-                atomically: true,
-                encoding: .utf8
-            )
-            try "Proprietary — All Rights Reserved.\n".write(
-                to: destination.appending(path: "LICENSE.txt"),
-                atomically: true,
-                encoding: .utf8
-            )
+            plannedWrites.append((
+                sourcesDir.appending(path: "\(slug).interfaces.swift"),
+                "import Foundation\n\npublic enum \(typeName)ActionID {\n    public static let refresh = \"refresh\"\n}\n"
+            ))
+            plannedWrites.append((
+                sourcesDir.appending(path: "\(slug).state.swift"),
+                "import Foundation\n\npublic struct \(typeName)State: Sendable, Codable, Equatable {\n    public var isActive: Bool = true\n    public init() {}\n}\n"
+            ))
+            plannedWrites.append((
+                sourcesDir.appending(path: "\(slug).settings.swift"),
+                "import Foundation\n\npublic struct \(typeName)Settings: Sendable, Codable, Equatable {\n    public var isEnabled: Bool = true\n    public init() {}\n}\n"
+            ))
+            plannedWrites.append((
+                sourcesDir.appending(path: "\(slug).views.swift"),
+                "import MacHooUI\n\npublic enum \(typeName)Views {\n    public static func root(title: String) -> MacHooViewNode {\n        MacHooGlassCard { MacHooText(title, style: .headline, weight: .semibold) }\n    }\n}\n"
+            ))
+            plannedWrites.append((
+                testsDir.appending(path: "\(slug).module.tests.swift"),
+                "import Testing\nimport MacHooSDK\nimport MacHooSDKTesting\n\n@Suite(\"\(identity.displayName) Feature\")\nstruct \(typeName)Tests {\n    @Test(\"Validates manifest identifier\")\n    @MainActor func testManifest() throws {\n        try PluginManifest.validatePluginID(\"\(pluginID)\")\n    }\n}\n"
+            ))
+            plannedWrites.append((
+                destination.appending(path: "LICENSE.txt"),
+                "MIT License\n"
+            ))
 
         }
-        try "# \(name)\n\nBuilt on `MacHooSDK` (`--template \(template)`).\n".write(
-            to: destination.appending(path: "README.md"),
-            atomically: true,
-            encoding: .utf8
-        )
 
-        print("Scaffolded \(name) (\(template)) at \(destination.path)")
+        if !forceOverwrite {
+
+            for item in plannedWrites {
+
+                var info = stat()
+                if lstat(item.url.path, &info) == 0 {
+
+                    throw MacHooError.invalidManifest(
+                        reason: "Refusing to overwrite existing file at \(item.url.path). Pass --force to overwrite."
+                    )
+
+                }
+
+            }
+
+        }
+
+        try FileManager.default.createDirectory(at: sourcesDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: testsDir, withIntermediateDirectories: true)
+
+        for item in plannedWrites {
+
+            if forceOverwrite {
+
+                try item.content.write(to: item.url, atomically: true, encoding: .utf8)
+
+            } else {
+
+                try MacHooProjectScaffolder.writeExclusive(Data(item.content.utf8), to: item.url)
+
+            }
+
+        }
+
+        print("Scaffolded \(identity.displayName) (\(template)) at \(destination.path)")
 
     }
 
@@ -569,6 +709,48 @@ struct MacHooCLI {
 
     private static func runPack(_ args: [String]) throws {
 
+        let legacyFlags: Set<String> = [
+            "--binary", "--id", "--name", "--version", "--summary", "--category",
+            "--permission", "--arg", "--activation", "--trigger", "--idle-timeout",
+            "--license", "--readme"
+        ]
+        let isLegacyMode = args.contains(where: { legacyFlags.contains($0) })
+
+        if !isLegacyMode {
+
+            var explicitProject: String?
+            if let idx = args.firstIndex(of: "--project"), idx + 1 < args.count {
+
+                explicitProject = args[idx + 1]
+
+            } else if let idx = args.firstIndex(of: "--package"), idx + 1 < args.count {
+
+                explicitProject = args[idx + 1]
+
+            }
+
+            if let explicitProject {
+
+                let project = try ResolvedMacHooProject.resolve(explicitPath: explicitProject)
+                try MacHooProjectCommands.packProject(project, args: args)
+                return
+
+            } else if let project = try ResolvedMacHooProject.discoverUpward(
+                from: URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+            ) {
+
+                try MacHooProjectCommands.packProject(project, args: args)
+                return
+
+            } else if args.isEmpty || args.contains("--no-build") || args.contains("--") {
+
+                // Surface the helpful missing-descriptor error for no-flag project pack.
+                _ = try ResolvedMacHooProject.resolve(explicitPath: nil)
+
+            }
+
+        }
+
         var id          = ""
         var name        = ""
         var version     = "1.0.0"
@@ -583,6 +765,7 @@ struct MacHooCLI {
         var activationMode = "alwaysOn"
         var triggers: [ActivationTrigger] = []
         var idleTimeoutSeconds: Int = 60
+        var persistentData: Bool?
 
         var index = 0
         while index < args.count {
@@ -610,6 +793,8 @@ struct MacHooCLI {
                 index += 1; if index < args.count, let p = PluginPermission(rawValue: args[index]) { permissions.insert(p) }
             case "--arg":
                 index += 1; if index < args.count { launchArguments.append(args[index]) }
+            case "--persistent-data":
+                persistentData = true
             case "--activation":
                 index += 1; if index < args.count { activationMode = args[index] }
             case "--trigger":
@@ -631,7 +816,7 @@ struct MacHooCLI {
         guard !id.isEmpty, !name.isEmpty, !binaryPath.isEmpty, !outputPath.isEmpty else {
 
             throw MacHooError.invalidWirePayload(
-                reason: "Usage: machoo-dev pack --id <rev-dns> --name <Title> --binary <path> --output <dir.machooext> [--version 1.0.0] [--summary ...] [--activation alwaysOn|onDemand] [--trigger urlRoute|hotkey|launcherQuery|extensionIntent|systemEvent:<kind>] [--idle-timeout 60] [--license <path>] [--readme <path>]"
+                reason: "Usage: \(invocationName) pack [--project <dir>] [--output <out.machooext>] [--no-build] | --id <rev-dns> --name <Title> --binary <path> --output <dir.machooext> [--version 1.0.0] [--summary ...] [--activation alwaysOn|onDemand] [--trigger urlRoute|hotkey|launcherQuery|extensionIntent|systemEvent:<kind>] [--idle-timeout 60] [--license <path>] [--readme <path>]"
             )
 
         }
@@ -663,7 +848,8 @@ struct MacHooCLI {
             arguments: launchArguments,
             destinationBundleURL: URL(fileURLWithPath: outputPath, isDirectory: true),
             licenseURL: licensePath.map { URL(fileURLWithPath: $0) },
-            readmeURL: readmePath.map { URL(fileURLWithPath: $0) }
+            readmeURL: readmePath.map { URL(fileURLWithPath: $0) },
+            persistentData: persistentData
         )
 
         print("Packed \(bundled.plugin.id) v\(bundled.plugin.version) -> \(outputPath)")
@@ -673,16 +859,45 @@ struct MacHooCLI {
 
     private static func runValidate(_ args: [String]) throws {
 
-        guard let path = args.first, !path.isEmpty else {
+        var projectPath: String?
+        var projectOnly = false
+        var positionalPath: String?
 
-            throw MacHooError.invalidWirePayload(reason: "Usage: machoo-dev validate <bundle.machooext>")
+        var index = 0
+        while index < args.count {
+
+            let arg = args[index]
+            switch arg {
+            case "--project", "--package":
+                index += 1
+                guard index < args.count else { throw MacHooError.invalidWirePayload(reason: "Missing value for \(arg).") }
+                projectPath = args[index]
+            case "--project-only":
+                projectOnly = true
+            default:
+                if arg.hasPrefix("-") {
+
+                    throw MacHooError.invalidWirePayload(reason: "Unknown option '\(arg)' for 'validate'.")
+
+                }
+                positionalPath = arg
+            }
+            index += 1
 
         }
 
-        let manifest = try ExtensionBundleTool.validateBundle(
-            at: URL(fileURLWithPath: path, isDirectory: true)
-        )
-        print("VALID \(manifest.plugin.id) v\(manifest.plugin.version) (sha256: \(manifest.executableSHA256))")
+        if let path = positionalPath, !path.isEmpty {
+
+            let manifest = try ExtensionBundleTool.validateBundle(
+                at: URL(fileURLWithPath: path, isDirectory: true)
+            )
+            print("VALID \(manifest.plugin.id) v\(manifest.plugin.version) (sha256: \(manifest.executableSHA256))")
+            return
+
+        }
+
+        let project = try ResolvedMacHooProject.resolve(explicitPath: projectPath)
+        try MacHooProjectCommands.validateProject(project, projectOnly: projectOnly)
 
     }
 
@@ -1028,16 +1243,78 @@ struct MacHooCLI {
 
     private static func runTest(_ args: [String]) throws {
 
-        var packagePath = FileManager.default.currentDirectoryPath
-        if let idx = args.firstIndex(of: "--package"), idx + 1 < args.count {
+        var packagePath: String?
+        var projectPath: String?
+        var filterPattern: String?
+        var extraArgs: [String] = []
 
-            packagePath = args[idx + 1]
+        var index = 0
+        while index < args.count {
+
+            let arg = args[index]
+            switch arg {
+            case "--package":
+                index += 1
+                guard index < args.count else { throw MacHooError.invalidWirePayload(reason: "Missing value for --package.") }
+                packagePath = args[index]
+            case "--project":
+                index += 1
+                guard index < args.count else { throw MacHooError.invalidWirePayload(reason: "Missing value for --project.") }
+                projectPath = args[index]
+            case "--filter":
+                index += 1
+                guard index < args.count else { throw MacHooError.invalidWirePayload(reason: "Missing value for --filter.") }
+                filterPattern = args[index]
+            case "--":
+                extraArgs.append(contentsOf: args[(index + 1)...])
+                index = args.count
+                continue
+            default:
+                if arg.hasPrefix("-") {
+
+                    throw MacHooError.invalidWirePayload(reason: "Unknown option '\(arg)' for 'test'.")
+
+                }
+                projectPath = arg
+            }
+            index += 1
 
         }
 
+        let resolvedPackagePath: String
+        if let projectPath {
+
+            let resolved = try ResolvedMacHooProject.resolve(explicitPath: projectPath)
+            resolvedPackagePath = resolved.rootURL.path
+
+        } else if let packagePath {
+
+            resolvedPackagePath = packagePath
+
+        } else if let discovered = try ResolvedMacHooProject.discoverUpward(
+            from: URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        ) {
+
+            resolvedPackagePath = discovered.rootURL.path
+
+        } else {
+
+            resolvedPackagePath = FileManager.default.currentDirectoryPath
+
+        }
+
+        var swiftArgs = ["swift", "test", "--package-path", resolvedPackagePath]
+        swiftArgs += MacHooProjectCommands.buildOptions(overrides: extraArgs)
+        if let filterPattern, !filterPattern.isEmpty {
+
+            swiftArgs.append(contentsOf: ["--filter", filterPattern])
+
+        }
+        swiftArgs.append(contentsOf: extraArgs)
+
         let process = Process()
         process.executableURL  = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments      = ["swift", "test", "--package-path", packagePath]
+        process.arguments      = swiftArgs
         process.standardOutput = FileHandle.standardOutput
         process.standardError  = FileHandle.standardError
 
@@ -1057,25 +1334,35 @@ struct MacHooCLI {
 
     private static func printUsage() {
 
+        let cli = invocationName
         print(
             """
-            machoo-dev — MacHooSDK live hot-reload, bundle packaging, and test CLI
+            \(cli) — MacHooSDK standalone project, live hot-reload, bundle packaging, and test CLI
 
-            Commands:
-              dev               --package <dir> --product <exec> [--watch <dir>] [--socket <path>] [--once] [-- <args...>]
+            Standalone Project Workflow (auto-discovers \(MacHooProjectDescriptor.fileName)):
+              create            <slug> [--template <\(MacHooProjectTemplate.allCaseNames)>] [--dir <path>] [--name <Title>] [--id <rev-dns>] [--author <Author>] [--activation alwaysOn|onDemand] [--list-templates]
+              build             [--project <path>] [--product <exec>] [-- <swift-build-args...>]
+              test              [--project <path> | --package <dir>] [--filter <pattern>] [-- <swift-test-args...>]
+              preview           [--project <path> | --package <dir> --product <name>] [--scenario <id>] [--inspect] [--once] [--self-check] [--headless] [--socket <path>] [--sim-bin <path>]
+              inspect           [--project <path>] [--scenario <id>] [--static] [--json] [--once] [--self-check] [--headless] [--socket <path>] [--sim-bin <path>]
+              simulate          [<scenario>] [--project <path>] [--scenario <id>] [--inspect] [--list] [--once] [--self-check] [--headless] [--socket <path>] [--sim-bin <path>]
+              dev               [--project <path>] [--package <dir> --product <exec>] [--watch <dir>] [--socket <path>] [--once] [-- <args...>]
+              pack              [--persistent-data] [--project <path>] [--output <out.machooext>] [--no-build]
+                                [--persistent-data] --id <id> --name <name> --binary <path> --output <out.machooext> [...]
+              validate          [<bundle.machooext>] [--project <path>] [--project-only]
+              list              [--dir <path>] [--templates] [--json]
+
+            Host, Signing & Legacy Commands:
               doctor            [--socket <path>] [--bundle <dir.machooext>]
               install           --bundle <dir.machooext> [--dir <extensionsDir>]
               uninstall         --id <pluginID> [--dir <extensionsDir>]
               logs              [--file <path>] [--lines <count>]
-              pack              --id <id> --name <name> --binary <path> --output <out.machooext> [--activation alwaysOn|onDemand] [--trigger <t>] [--idle-timeout <sec>] [--license <file>] [--readme <file>]
-              validate          <bundle.machooext>
               keygen            [--key-id <id>] [--output <keypair.json>]
               sign              --bundle <dir.machooext> (--key-file <keypair.json> | --key-id <id> --private-key <b64>)
               verify-signature  --bundle <dir.machooext> --key-id <id> --public-key <base64>
               crl               sign|verify --sequence <n> --key-file <authority.json> [--revoke-plugin <id>[:<ver>]=<reason>] [--revoke-key <id>=<reason>]
-              test              [--package <dir>]
               status            [--socket <path>]
-              init              <FeatureName> [--template <notch|shelf|launcher|menubar|mcp|widget|panel|settings|ondemand>] [--layout 5file] [--dir <path>]
+              init              <FeatureName> [--template <notch|shelf|launcher|menubar|mcp|widget|panel|settings|ondemand>] [--layout 5file] [--dir <path>] [--force]
             """
         )
 

@@ -19,6 +19,18 @@ public struct HandshakePayload: Sendable, Hashable, Codable {
     /// The capability permissions requested by the external client.
     public let requestedPermissions: [PluginPermission]
 
+    /// Additional event channels understood by this client. The host separately checks live grants.
+    public let additionalEvents: [HostEventKind]?
+
+    /// Identifies this launch. Omission keeps legacy clients on the original handshake contract.
+    public let reloadGeneration: UInt64?
+
+    /// The last successfully activated launch, which can precede a failed candidate.
+    public let predecessorGeneration: UInt64?
+
+    /// Correlates launches of one development command. This identifier never grants a permission.
+    public let developmentSession: UUID?
+
     // MARK: - Lifecycle
 
     /// Creates a wire handshake payload.
@@ -32,13 +44,21 @@ public struct HandshakePayload: Sendable, Hashable, Codable {
         pluginID: String,
         clientName: String,
         clientVersion: String,
-        requestedPermissions: [PluginPermission] = [.ipc]
+        requestedPermissions: [PluginPermission] = [.ipc],
+        additionalEvents: [HostEventKind]? = nil,
+        reloadGeneration: UInt64? = nil,
+        predecessorGeneration: UInt64? = nil,
+        developmentSession: UUID? = nil
     ) {
 
         self.pluginID             = pluginID
         self.clientName           = clientName
         self.clientVersion        = clientVersion
         self.requestedPermissions = requestedPermissions
+        self.additionalEvents     = additionalEvents
+        self.reloadGeneration     = reloadGeneration
+        self.predecessorGeneration = predecessorGeneration
+        self.developmentSession   = developmentSession
 
     }
 
@@ -384,6 +404,23 @@ public struct WireErrorPayload: Sendable, Hashable, Codable {
 /// Discriminates host capability events pushed over IPC to connected out-of-process plugins.
 public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
 
+    /// Accept the historical host spelling while preserving the public wire value on encode.
+    public init(from decoder: any Decoder) throws {
+
+        let container = try decoder.singleValueContainer()
+        let name = try container.decode(String.self)
+        guard let kind = Self(rawValue: name == "weatherChanged" ? "weather" : name) else {
+
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown host event kind.")
+
+        }
+        self = kind
+
+    }
+
+    /// Carries the current effective grants when the client opted into live permission reporting.
+    case permissionsChanged
+
     /// Carries a `CapsLockEvent` payload.
     case capsLockChanged
 
@@ -476,6 +513,49 @@ public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
 
     /// Carries an asynchronous `CapabilityResponsePayload` pushed back to a requesting plugin.
     case capabilityResponse
+
+    /// Authorization for unsolicited provider updates. Correlated results must still settle pending requests.
+    func isAllowed(by grants: Set<PluginPermission>) -> Bool {
+
+        if self == .hotkeyTriggered { return grants.contains(.runShortcuts) || grants.contains(.shortcuts) }
+        guard let permission = requiredPermission else { return true }
+        return grants.contains(permission)
+
+    }
+
+    private var requiredPermission: PluginPermission? {
+
+        switch self {
+
+        case .batteryChanged, .capsLockChanged, .screenLockChanged, .displaySleepChanged: .systemEvents
+        case .notificationRequest, .notificationCode: .notifications
+        case .outgoingTransfer: .transfer
+        case .mediaPlayback: .mediaRead
+        case .mediaLyrics: .mediaLyrics
+        case .weather: .weather
+        case .vpnChanged: .vpn
+        case .networkChanged: .network
+        case .driveEvent: .drives
+        case .overlayChanged: .overlay
+        case .clipboardChanged: .clipboard
+        case .activeAppChanged: .activeApp
+        case .systemStatsChanged: .systemStats
+        case .calendarChanged: .calendar
+        case .focusChanged: .focus
+        case .audioDeviceChanged: .audioDevice
+        case .urlRoute: .urlRoutes
+        case .mcpToolInvoked: .mcpTools
+        case .launcherQuery: .launcher
+        case .devicesChanged: .devices
+        case .extensionIntentInvoked: .extensionIntents
+        case .hotkeyTriggered: .runShortcuts
+        // A drop belongs to its original surface kind, session, incarnation and file lease on the host.
+        case .permissionsChanged, .environmentChanged, .mediaCommandResult, .capabilityResponse,
+             .extensionIntentResult, .shelfFileDropped: nil
+
+        }
+
+    }
 
 }
 
@@ -947,6 +1027,18 @@ public struct MacHooWireMessage: Sendable, Hashable {
         case .handshake(let handshake):
             try PluginManifest.validatePluginID(handshake.pluginID)
 
+            if let generation = handshake.reloadGeneration {
+
+                guard generation > 0,
+                    handshake.predecessorGeneration.map({ $0 > 0 && $0 < generation }) ?? true
+                else { throw .invalidWirePayload(reason: "Invalid reload generation or predecessor.") }
+
+            } else if handshake.predecessorGeneration != nil || handshake.developmentSession != nil {
+
+                throw .invalidWirePayload(reason: "Reload metadata requires a launch generation.")
+
+            }
+
             if handshake.clientName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 
                 throw .invalidWirePayload(reason: "Handshake clientName must not be empty.")
@@ -1012,9 +1104,32 @@ public struct MacHooWireMessage: Sendable, Hashable {
 
         case .surfaceUpsert(let surface):
             try surface.validate()
+            if !protocolVersion.supportsBindings {
+
+                if try !surface.node.bindingPermissions().isEmpty {
+
+                    throw .invalidWirePayload(reason: "Host-resolved surfaces require wire 1.8 or later.")
+
+                }
+                if surface.focusedKeys != nil {
+
+                    throw .invalidWirePayload(reason: "Focused panel shortcuts require wire 1.8 or later.")
+
+                }
+
+            }
 
         case .surfacePatch(let patch):
             try patch.validate()
+            if !protocolVersion.supportsBindings {
+
+                for change in patch.patches where try !change.replacement.bindingPermissions().isEmpty {
+
+                    throw .invalidWirePayload(reason: "Host-resolved patches require wire 1.8 or later.")
+
+                }
+
+            }
 
         case .surfaceDismiss(let dismiss):
             try PluginManifest.validatePluginID(dismiss.pluginID)
