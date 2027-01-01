@@ -294,6 +294,14 @@ struct WireProtocolTests {
             let clientFD = Darwin.accept(listenFD, nil, nil)
             guard clientFD >= 0 else { return }
             defer { Darwin.close(clientFD) }
+            var noSigPipe: Int32 = 1
+            _ = Darwin.setsockopt(
+                clientFD,
+                SOL_SOCKET,
+                SO_NOSIGPIPE,
+                &noSigPipe,
+                socklen_t(MemoryLayout<Int32>.size)
+            )
 
             func readLine() -> Data? {
                 var acc = Data()
