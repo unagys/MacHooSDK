@@ -1107,52 +1107,61 @@ private enum SettingsWorkflowProbe {
 
         func handleAction(_ action: PluginAction, in context: any MacHooHostContext) async throws {
 
-            let result = try await form.handleAction(action, in: context)
-            let outcome: String
-            let reason: String
-            switch result {
-            case .applied:
-                outcome = "applied"
-                reason  = ""
-            case .reset:
-                outcome = "reset"
-                reason  = ""
-            case .unchanged:
-                outcome = "unchanged"
-                reason  = ""
-            case .ignored:
-                outcome = "ignored"
-                reason  = ""
-            case .rejected(let rejection):
-                switch rejection {
-                case .validationFailed(_, let message):
-                    outcome = "rejected.validationFailed"
-                    reason  = message
-                case .persistenceFailed(_, let message):
-                    outcome = "rejected.persistenceFailed"
-                    reason  = message
-                default:
-                    outcome = "rejected.other"
-                    reason  = "\(rejection)"
-                }
-                // Republish committed values so the host Settings control snaps back cleanly after rejection.
-                try await form.publish(to: context)
-            }
+            do {
 
-            events.append([
-                "index": events.count + 1,
-                "actionID": action.actionID,
-                "outcome": outcome,
-                "reason": reason,
-                "enabled": form.values.enabled,
-                "label": form.values.label,
-                "minutes": form.values.minutes,
-                "revision": Int(form.revision),
-            ])
-            try writeJSON(
-                ["pid": Int(getpid()), "events": events],
-                to: probeDir.appending(path: "events-\(getpid()).json")
-            )
+                let result = try await form.handleAction(action, in: context)
+                let outcome: String
+                let reason: String
+                switch result {
+                case .applied:
+                    outcome = "applied"
+                    reason  = ""
+                case .reset:
+                    outcome = "reset"
+                    reason  = ""
+                case .unchanged:
+                    outcome = "unchanged"
+                    reason  = ""
+                case .ignored:
+                    outcome = "ignored"
+                    reason  = ""
+                case .rejected(let rejection):
+                    switch rejection {
+                    case .validationFailed(_, let message):
+                        outcome = "rejected.validationFailed"
+                        reason  = message
+                    case .persistenceFailed(_, let message):
+                        outcome = "rejected.persistenceFailed"
+                        reason  = message
+                    default:
+                        outcome = "rejected.other"
+                        reason  = "\(rejection)"
+                    }
+                    // Republish committed values so the host Settings control snaps back cleanly after rejection.
+                    try await form.publish(to: context)
+                }
+
+                events.append([
+                    "index": events.count + 1,
+                    "actionID": action.actionID,
+                    "outcome": outcome,
+                    "reason": reason,
+                    "enabled": form.values.enabled,
+                    "label": form.values.label,
+                    "minutes": form.values.minutes,
+                    "revision": Int(form.revision),
+                ])
+                try writeJSON(
+                    ["pid": Int(getpid()), "events": events],
+                    to: probeDir.appending(path: "events-\(getpid()).json")
+                )
+
+            } catch {
+
+                SettingsWorkflowProbe.recordError("handleAction(\(action.actionID)) failed: \(error)")
+                throw error
+
+            }
 
         }
 
@@ -1352,16 +1361,81 @@ private enum SettingsWorkflowProbe {
 
     private static func writeJSON(_ object: [String: Any], to url: URL) throws {
 
-        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
-        let tmp  = url.appendingPathExtension("tmp.\(getpid())")
-        try data.write(to: tmp)
-        guard Darwin.rename(tmp.path, url.path) == 0 else {
+        let data     = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        let dirURL   = url.deletingLastPathComponent()
+        let finalName = url.lastPathComponent
+        let tempName  = ".\(finalName).tmp.\(getpid()).\(UUID().uuidString)"
 
-            let code = errno
-            try? FileManager.default.removeItem(at: tmp)
-            throw ProbeFailure(description: "rename failed with errno \(code).")
+        let dirFD = Darwin.open(dirURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard dirFD >= 0 else {
+
+            throw ProbeFailure(description: "open directory failed with errno \(errno).")
 
         }
+        defer { _ = Darwin.close(dirFD) }
+
+        var dirStat = stat()
+        guard Darwin.fstat(dirFD, &dirStat) == 0,
+              (dirStat.st_mode & S_IFMT) == S_IFDIR,
+              dirStat.st_uid == geteuid()
+        else {
+
+            throw ProbeFailure(description: "Target directory ownership changed before write.")
+
+        }
+
+        let fd = Darwin.openat(
+            dirFD,
+            tempName,
+            O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC,
+            mode_t(0o600)
+        )
+        guard fd >= 0 else {
+
+            throw ProbeFailure(description: "openat staging file failed with errno \(errno).")
+
+        }
+
+        var committed = false
+        var fdClosed  = false
+        defer {
+
+            if !fdClosed { _ = Darwin.close(fd) }
+            if !committed { _ = Darwin.unlinkat(dirFD, tempName, 0) }
+
+        }
+
+        try data.withUnsafeBytes { raw in
+
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset < raw.count {
+
+                let written = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
+                if written < 0 {
+
+                    if errno == EINTR { continue }
+                    throw ProbeFailure(description: "write failed with errno \(errno).")
+
+                }
+                offset += written
+
+            }
+
+        }
+
+        fdClosed = true
+        guard Darwin.close(fd) == 0 else {
+
+            throw ProbeFailure(description: "close staging file failed with errno \(errno).")
+
+        }
+        guard Darwin.renameat(dirFD, tempName, dirFD, finalName) == 0 else {
+
+            throw ProbeFailure(description: "renameat failed with errno \(errno).")
+
+        }
+        committed = true
 
     }
 
