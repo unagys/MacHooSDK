@@ -504,6 +504,52 @@ struct SystemServicesTests {
 
     }
 
+    @Test func unchangedSnapshotOnFailedAcquireDoesNotReleasePriorOwner() async throws {
+
+        let (context, services) = makeServices(permissions: [.ipc, .sleepAssertion])
+        let mock = context.mockCapabilities
+        let backing = mock.backing
+        let original = SleepAssertionState(assertionID: "same", mode: .display, reason: "Work")
+        backing.pushSleepAssertion(original)
+        backing.onAcquireSleepAssertion = { [weak backing] _ in
+
+            backing?.pushSleepAssertion(original)
+            throw SampleActionError.hostRejected
+
+        }
+        await #expect(throws: SampleActionError.hostRejected) {
+
+            try await services.power.preventSleep(id: "same", reason: "Work")
+
+        }
+        #expect(mock.releasedSleepAssertionIDs.isEmpty)
+        #expect(services.power.activeSleepAssertion == original)
+
+    }
+
+    @Test func expiredPredecessorThenIdenticalRegrantReleasesOnLostReply() async throws {
+
+        let (context, services) = makeServices(permissions: [.ipc, .sleepAssertion])
+        let mock = context.mockCapabilities
+        let backing = mock.backing
+        let lease = SleepAssertionState(assertionID: "same", mode: .display, reason: "Work")
+        backing.pushSleepAssertion(lease)
+        backing.onAcquireSleepAssertion = { [weak backing] _ in
+
+            backing?.pushSleepAssertion(nil)
+            backing?.pushSleepAssertion(lease)
+            throw SampleActionError.hostRejected
+
+        }
+        await #expect(throws: SampleActionError.hostRejected) {
+
+            try await services.power.preventSleep(id: "same", reason: "Work")
+
+        }
+        #expect(mock.releasedSleepAssertionIDs == ["same"])
+
+    }
+
     @Test func rejectedConcurrentReplacementDoesNotOrphanGrantedScope() async throws {
 
         let (context, services) = makeServices(permissions: [.ipc, .sleepAssertion])

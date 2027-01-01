@@ -795,8 +795,8 @@ struct CapabilityRepliesTests {
 
     }
 
-    @Test("Cancelling after the provider commits but before its reply releases the live lease")
-    func cancellationBeforeSleepReply() async throws {
+    @Test("Cancelling after the provider commits releases the live lease even on timeout", arguments: [false, true])
+    func cancellationBeforeSleepReply(dropReply: Bool) async throws {
 
         let dir = try makeSocketDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -819,7 +819,7 @@ struct CapabilityRepliesTests {
                 server?.broadcastEvent(event)
 
             }
-            if acquiring { await reply.wait() }
+            if acquiring { await reply.wait(timeout: .seconds(20)) }
             return CapabilityResponsePayload(inReplyTo: requestID, pluginID: request.pluginID, accepted: true)
 
         }
@@ -845,10 +845,11 @@ struct CapabilityRepliesTests {
         try await waitUntil { power.activeSleepAssertion?.assertionID == "pending" }
         task.cancel()
         await Task.yield()
-        reply.open()
+        if !dropReply { reply.open() }
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(requests == ["sleep.acquire", "sleep.release"])
         #expect(power.activeSleepAssertion == nil)
+        reply.open()
         await runner.stop()
 
     }

@@ -1680,6 +1680,7 @@ public final class DefaultHostCapabilities:
     /// The currently active stay-awake sleep assertion, or `nil` when none is held.
     public private(set) var activeAssertion: SleepAssertionState?
     private var assertionRevision: UInt64 = 0
+    private var assertionChangeRevision: UInt64 = 0
     // A provider may grant two indistinguishable leases in succession, even with the same expiry.
     private var assertionOwner: UUID?
     private var assertionSession: UInt64 = 0
@@ -2214,6 +2215,7 @@ public final class DefaultHostCapabilities:
         let previousAuthoritative = lastAuthoritativeSleepAssertion
         let previousActive        = activeAssertion
         if state == nil, previousActive != nil { assertionOwner = nil }
+        if previousActive != state { assertionChangeRevision &+= 1 }
         lastAuthoritativeSleepAssertion = .some(state)
         activeAssertion = state
 
@@ -2267,6 +2269,7 @@ public final class DefaultHostCapabilities:
         }
         assertionRevision &+= 1
         let revision = assertionRevision
+        let changeRevision = assertionChangeRevision
         // Once the request is sent, keep the bounded reply alive so a cancelled caller can release a grant.
         let task = Task { @MainActor in
 
@@ -2276,7 +2279,24 @@ public final class DefaultHostCapabilities:
                 if pendingAssertion?.owner == owner { pendingAssertion = nil }
 
             }
-            try await onAcquireSleepAssertion?(state)
+            do {
+
+                try await onAcquireSleepAssertion?(state)
+
+            } catch {
+
+                // The provider may have committed before its reply was lost. A replay of the previous
+                // snapshot alone is not evidence that this request acquired the lease.
+                if pendingAssertion?.owner == owner, assertionChangeRevision != changeRevision,
+                   let granted = activeAssertion,
+                   granted.assertionID == state.assertionID, granted.mode == state.mode, granted.reason == state.reason {
+
+                    try? await releaseAssertion(id: state.assertionID)
+
+                }
+                throw error
+
+            }
             guard pendingAssertion?.owner == owner else { return }
             assertionOwner = owner
             if lastAuthoritativeSleepAssertion == nil, assertionRevision == revision {
@@ -2287,7 +2307,16 @@ public final class DefaultHostCapabilities:
 
         }
         pendingAssertion = (owner, task)
-        try await task.value
+        do {
+
+            try await task.value
+
+        } catch {
+
+            try Task.checkCancellation()
+            throw error
+
+        }
 
     }
 
