@@ -23,12 +23,14 @@ final class HotReloadOrchestrator {
     private let environment = ProcessInfo.processInfo.environment
     private let directory = FileManager.default.temporaryDirectory.appending(path: "machoo-\(UUID().uuidString)")
     private var state: URL { directory.appending(path: "reload.json") }
+    private var checkpoint: URL { directory.appending(path: "checkpoint.json") }
     private var active: Process?
     private var knownGood: URL?
     private var generation: UInt64 = 0
     private let developmentSession = UUID()
     private var lastReady: UInt64?
     private var failures = 0
+    private var replayedCheckpointOnLastRestart = false
     private var rebuildPlan = false
 
     init(config: Configuration) {
@@ -88,11 +90,50 @@ final class HotReloadOrchestrator {
                 if child.terminationStatus != 0, let knownGood, failures < 2 {
 
                     failures += 1
-                    log("Unexpected exit. Restart \(failures)/2.")
-                    do { try launch(knownGood) } catch { log("Restart failed: \(error.localizedDescription)") }
+                    let hasCheckpoint = files.fileExists(atPath: checkpoint.path)
+                    let shouldReplay  = hasCheckpoint && !replayedCheckpointOnLastRestart
+                    if hasCheckpoint && !shouldReplay {
+
+                        // Break potential poison-checkpoint crash loops on repeated crashes without a source edit.
+                        try? files.removeItem(at: checkpoint)
+                        log("Discarding checkpoint after repeated crash to avoid a crash loop.")
+
+                    }
+                    log("Unexpected exit. Restart \(failures)/2\(shouldReplay ? " (checkpoint recovery)" : "").")
+                    do {
+
+                        replayedCheckpointOnLastRestart = shouldReplay
+                        try launch(knownGood, replayCheckpoint: shouldReplay)
+
+                    } catch {
+
+                        if shouldReplay {
+
+                            // Invalid or crashing checkpoint: discard it and fall back to a clean cold restart.
+                            try? files.removeItem(at: checkpoint)
+                            replayedCheckpointOnLastRestart = false
+                            log("Checkpoint recovery failed (\(error.localizedDescription)). Falling back to clean restart.")
+                            do {
+
+                                try launch(knownGood, replayCheckpoint: false)
+
+                            } catch {
+
+                                log("Restart failed: \(error.localizedDescription)")
+
+                            }
+
+                        } else {
+
+                            log("Restart failed: \(error.localizedDescription)")
+
+                        }
+
+                    }
 
                 } else {
 
+                    try? files.removeItem(at: checkpoint)
                     log("Extension stopped. Waiting for a source change.")
 
                 }
@@ -212,12 +253,13 @@ final class HotReloadOrchestrator {
         // Compilation and staging finish before the current process is asked to save state.
         try? files.removeItem(at: state)
         stop(graceful: true)
+        try? files.removeItem(at: checkpoint)
         let backup = directory.appending(path: "previous.json")
         try? files.removeItem(at: backup)
         do {
 
             if files.fileExists(atPath: state.path) { try files.copyItem(at: state, to: backup) }
-            try launch(candidate)
+            try launch(candidate, replayCheckpoint: false)
 
         } catch {
 
@@ -225,8 +267,11 @@ final class HotReloadOrchestrator {
             guard let knownGood, !wake.stopped else { throw error }
             log("Activation failed. Rolling back to last good executable.")
             try? files.removeItem(at: state)
+            try? files.removeItem(at: checkpoint)
             if files.fileExists(atPath: backup.path) { try files.moveItem(at: backup, to: state) }
-            try launch(knownGood)
+            try launch(knownGood, replayCheckpoint: false)
+            failures = 0
+            replayedCheckpointOnLastRestart = false
             return
 
         }
@@ -234,10 +279,11 @@ final class HotReloadOrchestrator {
         try? files.removeItem(at: backup)
         knownGood = candidate
         failures = 0
+        replayedCheckpointOnLastRestart = false
 
     }
 
-    private func launch(_ executable: URL) throws {
+    private func launch(_ executable: URL, replayCheckpoint: Bool = false) throws {
 
         generation &+= 1
         let ready = directory.appending(path: "ready-\(generation)")
@@ -245,6 +291,8 @@ final class HotReloadOrchestrator {
         var env = environment
         env[MacHooSDK.socketPathEnvironmentKey] = config.socketURL.path
         env[MacHooSDK.reloadStateEnvironmentKey] = state.path
+        env[PluginReloadStateStore.checkpointEnvironmentKey] = checkpoint.path
+        env[PluginReloadStateStore.checkpointReplayEnvironmentKey] = replayCheckpoint ? "1" : "0"
         env["MACHOO_RELOAD_GENERATION"] = String(generation)
         env["MACHOO_PREDECESSOR"] = lastReady.map(String.init)
         env["MACHOO_DEVELOPMENT_SESSION"] = developmentSession.uuidString

@@ -1,6 +1,19 @@
 import Darwin
 import Foundation
 
+// MARK: - Plugin Reload Snapshot Kind
+
+/// Distinguishes a graceful hot-reload handoff from an opt-in development crash-recovery checkpoint.
+public enum PluginReloadSnapshotKind: String, Sendable, Hashable, Codable {
+
+    /// Captured during an explicit graceful reload (`SIGUSR1` / `stop(preparingForReload: true)`).
+    case handoff
+
+    /// Captured after a confirmed activation, restore, or state update for opt-in dev crash recovery.
+    case checkpoint
+
+}
+
 // MARK: - Plugin Reload Envelope
 
 /// Wraps a serializable state snapshot captured before a live plugin hot-swap and handed to the replacement instance.
@@ -23,6 +36,15 @@ public struct PluginReloadEnvelope: Sendable, Hashable, Codable {
     /// Holds opaque plugin-defined state bytes returned by `MacHooPlugin.captureReloadState()`.
     public let payload: Data
 
+    /// Optional development session identifier scoping development-only checkpoints and handoffs.
+    public let developmentSession: UUID?
+
+    /// Distinguishes graceful handoffs (`nil` / `.handoff`) from opt-in dev checkpoints (`.checkpoint`).
+    public let kind: PluginReloadSnapshotKind?
+
+    /// Resolved snapshot kind, defaulting legacy envelopes without `kind` to `.handoff`.
+    public var snapshotKind: PluginReloadSnapshotKind { kind ?? .handoff }
+
     // MARK: - Initialization
 
     /// Creates a reload envelope.
@@ -30,21 +52,28 @@ public struct PluginReloadEnvelope: Sendable, Hashable, Codable {
     /// - Parameters:
     ///   - pluginID: Reverse-DNS identifier of the owning plugin.
     ///   - generation: Monotonically increasing reload generation counter.
+    ///   - epoch: Optional supervisor lifetime identifier.
     ///   - capturedAt: Timestamp when the snapshot was captured.
     ///   - payload: Opaque state bytes serialized by the plugin.
+    ///   - developmentSession: Optional development session identifier scoping dev-only recovery.
+    ///   - kind: Optional snapshot kind (`nil` preserves legacy `.handoff` encoding).
     public init(
         pluginID: String,
         generation: UInt64,
         epoch: UUID? = nil,
         capturedAt: Date = Date(),
-        payload: Data
+        payload: Data,
+        developmentSession: UUID? = nil,
+        kind: PluginReloadSnapshotKind? = nil
     ) {
 
-        self.pluginID   = pluginID
-        self.generation = generation
-        self.epoch      = epoch
-        self.capturedAt = capturedAt
-        self.payload    = payload
+        self.pluginID           = pluginID
+        self.generation         = generation
+        self.epoch              = epoch
+        self.capturedAt         = capturedAt
+        self.payload            = payload
+        self.developmentSession = developmentSession
+        self.kind               = kind
 
     }
 
@@ -98,6 +127,12 @@ public struct PluginHotSwapResult: Sendable, Hashable {
 
 /// Provides an atomic file-based handoff store for preserving plugin state across out-of-process hot reloads.
 public enum PluginReloadStateStore {
+
+    /// Environment variable carrying the private dev-session checkpoint file path.
+    public static let checkpointEnvironmentKey = "MACHOO_RELOAD_CHECKPOINT_FILE"
+
+    /// Environment variable set to `"1"` by the dev supervisor only when restarting after an unexpected exit.
+    public static let checkpointReplayEnvironmentKey = "MACHOO_RELOAD_CHECKPOINT_REPLAY"
 
     // Legacy JSON encoders can escape every slash in a base64 string.
     private static let maxFileBytes = 8 * ((ReloadStatePayload.maxStateBytes + 2) / 3) + 4_096
@@ -190,6 +225,97 @@ public enum PluginReloadStateStore {
 
     }
 
+    /// Reads and validates a development-only crash-recovery checkpoint, optionally consuming it.
+    ///
+    /// Rejects legacy/handoff envelopes, wrong plugin identifiers, mismatched supervisor epochs,
+    /// mismatched development sessions, and mismatched generations without unlinking the file.
+    ///
+    /// - Parameters:
+    ///   - url: File URL of the private development checkpoint.
+    ///   - expectedPluginID: Reverse-DNS identifier that must match `envelope.pluginID`.
+    ///   - expectedGeneration: Exact confirmed predecessor generation expected by the restarting runner.
+    ///   - expectedEpoch: Active supervisor epoch identifier.
+    ///   - expectedDevelopmentSession: Active development session identifier.
+    ///   - consume: `true` to unlink the checkpoint file after validation succeeds; `false` to preserve it.
+    /// - Returns: The validated checkpoint `PluginReloadEnvelope`, or `nil` when no file exists at `url`.
+    /// - Throws: `MacHooError.reloadStateInvalid` when validation fails, or an I/O error if unlinking fails.
+    public static func readCheckpoint(
+        from url: URL,
+        expectedPluginID: String,
+        expectedGeneration: UInt64,
+        expectedEpoch: UUID,
+        expectedDevelopmentSession: UUID,
+        consume: Bool = true
+    ) throws -> PluginReloadEnvelope? {
+
+        guard let pending = try loadCheckpoint(
+            from: url,
+            expectedPluginID: expectedPluginID,
+            expectedGeneration: expectedGeneration,
+            expectedEpoch: expectedEpoch,
+            expectedDevelopmentSession: expectedDevelopmentSession
+        ) else { return nil }
+        if consume { try pending.consume() }
+        return pending.envelope
+
+    }
+
+    static func loadCheckpoint(
+        from url: URL,
+        expectedPluginID: String,
+        expectedGeneration: UInt64,
+        expectedEpoch: UUID,
+        expectedDevelopmentSession: UUID,
+        ignoringForeignEpoch: Bool = false
+    ) throws -> Pending? {
+
+        guard let pending = try load(from: url, expectedPluginID: expectedPluginID) else { return nil }
+        let envelope = pending.envelope
+
+        guard envelope.kind == .checkpoint else {
+
+            throw MacHooError.reloadStateInvalid(reason: "Expected a development checkpoint envelope.")
+
+        }
+        guard envelope.epoch == expectedEpoch else {
+
+            if ignoringForeignEpoch { return nil }
+            throw MacHooError.reloadStateInvalid(reason: "Checkpoint belongs to a different supervisor epoch.")
+
+        }
+        guard envelope.developmentSession == expectedDevelopmentSession else {
+
+            throw MacHooError.reloadStateInvalid(reason: "Checkpoint belongs to a different development session.")
+
+        }
+        guard envelope.generation == expectedGeneration else {
+
+            throw MacHooError.reloadStateInvalid(reason: "Checkpoint belongs to a different generation.")
+
+        }
+        return pending
+
+    }
+
+    static func removeOwnedCheckpoint(
+        at url: URL,
+        expectedPluginID: String,
+        expectedGeneration: UInt64,
+        expectedEpoch: UUID,
+        expectedDevelopmentSession: UUID
+    ) {
+
+        guard let pending = try? load(from: url, expectedPluginID: expectedPluginID) else { return }
+        let envelope = pending.envelope
+        guard envelope.kind == .checkpoint,
+              envelope.generation == expectedGeneration,
+              envelope.epoch == expectedEpoch,
+              envelope.developmentSession == expectedDevelopmentSession
+        else { return }
+        try? pending.consume()
+
+    }
+
     static func load(from url: URL, expectedPluginID: String) throws -> Pending? {
 
         guard url.isFileURL else { throw MacHooError.reloadStateInvalid(reason: "Expected a local handoff file.") }
@@ -235,6 +361,12 @@ public enum PluginReloadStateStore {
 
         }
 
+        // Legacy handoffs may predate private checkpoint permissions.
+        if envelope.kind == .checkpoint && (info.st_mode & 0o777) != 0o600 {
+
+            throw MacHooError.reloadStateInvalid(reason: "Expected a private checkpoint file with mode 0600.")
+
+        }
         guard envelope.payload.count <= ReloadStatePayload.maxStateBytes else {
 
             throw MacHooError.reloadStateInvalid(reason: "Reload state exceeded 64 KiB.")

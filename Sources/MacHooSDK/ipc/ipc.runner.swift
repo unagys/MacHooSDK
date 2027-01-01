@@ -23,9 +23,13 @@ public final class MacHooOutOfProcessRunner {
     public let storage: any PluginStorage
 
     private let reloadStateURL: URL?
+    private let checkpointStateURL: URL?
     private let generation: UInt64
     private let reloadEpoch: UUID?
+    private let developmentSession: UUID?
     private let predecessor: UInt64?
+    private let checkpointRecovery: Bool
+    private let replayCheckpointOnLaunch: Bool
     private var context: IPCPluginContext?
     private var isStarted = false
     private var termination: AsyncStream<Bool>.Continuation?
@@ -50,6 +54,15 @@ public final class MacHooOutOfProcessRunner {
     ///   - generation: The monotonic hot-reload generation number; defaults to `MACHOO_RELOAD_GENERATION` or `1`.
     ///   - predecessor: The last successfully activated generation, including across a failed replacement.
     ///   - storage: An optional custom storage backend; defaults to `UserDefaultsPluginStorage` scoped to `plugin`.
+    ///   - checkpointStateURL: Optional private development-only crash-recovery checkpoint file path;
+    ///     defaults to `PluginReloadStateStore.checkpointEnvironmentKey` when present.
+    ///   - developmentSession: Optional development session UUID scoping dev-only checkpoints;
+    ///     defaults to `MACHOO_DEVELOPMENT_SESSION` when present.
+    ///   - checkpointRecovery: Explicitly opts this development runner into saving confirmed
+    ///     `captureReloadState()` checkpoints and replaying them after an unexpected crash restart.
+    ///     Defaults to `false` so unopted plugins keep legacy cold-restart behavior.
+    ///   - replayCheckpointOnLaunch: Set to `true` only by the dev supervisor when restarting after
+    ///     an unexpected exit (`PluginReloadStateStore.checkpointReplayEnvironmentKey == "1"`).
     public init(
         plugin: any MacHooPlugin,
         socketURL: URL = MacHooSDK.defaultSocketURL,
@@ -58,17 +71,27 @@ public final class MacHooOutOfProcessRunner {
         generation: UInt64 = UInt64(ProcessInfo.processInfo.environment["MACHOO_RELOAD_GENERATION"] ?? "1") ?? 0,
         reloadEpoch: UUID? = ProcessInfo.processInfo.environment["MACHOO_RELOAD_EPOCH"].flatMap(UUID.init(uuidString:)),
         predecessor: UInt64? = UInt64(ProcessInfo.processInfo.environment["MACHOO_PREDECESSOR"] ?? ""),
-        storage: (any PluginStorage)? = nil
+        storage: (any PluginStorage)? = nil,
+        checkpointStateURL: URL? = ProcessInfo.processInfo.environment[PluginReloadStateStore.checkpointEnvironmentKey]
+            .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) },
+        developmentSession: UUID? = ProcessInfo.processInfo.environment["MACHOO_DEVELOPMENT_SESSION"]
+            .flatMap(UUID.init(uuidString:)),
+        checkpointRecovery: Bool = false,
+        replayCheckpointOnLaunch: Bool = ProcessInfo.processInfo.environment[PluginReloadStateStore.checkpointReplayEnvironmentKey] == "1"
     ) {
 
-        self.plugin         = plugin
-        self.client         = MacHooIPCClient(socketURL: socketURL)
-        self.capabilities   = DefaultHostCapabilities()
-        self.reloadStateURL = reloadStateURL
-        self.generation     = generation
-        self.reloadEpoch    = reloadEpoch
-        self.predecessor    = predecessor ?? (generation > 1 ? generation - 1 : nil)
-        self.storage        = storage ?? UserDefaultsPluginStorage(pluginID: plugin.manifest.id)
+        self.plugin                   = plugin
+        self.client                   = MacHooIPCClient(socketURL: socketURL)
+        self.capabilities             = DefaultHostCapabilities()
+        self.reloadStateURL           = reloadStateURL
+        self.checkpointStateURL       = checkpointStateURL
+        self.generation               = generation
+        self.reloadEpoch              = reloadEpoch
+        self.developmentSession       = developmentSession
+        self.predecessor              = predecessor ?? (generation > 1 ? generation - 1 : nil)
+        self.storage                  = storage ?? UserDefaultsPluginStorage(pluginID: plugin.manifest.id)
+        self.checkpointRecovery       = checkpointRecovery
+        self.replayCheckpointOnLaunch = replayCheckpointOnLaunch
 
     }
 
@@ -150,12 +173,51 @@ public final class MacHooOutOfProcessRunner {
         }
         // A host restart can reset the generation counter. Keep another epoch's snapshot untouched.
         let handoff = snapshot?.envelope.epoch == reloadEpoch ? snapshot : nil
-        if let handoff, !acceptsState(generation: handoff.envelope.generation) {
+        if let handoff {
 
-            throw MacHooError.reloadStateInvalid(reason: "Reload state belongs to a different generation.")
+            guard handoff.envelope.snapshotKind == .handoff else {
+
+                throw MacHooError.reloadStateInvalid(reason: "Expected a graceful reload handoff envelope.")
+
+            }
+            if let envelopeSession = handoff.envelope.developmentSession, envelopeSession != developmentSession {
+
+                throw MacHooError.reloadStateInvalid(reason: "Reload state belongs to a different development session.")
+
+            }
+            if !acceptsState(generation: handoff.envelope.generation) {
+
+                throw MacHooError.reloadStateInvalid(reason: "Reload state belongs to a different generation.")
+
+            }
 
         }
-        pendingRestore = handoff?.envelope.payload
+
+        // Only consider a development-only crash checkpoint when no graceful handoff is present,
+        // the runner explicitly opted in, the dev supervisor requested replay after an unexpected
+        // exit, and the checkpoint belongs to this exact plugin, dev session, epoch, and predecessor.
+        var checkpoint: PluginReloadStateStore.Pending?
+        if handoff == nil,
+           checkpointRecovery,
+           replayCheckpointOnLaunch,
+           let checkpointStateURL,
+           let developmentSession,
+           let reloadEpoch,
+           let expectedPredecessor = predecessor
+        {
+
+            checkpoint = try PluginReloadStateStore.loadCheckpoint(
+                from: checkpointStateURL,
+                expectedPluginID: manifest.id,
+                expectedGeneration: expectedPredecessor,
+                expectedEpoch: reloadEpoch,
+                expectedDevelopmentSession: developmentSession,
+                ignoringForeignEpoch: true
+            )
+
+        }
+
+        pendingRestore = handoff?.envelope.payload ?? checkpoint?.envelope.payload
         try client.connect()
 
         // Wire every outbound capability hook BEFORE handshake and activate(in:) so capability calls
@@ -586,8 +648,7 @@ public final class MacHooOutOfProcessRunner {
             additionalEvents: requested,
             reloadGeneration: generation,
             predecessorGeneration: predecessor,
-            developmentSession: ProcessInfo.processInfo.environment["MACHOO_DEVELOPMENT_SESSION"]
-                .flatMap(UUID.init(uuidString:))
+            developmentSession: developmentSession
         )
         do {
 
@@ -608,12 +669,34 @@ public final class MacHooOutOfProcessRunner {
             ))))
             // A legacy host may send the handoff concurrently with the readiness acknowledgement.
             try await restorePending(in: bridgeContext)
-            if let path = ProcessInfo.processInfo.environment["MACHOO_READY_FILE"], !path.isEmpty {
+            // Stage before signaling so even an immediate exit has a checkpoint. The old handoff
+            // remains the rollback source until the supervisor can observe this generation.
+            let staged = writeDevelopmentCheckpoint()
+            do {
 
-                try Data(String(generation).utf8).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+                if let path = ProcessInfo.processInfo.environment["MACHOO_READY_FILE"], !path.isEmpty {
+
+                    try Data(String(generation).utf8).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+
+                }
+
+            } catch {
+
+                if staged {
+
+                    removeOwnedCheckpointIfPresent()
+                    if let checkpoint, let checkpointStateURL {
+
+                        try PluginReloadStateStore.write(checkpoint.envelope, to: checkpointStateURL)
+
+                    }
+
+                }
+                throw error
 
             }
             try? handoff?.consume()
+            if !staged { try? checkpoint?.consume() }
             isStarted = true
             let buffered = pendingActions
             pendingActions.removeAll()
@@ -629,6 +712,19 @@ public final class MacHooOutOfProcessRunner {
             throw error
 
         }
+
+    }
+
+    /// Captures and persists a bounded development-only crash-recovery checkpoint for the current
+    /// confirmed generation using `MacHooPlugin.captureReloadState()`.
+    ///
+    /// Returns `false` while inactive, outside an opted-in session, or when the snapshot cannot
+    /// be saved. A nil snapshot clears the current generation's checkpoint.
+    @discardableResult
+    public func saveReloadCheckpoint() -> Bool {
+
+        guard isStarted else { return false }
+        return writeDevelopmentCheckpoint()
 
     }
 
@@ -678,13 +774,17 @@ public final class MacHooOutOfProcessRunner {
                         pluginID: pluginID,
                         generation: generation,
                         epoch: reloadEpoch,
-                        payload: stateData
+                        payload: stateData,
+                        developmentSession: developmentSession,
+                        kind: .handoff
                     )
                     try? PluginReloadStateStore.write(envelope, to: reloadStateURL)
 
                 }
 
             }
+
+            removeOwnedCheckpointIfPresent()
 
             try? client.send(
                 MacHooWireMessage(
@@ -704,6 +804,7 @@ public final class MacHooOutOfProcessRunner {
 
         if !preparingForReload {
 
+            removeOwnedCheckpointIfPresent()
             try? client.send(
                 MacHooWireMessage(
                     payload: .activityDismiss(ActivityDismissPayload(pluginID: pluginID))
@@ -1083,9 +1184,80 @@ public final class MacHooOutOfProcessRunner {
 
             guard let self, !Task.isCancelled, self.context === context, isStarted else { return }
             defer { actions[id] = nil }
-            try? await plugin.handleAction(action, in: context)
+            do {
+
+                try await plugin.handleAction(action, in: context)
+                guard !Task.isCancelled, self.context === context, isStarted else { return }
+                _ = writeDevelopmentCheckpoint()
+
+            } catch {}
 
         }
+
+    }
+
+    private func writeDevelopmentCheckpoint() -> Bool {
+
+        guard checkpointRecovery,
+              let checkpointStateURL,
+              let developmentSession,
+              let reloadEpoch,
+              generation > 0
+        else { return false }
+
+        guard let stateData = plugin.captureReloadState() else {
+
+            removeOwnedCheckpointIfPresent()
+            return false
+
+        }
+        guard stateData.count <= ReloadStatePayload.maxStateBytes else { return false }
+
+        let envelope = PluginReloadEnvelope(
+            pluginID: plugin.manifest.id,
+            generation: generation,
+            epoch: reloadEpoch,
+            payload: stateData,
+            developmentSession: developmentSession,
+            kind: .checkpoint
+        )
+        do {
+
+            // A misconfigured URL must never replace a handoff, another session or a newer worker.
+            if let existing = try PluginReloadStateStore.load(from: checkpointStateURL, expectedPluginID: plugin.manifest.id) {
+
+                let previous = existing.envelope
+                guard previous.kind == .checkpoint, previous.epoch == reloadEpoch,
+                      previous.developmentSession == developmentSession,
+                      previous.generation == generation || (isStarting && previous.generation == predecessor)
+                else { return false }
+
+            }
+            try PluginReloadStateStore.write(envelope, to: checkpointStateURL)
+            return true
+
+        } catch {
+
+            return false
+
+        }
+
+    }
+
+    private func removeOwnedCheckpointIfPresent() {
+
+        guard checkpointRecovery,
+              let checkpointStateURL,
+              let developmentSession,
+              let reloadEpoch
+        else { return }
+        PluginReloadStateStore.removeOwnedCheckpoint(
+            at: checkpointStateURL,
+            expectedPluginID: plugin.manifest.id,
+            expectedGeneration: generation,
+            expectedEpoch: reloadEpoch,
+            expectedDevelopmentSession: developmentSession
+        )
 
     }
 
@@ -1140,6 +1312,8 @@ public final class MacHooOutOfProcessRunner {
                     guard let self, !Task.isCancelled, self.context === context else { return }
                     defer { actions[id] = nil }
                     await plugin.restoreReloadState(data, in: context)
+                    guard !Task.isCancelled, self.context === context, isStarted else { return }
+                    _ = writeDevelopmentCheckpoint()
 
                 }
 

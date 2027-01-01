@@ -77,9 +77,29 @@ struct ProbeMain {
             return
 
         }
-        let sibling = CommandLine.arguments.contains("--sibling")
-        let plugin = ReloadProbe(sibling: sibling)
-        try await MacHooOutOfProcessRunner(plugin: plugin).runUntilStopped()
+        let sibling            = CommandLine.arguments.contains("--sibling")
+        let checkpointRecovery = CommandLine.arguments.contains("--checkpoint-recovery")
+        let plugin             = ReloadProbe(sibling: sibling)
+        if CommandLine.arguments.contains("--reject-ready") {
+
+            let runner = MacHooOutOfProcessRunner(plugin: plugin, checkpointRecovery: true)
+            do {
+
+                try await runner.start()
+                await runner.stop()
+                throw MacHooServiceError.unavailable
+
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+
+                return
+
+            }
+
+        }
+        try await MacHooOutOfProcessRunner(
+            plugin: plugin,
+            checkpointRecovery: checkpointRecovery
+        ).runUntilStopped()
 
     }
 
