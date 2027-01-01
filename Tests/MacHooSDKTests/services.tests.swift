@@ -556,18 +556,24 @@ struct ServicesTests {
         let server = MacHooIPCServer(socketURL: socket)
         defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
         try server.start()
+        var stoppedDuringActivation = false
         let plugin = MacHooFeature(manifest: manifest) { services in
 
+            // This main-actor task runs once wait() suspends with its listener installed.
+            Task { @MainActor in
+
+                #expect(services.system.onBatteryChanged.listenerCount == 1)
+                stoppedDuringActivation = true
+                server.stop()
+
+            }
             _ = try await services.battery.changes.wait(timeout: .seconds(5))
 
         }
         let runner = MacHooOutOfProcessRunner(plugin: plugin, socketURL: socket)
-        let task = Task { try await runner.start() }
-        defer { task.cancel() }
-        try await until { runner.capabilities.onBatteryChanged.listenerCount == 1 }
-        server.stop()
-        try await until { plugin.services == nil }
-        await #expect(throws: CancellationError.self) { try await task.value }
+        await #expect(throws: CancellationError.self) { try await runner.start() }
+        #expect(stoppedDuringActivation)
+        #expect(plugin.services == nil)
         #expect(runner.capabilities.onBatteryChanged.listenerCount == 0)
         #expect(!runner.client.isConnected)
 
