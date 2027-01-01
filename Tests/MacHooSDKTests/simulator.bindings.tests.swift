@@ -1341,11 +1341,21 @@ private func renderAppKitHosted<Content: View>(
     scale: CGFloat
 ) throws -> CGImage {
 
-    // Propagate `displayScale` and recursive layer `contentsScale` without attaching to an inactive
-    // `NSWindow`, so SwiftUI text rasterizes at crisp Retina scale while AppKit controls
-    // (`NSProgressIndicator`, `NSSegmentedControl`, `NSButton`) keep active tint colors offscreen.
+    // Native controls consult the window's active appearance and scale independently of SwiftUI.
     _ = NSApplication.shared
     let bounds  = NSRect(origin: .zero, size: size)
+    let window = PresentationOffscreenKeyWindow(
+        contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false
+    )
+    window.isReleasedWhenClosed = false
+    window.appearance = NSAppearance(named: .darkAqua)
+    defer {
+
+        #expect(!window.isVisible)
+        window.contentView = nil
+        window.close()
+
+    }
     let hosting = NSHostingView(
         rootView: view
             .frame(width: size.width, height: size.height)
@@ -1356,13 +1366,33 @@ private func renderAppKitHosted<Content: View>(
             .environment(\.displayScale, scale)
     )
     hosting.sizingOptions = []
+    window.contentView = hosting
     hosting.appearance    = NSAppearance(named: .darkAqua)
     hosting.wantsLayer    = true
     hosting.layer?.backgroundColor = NSColor(white: 0.14, alpha: 1.0).cgColor
     hosting.layer?.contentsScale   = scale
     hosting.frame                  = bounds
     hosting.layoutSubtreeIfNeeded()
+    // An unordered window suppresses the active progress tint. Detach after establishing
+    // the Retina layout, then let the hosting view draw with its explicit key control state.
+    window.contentView = nil
+    hosting.frame = bounds
+    hosting.layoutSubtreeIfNeeded()
     applyBackingScale(scale, to: hosting.layer)
+    hosting.displayIfNeeded()
+
+    let rep = try retina_bitmap(size: size, scale: scale)
+    hosting.cacheDisplay(in: hosting.bounds, to: rep)
+    guard let image = rep.cgImage else {
+
+        throw MacHooError.invalidWirePayload(reason: "NSHostingView.cacheDisplay produced no CGImage.")
+
+    }
+    return image
+
+}
+
+func retina_bitmap(size: CGSize, scale: CGFloat) throws -> NSBitmapImageRep {
 
     let pixelWidth  = Int((size.width * scale).rounded())
     let pixelHeight = Int((size.height * scale).rounded())
@@ -1383,13 +1413,7 @@ private func renderAppKitHosted<Content: View>(
 
     }
     rep.size = size
-    hosting.cacheDisplay(in: hosting.bounds, to: rep)
-    guard let image = rep.cgImage else {
-
-        throw MacHooError.invalidWirePayload(reason: "NSHostingView.cacheDisplay produced no CGImage.")
-
-    }
-    return image
+    return rep
 
 }
 

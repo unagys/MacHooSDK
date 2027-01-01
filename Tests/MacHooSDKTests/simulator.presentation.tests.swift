@@ -67,6 +67,8 @@ struct SimulatorPresentationTests {
         #expect(session.results.compactMap { $0.confirmedSnapshot?.isPlaying } == [false, true])
         #expect(session.actions.isEmpty)
         #expect(model.server.setGrantedPermissions([.ipc, .expandedPanel], for: id))
+        #expect(model.server.activeSurfaces.isEmpty)
+        try await pane.wait_for_text { $0.isDisjoint(with: media_labels) }
         try pane.capture("window_revoked")
         #expect(model.server.activeSurfaces.isEmpty)
         let labels = pane.accessible_text
@@ -126,14 +128,17 @@ struct SimulatorPresentationTests {
             kind: .mediaPlayback,
             value: MediaPlaybackSnapshot(isPlaying: true, title: long_title, artist: long_title)
         ))
+        #expect(model.bindings.text(.musicTitle, for: id) == long_title)
+        try await pane.wait_for_text { $0.contains(long_title) }
         try pane.capture("\(prefix)_long")
         let long_labels = pane.accessible_text
         #expect(long_labels.contains(long_title))
         try check_row(row, kind: kind, size: size)
         #expect(model.server.setGrantedPermissions([.ipc, .expandedPanel], for: id))
         #expect(model.runScenario(id: "media").succeeded)
-        let revoked = try pane.capture("\(prefix)_revoked")
         #expect(model.bindings.text(.musicTitle, for: id) == nil)
+        try await pane.wait_for_text { $0 == denied_labels }
+        let revoked = try pane.capture("\(prefix)_revoked")
         let revoked_labels = pane.accessible_text
         #expect(revoked_labels == denied_labels)
         #expect(!revoked_labels.contains(long_title))
@@ -243,9 +248,9 @@ struct SimulatorPresentationTests {
 
                 model.tier            = tier
                 model.showCameraGuide = true
-                let guided = try pane.capture("activity_\(kind.rawValue)_\(tier.rawValue)")
+                let guided = try await pane.capture_guide(true, name: "activity_\(kind.rawValue)_\(tier.rawValue)")
                 model.showCameraGuide = false
-                let clean = try pane.capture()
+                let clean = try await pane.capture_guide(false)
                 try pane.check_camera(guided: guided, clean: clean, kind: kind, tier: tier)
 
             }
@@ -353,8 +358,10 @@ private final class Session {
 }
 
 @MainActor
-private final class PresentationOffscreenKeyWindow: NSWindow {
+final class PresentationOffscreenKeyWindow: NSWindow {
 
+    // The fixture measures Retina strokes even when the build agent's virtual display is 1x.
+    override var backingScaleFactor: CGFloat { 2 }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
     override var isKeyWindow: Bool { true }
@@ -379,6 +386,7 @@ private final class Pane {
         window.appearance           = NSAppearance(named: .darkAqua)
         let hosting = NSHostingView(rootView: view
             .frame(width: size.width, height: size.height)
+            .environment(\.displayScale, window.backingScaleFactor)
             .environment(\.accessibilityEnabled, true)
             .environment(\.controlActiveState, .key)
             .environment(\.colorScheme, .dark))
@@ -445,6 +453,18 @@ private final class Pane {
 
     }
 
+    func wait_for_text(_ matches: (Set<String>) -> Bool) async throws {
+
+        try await wait_until {
+
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            return matches(accessible_text)
+
+        }
+
+    }
+
     func wait_for_button(_ name: String) async throws -> AnyObject {
 
         var control: AnyObject?
@@ -492,14 +512,11 @@ private final class Pane {
 
     }
 
-    func check_camera(
-        guided: NSBitmapImageRep, clean: NSBitmapImageRep, kind: NotchSurfaceKind, tier: NotchPresentationTier
-    ) throws {
+    private func guide_top(_ guided: NSBitmapImageRep) -> Int? {
 
-        let scale = CGFloat(guided.pixelsWide) / host.bounds.width
         let cx    = guided.pixelsWide / 2
         // Locate the top of the public guide instead of assuming a toolbar height or window position.
-        let first = (0..<guided.pixelsHigh / 2).first { y in
+        return (0..<guided.pixelsHigh / 2).first { y in
 
             (cx - 4...cx + 4).contains { x in
 
@@ -509,7 +526,31 @@ private final class Pane {
             }
 
         }
-        let top     = try #require(first)
+
+    }
+
+    func capture_guide(_ visible: Bool, name: String? = nil) async throws -> NSBitmapImageRep {
+
+        // Observation invalidation can precede the hosting view's next display pass on macOS 15.
+        let deadline = ContinuousClock.now + .seconds(2)
+        while true {
+
+            let image = try capture(name)
+            if (guide_top(image) != nil) == visible { return image }
+            try #require(ContinuousClock.now < deadline, "Camera guide did not update")
+            try await Task.sleep(for: .milliseconds(10), tolerance: .milliseconds(2))
+
+        }
+
+    }
+
+    func check_camera(
+        guided: NSBitmapImageRep, clean: NSBitmapImageRep, kind: NotchSurfaceKind, tier: NotchPresentationTier
+    ) throws {
+
+        let scale   = CGFloat(guided.pixelsWide) / host.bounds.width
+        let cx      = guided.pixelsWide / 2
+        let top     = try #require(guide_top(guided))
         let metrics = camera_guide(kind)
         let half    = Int(metrics.keepoutWidth * scale / 2)
         let bottom  = top + Int(scale * metrics.height)
@@ -552,7 +593,8 @@ private final class Pane {
     func capture(_ name: String? = nil) throws -> NSBitmapImageRep {
 
         host.layoutSubtreeIfNeeded()
-        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.displayIfNeeded()
+        let rep = try retina_bitmap(size: host.bounds.size, scale: window.backingScaleFactor)
         host.cacheDisplay(in: host.bounds, to: rep)
         if let name, let directory = ProcessInfo.processInfo.environment["MACHOO_SIM_CAPTURE_DIR"], !directory.isEmpty {
 
