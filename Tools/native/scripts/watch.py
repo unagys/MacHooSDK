@@ -488,12 +488,18 @@ class ManagedHost:
             else None
         )
 
-        self.started_at = time.monotonic()
         self.proc = subprocess.Popen(
             list(argv),
             stdin=subprocess.PIPE,
             close_fds=True,
         )
+        self.started_at = time.monotonic()
+
+    @property
+    def grace_deadline(self) -> Optional[float]:
+        if self._published or (self.pointer_path is not None and self.expected_bundle is not None):
+            return None
+        return self.started_at + self.publish_grace_s
 
     @property
     def pid(self) -> int:
@@ -523,8 +529,9 @@ class ManagedHost:
                 self._published = True
                 return True
             return False
-        elapsed = (time.monotonic() if now is None else now) - self.started_at
-        if elapsed >= self.publish_grace_s:
+        # Reaping a failed child late cannot prove that it was alive at the grace deadline.
+        current = time.monotonic() if now is None else now
+        if current >= self.started_at + self.publish_grace_s and self.proc.poll() is None:
             self._published = True
             return True
         return False
@@ -619,6 +626,10 @@ class PlaygroundWatchSupervisor:
             return 0.0
         current = time.monotonic() if now is None else now
         deadlines = [d for d in (self.debounce_deadline, self.source_missing_deadline) if d is not None]
+        if self.active_host is not None:
+            grace = self.active_host.grace_deadline
+            if grace is not None:
+                deadlines.append(grace)
         if not deadlines:
             return None
         return max(0.0, min(deadlines) - current)
@@ -876,6 +887,11 @@ class PlaygroundWatchSupervisor:
                     continue
 
                 now = time.monotonic()
+                # Only legacy launches without a readiness file need this one-shot wakeup.
+                if self.active_host is not None:
+                    grace = self.active_host.grace_deadline
+                    if grace is not None and now >= grace:
+                        self.active_host.check_published(now)
                 if self.source_missing_deadline is not None and now >= self.source_missing_deadline:
                     try:
                         self.watcher.sync()
