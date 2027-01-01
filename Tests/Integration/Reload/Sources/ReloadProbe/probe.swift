@@ -1137,8 +1137,6 @@ private enum SettingsWorkflowProbe {
                         outcome = "rejected.other"
                         reason  = "\(rejection)"
                     }
-                    // Republish committed values so the host Settings control snaps back cleanly after rejection.
-                    try await form.publish(to: context)
                 }
 
                 events.append([

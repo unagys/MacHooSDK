@@ -396,15 +396,18 @@ public final class SettingsForm<State: Sendable> {
 
     }
 
-    /// Processes an incoming `PluginAction` and republishes the updated `settingsForm` surface when state commits.
+    /// Processes an incoming `PluginAction` and republishes the `settingsForm` surface on commit, reset,
+    /// or validation/persistence rejection so optimistic host controls reconcile to committed values.
+    ///
+    /// Spoofed, stale, duplicate, hidden, malformed, unchanged, and unrelated actions do not trigger a republish.
     ///
     /// - Parameters:
     ///   - action: Incoming action from the host Preferences surface.
-    ///   - context: Host context receiving the republished `settingsForm` surface on commit.
+    ///   - context: Host context receiving the republished `settingsForm` surface on commit or reconciliation.
     ///
     /// - Returns: The `SettingsFormActionResult` returned by `apply(_:)`.
     ///
-    /// - Throws: Any surface publishing error if republishing after a committed update fails.
+    /// - Throws: Any surface publishing error if republishing after a committed update or rejection fails.
     @discardableResult
     public func handleAction(
         _ action: PluginAction,
@@ -413,7 +416,9 @@ public final class SettingsForm<State: Sendable> {
 
         let result = apply(action)
         switch result {
-        case .applied, .reset:
+        case .applied, .reset,
+             .rejected(.validationFailed),
+             .rejected(.persistenceFailed):
             try await publish(to: context)
         case .unchanged, .ignored, .rejected:
             break

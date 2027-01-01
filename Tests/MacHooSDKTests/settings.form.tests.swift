@@ -1907,4 +1907,147 @@ struct SettingsFormTests {
 
     }
 
+    @Test("handleAction reconciles host surface on validation and persistence rejection without republishing stale or spoofed actions")
+    @MainActor
+    func handleActionReconcilesHostSurfaceOnValidationAndPersistenceRejectionOnly() async throws {
+
+        struct ReconcilePrefs: Sendable, Equatable {
+
+            var enabled: Bool = true
+            var minutes: Int  = 15
+
+        }
+
+        let pluginID  = "dev.machoo.test.reconcile"
+        let surfaceID = "settings.reconcile"
+        let schema    = try SettingsFormSchema<ReconcilePrefs>(
+            surfaceID: surfaceID,
+            title: "Reconcile",
+            defaults: ReconcilePrefs(),
+            validateState: { $0.enabled && $0.minutes < 15 ? "Minimum 15 minutes when enabled." : nil }
+        ) {
+            SettingsSection(id: "main", title: "Main") {
+                SettingsField.toggle(key: "enabled", title: "Enabled", binding: \.enabled)
+                SettingsField.slider(key: "minutes", title: "Minutes", binding: \.minutes, in: 5...90, step: 5)
+            }
+        }
+
+        let storage = ControlledPluginStorage(pluginID: pluginID)
+        let form    = try SettingsForm(pluginID: pluginID, schema: schema, storage: storage)
+        let context = MockHostContext(pluginID: pluginID)
+
+        var publishCalls: [SurfaceUpsertPayload] = []
+        let previousOnPublish = context.mockCapabilities.backing.onPublishSurface
+        context.mockCapabilities.backing.onPublishSurface = { surface in
+
+            publishCalls.append(surface)
+            try await previousOnPublish?(surface)
+
+        }
+
+        try await form.publish(to: context)
+        #expect(publishCalls.count == 1)
+
+        func currentIndex() throws -> EmittedASTIndex {
+
+            guard let surface = context.mockCapabilities.publishedSurfaces.last(where: { $0.kind == .settingsForm }) else {
+
+                throw SettingsFormError.unknownField("settingsForm")
+
+            }
+            return EmittedASTIndex(node: surface.node)
+
+        }
+
+        // 1. Cross-field validation failure must republish committed surface (15) to snap optimistic host controls back.
+        let invalidAction = try currentIndex().makeAction(
+            pluginID: pluginID, surfaceID: surfaceID, forKey: "minutes", value: "10.0"
+        )
+        let invalidResult = try await form.handleAction(invalidAction, in: context)
+        guard case .rejected(.validationFailed) = invalidResult else {
+
+            Issue.record("Expected validationFailed, got \(invalidResult)")
+            return
+
+        }
+        #expect(form.values.minutes == 15)
+        #expect(publishCalls.count == 2)
+
+        // 2. Persistence failure must roll back storage/state and republish committed surface (15).
+        storage.setFailingKeys(["minutes"])
+        let persistFailAction = try currentIndex().makeAction(
+            pluginID: pluginID, surfaceID: surfaceID, forKey: "minutes", value: "20.0"
+        )
+        let persistFailResult = try await form.handleAction(persistFailAction, in: context)
+        guard case .rejected(.persistenceFailed) = persistFailResult else {
+
+            Issue.record("Expected persistenceFailed, got \(persistFailResult)")
+            return
+
+        }
+        storage.setFailingKeys([])
+        #expect(form.values.minutes == 15)
+        #expect(publishCalls.count == 3)
+
+        // 3. Valid retry after storage recovery commits (20) and publishes updated surface.
+        let validAction = try currentIndex().makeAction(
+            pluginID: pluginID, surfaceID: surfaceID, forKey: "minutes", value: "20.0"
+        )
+        guard case .applied = try await form.handleAction(validAction, in: context) else {
+
+            Issue.record("Expected retry after storage recovery to apply.")
+            return
+
+        }
+        #expect(form.values.minutes == 20)
+        #expect(publishCalls.count == 4)
+
+        // 4. Unrelated, spoofed, duplicate, stale, and unchanged actions must NOT trigger surface republishes.
+        let publishCountBeforeNoise = publishCalls.count
+
+        let ignored = PluginAction(pluginID: pluginID, actionID: "other.action", activityID: nil, parameters: [:])
+        #expect(try await form.handleAction(ignored, in: context) == .ignored)
+
+        let spoofed = PluginAction(
+            pluginID: "dev.machoo.test.other",
+            actionID: validAction.actionID,
+            activityID: surfaceID,
+            parameters: validAction.parameters
+        )
+        guard case .rejected(.pluginMismatch) = try await form.handleAction(spoofed, in: context) else {
+
+            Issue.record("Expected pluginMismatch")
+            return
+
+        }
+
+        guard case .rejected(.duplicateAction) = try await form.handleAction(validAction, in: context) else {
+
+            Issue.record("Expected duplicateAction")
+            return
+
+        }
+
+        let unchanged = try currentIndex().makeAction(
+            pluginID: pluginID, surfaceID: surfaceID, forKey: "enabled", value: "true"
+        )
+        #expect(try await form.handleAction(unchanged, in: context) == .unchanged)
+
+        let stale = PluginAction(
+            pluginID: pluginID,
+            actionID: validAction.actionID.replacingOccurrences(of: ".r1.", with: ".r999."),
+            activityID: surfaceID,
+            parameters: ["key": "minutes", "value": "25.0"]
+        )
+        guard case .rejected(.staleAction) = try await form.handleAction(stale, in: context) else {
+
+            Issue.record("Expected staleAction")
+            return
+
+        }
+
+        #expect(publishCalls.count == publishCountBeforeNoise)
+
+    }
+
 }
