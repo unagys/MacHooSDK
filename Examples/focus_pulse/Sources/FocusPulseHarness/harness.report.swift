@@ -18,6 +18,9 @@ public struct HarnessVerificationReport: Sendable, Codable {
     /// Report schema version.
     public let schemaVersion: Int
 
+    /// Unique per-run identifier ensuring automated verifiers never validate stale reports.
+    public let runID: String
+
     /// Distinguishes standalone simulated harness runs from live host execution.
     public let executionMode: String
 
@@ -97,17 +100,7 @@ public struct SimulatedCapabilityReport: Sendable, Codable {
 }
 
 /// Captures exact extension session and settings fields at a specific verification boundary.
-public struct HarnessSessionSnapshot: Sendable, Hashable, Codable {
-
-    public let pulseCount: Int
-    public let phase: String
-    public let cadence: String
-    public let sessionLabel: String
-    public let targetMinutes: Int
-    public let cooldownMinutes: Int
-    public let accentHex: String
-
-}
+public typealias HarnessSessionSnapshot = FocusPulseRestorationSnapshot
 
 /// Summarizes Settings validation, `PluginStorage` persistence, and state restoration checks.
 public struct SettingsRestorationReport: Sendable, Codable {
@@ -122,6 +115,7 @@ public struct SettingsRestorationReport: Sendable, Codable {
     public let missingSessionSnapshotDetected: Bool
     public let expectedRestorationChecked: Bool
     public let sessionRestorationMatchesExpected: Bool
+    public let restorationMismatchFields: [String]
     public let crossRestartStateRestored: Bool
     public let preActionSnapshot: HarnessSessionSnapshot
     public let savedSessionAtTeardown: HarnessSessionSnapshot

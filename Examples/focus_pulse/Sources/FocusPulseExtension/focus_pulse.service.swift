@@ -165,6 +165,20 @@ internal final class FocusPulseStayAwakeCoordinator {
 
 }
 
+/// Classifies the outcome of a FIFO-serialized stay-awake toggle request.
+public enum FocusPulseStayAwakeToggleOutcome: Sendable, Hashable {
+
+    /// Acquired and confirmed a new stay-awake assertion (or confirmed already active).
+    case acquired
+
+    /// Released the currently held stay-awake assertion.
+    case released
+
+    /// Session was deactivated or superseded before the operation committed; any late acquire was compensated.
+    case ignored
+
+}
+
 // MARK: - Typed Push Service Client
 
 /// Bridges host-mediated `MacHooSDK` typed capabilities onto `FocusPulseState` using push-only
@@ -363,6 +377,53 @@ public final class FocusPulseServiceClient {
 
     // MARK: - Typed Capability Actions
 
+    /// Toggles the host-managed stay-awake assertion inside the per-`(provider, assertionID)` FIFO
+    /// queue so concurrent toggles evaluate intent against the post-previous-operation ownership state
+    /// rather than issuing duplicate acquisitions.
+    ///
+    /// - Parameters:
+    ///   - reason: Human-readable reason surfaced in host power diagnostics when acquiring.
+    ///   - context: Active host context mediating the capability call.
+    ///   - state: Shared observable state updated upon confirmed completion.
+    /// - Returns: Whether the toggle acquired, released, or was ignored/compensated after deactivation.
+    /// - Throws: `FocusPulseServiceError` or any provider error thrown while the session remains active.
+    public func toggleStayAwake(
+        reason: String,
+        in context: any MacHooHostContext,
+        state: FocusPulseState
+    ) async throws -> FocusPulseStayAwakeToggleOutcome {
+
+        let expectedGeneration = sessionGeneration
+        guard isSessionActive else { return .ignored }
+
+        let originalProvider = context.capabilities.sleepAssertion
+        let assertionID      = Self.stayAwakeAssertionID
+
+        let token = await stayAwakeCoordinator.beginOperation(for: originalProvider, assertionID: assertionID)
+        defer { stayAwakeCoordinator.endOperation(token) }
+
+        guard isSessionActive, sessionGeneration == expectedGeneration else {
+
+            return .ignored
+
+        }
+
+        // Compute toggle intent strictly inside FIFO so a queued second toggle observes the first
+        // toggle's confirmed outcome instead of firing a duplicate acquire that could orphan ownership.
+        let targetEnabled = !holdsStayAwakeAssertion
+        let committed     = try await performStayAwakeLocked(
+            enabled: targetEnabled,
+            reason: reason,
+            originalProvider: originalProvider,
+            expectedGeneration: expectedGeneration,
+            state: state
+        )
+
+        guard committed else { return .ignored }
+        return targetEnabled ? .acquired : .released
+
+    }
+
     /// Requests or releases a host-mediated stay-awake assertion and updates `state.telemetry`.
     ///
     /// Operations targeting the same `(provider, assertionID)` execute in strict FIFO order. If
@@ -405,7 +466,37 @@ public final class FocusPulseServiceClient {
 
         }
 
+        return try await performStayAwakeLocked(
+            enabled: enabled,
+            reason: reason,
+            originalProvider: originalProvider,
+            expectedGeneration: expectedGeneration,
+            state: state
+        )
+
+    }
+
+    private func performStayAwakeLocked(
+        enabled: Bool,
+        reason: String,
+        originalProvider: any SleepAssertionCapability,
+        expectedGeneration: UInt64,
+        state: FocusPulseState
+    ) async throws -> Bool {
+
+        let assertionID = Self.stayAwakeAssertionID
+
         if enabled {
+
+            let alreadyHeld = holdsStayAwakeAssertion
+                && stayAwakeCoordinator.hasConfirmedGrant(for: originalProvider, assertionID: assertionID)
+                && originalProvider.activeAssertion?.assertionID == assertionID
+            if alreadyHeld {
+
+                state.telemetry.stayAwakeActive = true
+                return true
+
+            }
 
             let assertion = SleepAssertionState(
                 assertionID: assertionID,
@@ -422,13 +513,17 @@ public final class FocusPulseServiceClient {
 
             } catch {
 
-                // Clear any confirmed receipt because pinned MacHooSDK writes `activeAssertion`
-                // optimistically before awaiting the throwing hook.
-                stayAwakeCoordinator.clearConfirmedGrant(for: originalProvider, assertionID: assertionID)
+                // Clear any unconfirmed optimistic write from pinned MacHooSDK only when we did not
+                // already hold a confirmed grant before this call.
+                if !alreadyHeld {
+
+                    stayAwakeCoordinator.clearConfirmedGrant(for: originalProvider, assertionID: assertionID)
+
+                }
                 if isSessionActive, sessionGeneration == expectedGeneration {
 
-                    holdsStayAwakeAssertion         = false
-                    state.telemetry.stayAwakeActive = false
+                    holdsStayAwakeAssertion         = alreadyHeld
+                    state.telemetry.stayAwakeActive = alreadyHeld
                     throw error
 
                 }
@@ -453,8 +548,10 @@ public final class FocusPulseServiceClient {
 
         } else {
 
-            stayAwakeCoordinator.clearConfirmedGrant(for: originalProvider, assertionID: assertionID)
+            // Keep confirmed grant and ownership intact until `releaseAssertion` succeeds so a
+            // transient release failure never orphans the assertion before teardown can retry.
             try await originalProvider.releaseAssertion(id: assertionID)
+            stayAwakeCoordinator.clearConfirmedGrant(for: originalProvider, assertionID: assertionID)
 
             guard isSessionActive, sessionGeneration == expectedGeneration else {
 
@@ -524,6 +621,11 @@ public final class FocusPulseServiceClient {
                 assertionID: assertionID
             )
             defer { stayAwakeCoordinator.endOperation(token) }
+
+            // Skip redundant release if an in-flight release ahead of teardown already completed.
+            guard stayAwakeCoordinator.hasConfirmedGrant(for: providerToRelease, assertionID: assertionID) else {
+                return
+            }
 
             stayAwakeCoordinator.clearConfirmedGrant(for: providerToRelease, assertionID: assertionID)
             // Best-effort release during teardown so a failing host transport never aborts cleanup.

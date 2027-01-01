@@ -250,7 +250,8 @@ struct FocusPulseVerificationTests {
         )
         #expect(!wrongDestVerdict.passed)
 
-        // Positive control: cadence.pill CASpringAnimation starting near live presentation toward destination passes.
+        // Positive control: cadence.pill CASpringAnimation starting near live presentation toward destination passes
+        // when both the event log and actual attached live CALayer CASpringAnimation match.
         let validEvent = [
             FocusPulseAnimationEvent(
                 layerName: "cadence.pill",
@@ -264,14 +265,99 @@ struct FocusPulseVerificationTests {
                 reducedMotion: false
             )
         ]
+        let matchingAttached = FocusPulseLayerSnapshot(
+            layerName: "cadence.pill",
+            keyPath: "position.x",
+            modelValue: 60.0,
+            presentationValue: 186.0,
+            activeAnimationKeys: [FocusPulseAnimationKey.cadencePillPositionX],
+            activePreferredMaxFPS: 120,
+            activeAnimationClass: "CASpringAnimation",
+            activeAnimationFromValue: 186.0,
+            activeAnimationToValue: 60.0
+        )
         let validVerdict = FocusPulseMotionEvaluator.evaluatePillInterruption(
             newEvents: validEvent,
             preInterruptPresentationX: 182.0,
             oldModelTargetX: 300.0,
-            requestedDestinationX: 60.0
+            requestedDestinationX: 60.0,
+            attachedPillSnapshot: matchingAttached
         )
         #expect(validVerdict.passed)
         #expect(validVerdict.failureReason == nil)
+        #expect(validVerdict.attachedAnimationClass == "CASpringAnimation")
+        #expect(validVerdict.attachedFromX == 186.0)
+        #expect(validVerdict.attachedToX == 60.0)
+
+        // Negative control 4: late pre-interrupt presentation sample near old model / overshoot (e.g. 300.3) must fail.
+        let lateSampleVerdict = FocusPulseMotionEvaluator.evaluatePillInterruption(
+            newEvents: validEvent,
+            preInterruptPresentationX: 300.3,
+            oldModelTargetX: 300.0,
+            requestedDestinationX: 60.0,
+            attachedPillSnapshot: matchingAttached
+        )
+        #expect(!lateSampleVerdict.passed)
+
+        // Negative control 5: actual attached animation starting from stale model must fail even if event log claims retarget.
+        let staleAttached = FocusPulseLayerSnapshot(
+            layerName: "cadence.pill",
+            keyPath: "position.x",
+            modelValue: 60.0,
+            presentationValue: 299.0,
+            activeAnimationKeys: [FocusPulseAnimationKey.cadencePillPositionX],
+            activePreferredMaxFPS: 120,
+            activeAnimationClass: "CASpringAnimation",
+            activeAnimationFromValue: 300.0,
+            activeAnimationToValue: 60.0
+        )
+        let staleAttachedVerdict = FocusPulseMotionEvaluator.evaluatePillInterruption(
+            newEvents: validEvent,
+            preInterruptPresentationX: 182.0,
+            oldModelTargetX: 300.0,
+            requestedDestinationX: 60.0,
+            attachedPillSnapshot: staleAttached
+        )
+        #expect(!staleAttachedVerdict.passed)
+
+    }
+
+    @Test("Detects per-field restoration mismatches across all 10 runtime and settings fields including settingsCadence, autoPauseOnLowPower, and hapticsEnabled")
+    func detectsPerFieldRestorationMismatches() {
+
+        let baseline = FocusPulseRestorationSnapshot(
+            pulseCount: 5,
+            phase: FocusPulsePhase.pulsing.rawValue,
+            cadence: FocusCadence.deep.rawValue,
+            sessionLabel: "Sprint Block",
+            targetMinutes: 35,
+            cooldownMinutes: 5,
+            settingsCadence: FocusCadence.steady.rawValue,
+            autoPauseOnLowPower: true,
+            hapticsEnabled: true,
+            accentHex: "#34C759"
+        )
+        #expect(baseline.mismatchingFields(against: baseline).isEmpty)
+
+        let cases: [(String, FocusPulseRestorationSnapshot)] = [
+            ("pulseCount", FocusPulseRestorationSnapshot(pulseCount: 4, phase: baseline.phase, cadence: baseline.cadence, sessionLabel: baseline.sessionLabel, targetMinutes: baseline.targetMinutes, cooldownMinutes: baseline.cooldownMinutes, settingsCadence: baseline.settingsCadence, autoPauseOnLowPower: baseline.autoPauseOnLowPower, hapticsEnabled: baseline.hapticsEnabled, accentHex: baseline.accentHex)),
+            ("phase", FocusPulseRestorationSnapshot(pulseCount: baseline.pulseCount, phase: FocusPulsePhase.paused.rawValue, cadence: baseline.cadence, sessionLabel: baseline.sessionLabel, targetMinutes: baseline.targetMinutes, cooldownMinutes: baseline.cooldownMinutes, settingsCadence: baseline.settingsCadence, autoPauseOnLowPower: baseline.autoPauseOnLowPower, hapticsEnabled: baseline.hapticsEnabled, accentHex: baseline.accentHex)),
+            ("cadence", FocusPulseRestorationSnapshot(pulseCount: baseline.pulseCount, phase: baseline.phase, cadence: FocusCadence.calm.rawValue, sessionLabel: baseline.sessionLabel, targetMinutes: baseline.targetMinutes, cooldownMinutes: baseline.cooldownMinutes, settingsCadence: baseline.settingsCadence, autoPauseOnLowPower: baseline.autoPauseOnLowPower, hapticsEnabled: baseline.hapticsEnabled, accentHex: baseline.accentHex)),
+            ("sessionLabel", FocusPulseRestorationSnapshot(pulseCount: baseline.pulseCount, phase: baseline.phase, cadence: baseline.cadence, sessionLabel: "Other", targetMinutes: baseline.targetMinutes, cooldownMinutes: baseline.cooldownMinutes, settingsCadence: baseline.settingsCadence, autoPauseOnLowPower: baseline.autoPauseOnLowPower, hapticsEnabled: baseline.hapticsEnabled, accentHex: baseline.accentHex)),
+            ("targetMinutes", FocusPulseRestorationSnapshot(pulseCount: baseline.pulseCount, phase: baseline.phase, cadence: baseline.cadence, sessionLabel: baseline.sessionLabel, targetMinutes: 45, cooldownMinutes: baseline.cooldownMinutes, settingsCadence: baseline.settingsCadence, autoPauseOnLowPower: baseline.autoPauseOnLowPower, hapticsEnabled: baseline.hapticsEnabled, accentHex: baseline.accentHex)),
+            ("cooldownMinutes", FocusPulseRestorationSnapshot(pulseCount: baseline.pulseCount, phase: baseline.phase, cadence: baseline.cadence, sessionLabel: baseline.sessionLabel, targetMinutes: baseline.targetMinutes, cooldownMinutes: 10, settingsCadence: baseline.settingsCadence, autoPauseOnLowPower: baseline.autoPauseOnLowPower, hapticsEnabled: baseline.hapticsEnabled, accentHex: baseline.accentHex)),
+            ("settingsCadence", FocusPulseRestorationSnapshot(pulseCount: baseline.pulseCount, phase: baseline.phase, cadence: baseline.cadence, sessionLabel: baseline.sessionLabel, targetMinutes: baseline.targetMinutes, cooldownMinutes: baseline.cooldownMinutes, settingsCadence: FocusCadence.calm.rawValue, autoPauseOnLowPower: baseline.autoPauseOnLowPower, hapticsEnabled: baseline.hapticsEnabled, accentHex: baseline.accentHex)),
+            ("autoPauseOnLowPower", FocusPulseRestorationSnapshot(pulseCount: baseline.pulseCount, phase: baseline.phase, cadence: baseline.cadence, sessionLabel: baseline.sessionLabel, targetMinutes: baseline.targetMinutes, cooldownMinutes: baseline.cooldownMinutes, settingsCadence: baseline.settingsCadence, autoPauseOnLowPower: false, hapticsEnabled: baseline.hapticsEnabled, accentHex: baseline.accentHex)),
+            ("hapticsEnabled", FocusPulseRestorationSnapshot(pulseCount: baseline.pulseCount, phase: baseline.phase, cadence: baseline.cadence, sessionLabel: baseline.sessionLabel, targetMinutes: baseline.targetMinutes, cooldownMinutes: baseline.cooldownMinutes, settingsCadence: baseline.settingsCadence, autoPauseOnLowPower: baseline.autoPauseOnLowPower, hapticsEnabled: false, accentHex: baseline.accentHex)),
+            ("accentHex", FocusPulseRestorationSnapshot(pulseCount: baseline.pulseCount, phase: baseline.phase, cadence: baseline.cadence, sessionLabel: baseline.sessionLabel, targetMinutes: baseline.targetMinutes, cooldownMinutes: baseline.cooldownMinutes, settingsCadence: baseline.settingsCadence, autoPauseOnLowPower: baseline.autoPauseOnLowPower, hapticsEnabled: baseline.hapticsEnabled, accentHex: "#0A84FF"))
+        ]
+
+        for (expectedField, mutated) in cases {
+
+            #expect(mutated != baseline)
+            #expect(mutated.mismatchingFields(against: baseline) == [expectedField])
+
+        }
 
     }
 

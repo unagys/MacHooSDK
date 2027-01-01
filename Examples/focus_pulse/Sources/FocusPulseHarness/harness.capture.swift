@@ -566,10 +566,10 @@ public enum HarnessNativeCapture {
         hosting.layoutSubtreeIfNeeded()
         CATransaction.flush()
 
-        // Capture immediate animation keys & mid-flight presentation() values at 45ms and 115ms.
-        pumpRunLoop(seconds: 0.045, hosting: hosting)
+        // Capture immediate animation keys & mid-flight presentation() values before doing disk I/O.
+        pumpRunLoop(seconds: 0.035, hosting: hosting)
         let mid1 = controller.plugin.state.motionInspector.captureAllSnapshots()
-        samples.append(LivePresentationSample(elapsedMilliseconds: 45, layers: mid1))
+        samples.append(LivePresentationSample(elapsedMilliseconds: 35, layers: mid1))
 
         let observedKeysSet = Set(
             mid1.flatMap(\.activeAnimationKeys)
@@ -578,6 +578,10 @@ public enum HarnessNativeCapture {
         let normalMaxFPS = controller.plugin.state.motionInspector.recordedEvents
             .first(where: { $0.animationKey == FocusPulseAnimationKey.cadencePillPositionX })?
             .preferredMaxFPS
+
+        pumpRunLoop(seconds: 0.035, hosting: hosting)
+        let mid2 = controller.plugin.state.motionInspector.captureAllSnapshots()
+        samples.append(LivePresentationSample(elapsedMilliseconds: 70, layers: mid2))
 
         captures.append(
             try writeLiveFrame(
@@ -588,10 +592,6 @@ public enum HarnessNativeCapture {
                 shotsDirectory: shotsDirectory
             )
         )
-
-        pumpRunLoop(seconds: 0.045, hosting: hosting)
-        let mid2 = controller.plugin.state.motionInspector.captureAllSnapshots()
-        samples.append(LivePresentationSample(elapsedMilliseconds: 90, layers: mid2))
 
         let targetDeepX      = mid1.first(where: { $0.layerName == "cadence.pill" })?.modelValue ?? startCalmX
         let targetDeepStroke = mid1.first(where: { $0.layerName == "ring.progress" })?.modelValue ?? startStroke
@@ -615,20 +615,54 @@ public enum HarnessNativeCapture {
         )
         let presentationMoved = pillMoved || strokeMoved
 
-        // 3. Mid-flight interruption: capture live cadence.pill presentation immediately before the
-        //    second action, isolate strictly new events, and verify the replacement spring starts
-        //    at the live presentation position and targets Calm rather than the old Deep model.
-        let preInterruptSnapshots = controller.plugin.state.motionInspector.captureAllSnapshots()
-        let preInterruptPill      = preInterruptSnapshots.first(where: { $0.layerName == "cadence.pill" })
-        let preInterruptHasSpring = preInterruptPill?.activeAnimationKeys
-            .contains(FocusPulseAnimationKey.cadencePillPositionX) == true
-        let preInterruptPresX     = preInterruptHasSpring ? preInterruptPill?.presentationValue : nil
-        let interruptEventOffset  = controller.plugin.state.motionInspector.recordedEvents.count
+        // 3. Dedicated mid-flight interruption sequence (zero PNG/disk I/O between start and interrupt):
+        //    snap cleanly back to Calm, launch Calm -> Deep, wait via bounded live presentation check
+        //    until cadence.pill is strictly between start and target (never near settled/overshot model),
+        //    interrupt to Calm, inspect the ACTUAL attached CASpringAnimation immediately, and evaluate.
+        let travelSpan         = abs(targetDeepX - startCalmX)
+        let minStartClearance  = max(25.0, travelSpan * 0.14)
+        let minTargetClearance = max(35.0, travelSpan * 0.18)
 
+        var preInterruptPresX: Double?
+        for _ in 0..<2 {
+
+            try await controller.sendAction("setCadence", parameters: ["cadence": FocusCadence.calm.rawValue])
+            hosting.layoutSubtreeIfNeeded()
+            CATransaction.flush()
+            controller.plugin.state.motionInspector.cancelAllAnimations()
+            CATransaction.flush()
+
+            try await controller.sendAction("setCadence", parameters: ["cadence": FocusCadence.deep.rawValue])
+            hosting.layoutSubtreeIfNeeded()
+            CATransaction.flush()
+
+            if let caughtPresX = awaitBoundedMidFlightPillPresentation(
+                inspector: controller.plugin.state.motionInspector,
+                hosting: hosting,
+                startX: startCalmX,
+                targetX: targetDeepX,
+                minStartClearance: minStartClearance,
+                minTargetClearance: minTargetClearance,
+                timeoutSeconds: 0.25
+            ) {
+
+                preInterruptPresX = caughtPresX
+                break
+
+            }
+
+        }
+
+        let interruptEventOffset = controller.plugin.state.motionInspector.recordedEvents.count
         try await controller.sendAction("setCadence", parameters: ["cadence": FocusCadence.calm.rawValue])
         hosting.layoutSubtreeIfNeeded()
         CATransaction.flush()
-        pumpRunLoop(seconds: 0.040, hosting: hosting)
+
+        // Inspect the ACTUAL attached CASpringAnimation on cadence.pill right after committing.
+        let immediatePostInterruptSnapshots = controller.plugin.state.motionInspector.captureAllSnapshots()
+        let attachedPillSnapshot = immediatePostInterruptSnapshots.first(where: { $0.layerName == "cadence.pill" })
+
+        pumpRunLoop(seconds: 0.035, hosting: hosting)
 
         let newInterruptEvents = Array(
             controller.plugin.state.motionInspector.recordedEvents.dropFirst(interruptEventOffset)
@@ -637,7 +671,8 @@ public enum HarnessNativeCapture {
             newEvents: newInterruptEvents,
             preInterruptPresentationX: preInterruptPresX,
             oldModelTargetX: targetDeepX,
-            requestedDestinationX: startCalmX
+            requestedDestinationX: startCalmX,
+            attachedPillSnapshot: attachedPillSnapshot
         )
 
         if !pillVerdict.passed, let reason = pillVerdict.failureReason {
@@ -928,6 +963,56 @@ public enum HarnessNativeCapture {
     }
 
     // MARK: - Private Snapshot & Geometry Helpers
+
+    /// Runs short bounded RunLoop slices until `cadence.pill` carries an active `position.x` spring
+    /// strictly inside `(startX + minStartClearance ... targetX - minTargetClearance)`, preventing
+    /// late/overshot pre-interrupt samples without loosening interruption assertions.
+    private static func awaitBoundedMidFlightPillPresentation(
+        inspector: FocusPulseMotionInspector,
+        hosting: NSView,
+        startX: Double,
+        targetX: Double,
+        minStartClearance: Double,
+        minTargetClearance: Double,
+        timeoutSeconds: TimeInterval
+    ) -> Double? {
+
+        let low      = min(startX, targetX)
+        let high     = max(startX, targetX)
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+
+        while Date() < deadline {
+
+            RunLoop.main.run(mode: .default, before: min(deadline, Date().addingTimeInterval(0.005)))
+            hosting.layoutSubtreeIfNeeded()
+            CATransaction.flush()
+
+            guard let pill = inspector.captureAllSnapshots().first(where: { $0.layerName == "cadence.pill" }),
+                  pill.activeAnimationKeys.contains(FocusPulseAnimationKey.cadencePillPositionX),
+                  let presX = pill.presentationValue
+            else { continue }
+
+            let strictlyBetween    = presX > low && presX < high
+            let clearOfStart       = abs(presX - startX) >= minStartClearance
+            let clearOfDestination = abs(presX - targetX) >= minTargetClearance
+            if strictlyBetween && clearOfStart && clearOfDestination {
+
+                return presX
+
+            }
+
+            // Stop early if the spring already passed near or beyond target so a clean retry can fire.
+            if abs(presX - targetX) < minTargetClearance && abs(presX - startX) > minStartClearance {
+
+                return nil
+
+            }
+
+        }
+
+        return nil
+
+    }
 
     private static func pumpRunLoop(seconds: TimeInterval, hosting: NSView) {
 

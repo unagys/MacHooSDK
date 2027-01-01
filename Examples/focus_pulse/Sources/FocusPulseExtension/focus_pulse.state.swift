@@ -316,6 +316,110 @@ public struct FocusPulseReloadSnapshot: Sendable, Hashable, Codable {
 
 }
 
+/// Captures every persisted runtime-session and settings field for strict restoration comparisons.
+///
+/// Tracks runtime `cadence` (`selectedCadence`) separately from persisted `settingsCadence`
+/// (`settings.cadence`) along with `autoPauseOnLowPower` and `hapticsEnabled` so any single-field
+/// drift across restarts is detected deterministically.
+public struct FocusPulseRestorationSnapshot: Sendable, Hashable, Codable {
+
+    /// Accumulated pulse count in the session snapshot.
+    public let pulseCount: Int
+
+    /// Normalized session phase (`ready`, `pulsing`, `paused`, etc.).
+    public let phase: String
+
+    /// Active runtime cadence (`state.selectedCadence.rawValue`).
+    public let cadence: String
+
+    /// Persisted session label (`settings.sessionLabel`).
+    public let sessionLabel: String
+
+    /// Persisted target duration in minutes (`settings.targetMinutes`).
+    public let targetMinutes: Int
+
+    /// Persisted cooldown duration in minutes (`settings.cooldownMinutes`).
+    public let cooldownMinutes: Int
+
+    /// Persisted default cadence preference (`settings.cadence.rawValue`), separate from runtime `cadence`.
+    public let settingsCadence: String
+
+    /// Persisted Low Power Mode auto-pause preference (`settings.autoPauseOnLowPower`).
+    public let autoPauseOnLowPower: Bool
+
+    /// Persisted tactile feedback preference (`settings.hapticsEnabled`).
+    public let hapticsEnabled: Bool
+
+    /// Persisted 6-digit hex accent preference (`settings.accentHex`).
+    public let accentHex: String
+
+    /// Creates a complete restoration snapshot across runtime and settings state.
+    public init(
+        pulseCount: Int,
+        phase: String,
+        cadence: String,
+        sessionLabel: String,
+        targetMinutes: Int,
+        cooldownMinutes: Int,
+        settingsCadence: String,
+        autoPauseOnLowPower: Bool,
+        hapticsEnabled: Bool,
+        accentHex: String
+    ) {
+
+        self.pulseCount          = pulseCount
+        self.phase               = phase
+        self.cadence             = cadence
+        self.sessionLabel        = sessionLabel
+        self.targetMinutes       = targetMinutes
+        self.cooldownMinutes     = cooldownMinutes
+        self.settingsCadence     = settingsCadence
+        self.autoPauseOnLowPower = autoPauseOnLowPower
+        self.hapticsEnabled      = hapticsEnabled
+        self.accentHex           = accentHex
+
+    }
+
+    /// Captures all runtime and settings restoration fields from `state`.
+    @MainActor
+    public static func capture(from state: FocusPulseState) -> FocusPulseRestorationSnapshot {
+
+        let reload = state.makeReloadSnapshot()
+        return FocusPulseRestorationSnapshot(
+            pulseCount: reload.pulseCount,
+            phase: reload.phase.rawValue,
+            cadence: reload.cadence.rawValue,
+            sessionLabel: state.settings.sessionLabel,
+            targetMinutes: state.settings.targetMinutes,
+            cooldownMinutes: state.settings.cooldownMinutes,
+            settingsCadence: state.settings.cadence.rawValue,
+            autoPauseOnLowPower: state.settings.autoPauseOnLowPower,
+            hapticsEnabled: state.settings.hapticsEnabled,
+            accentHex: state.settings.accentHex
+        )
+
+    }
+
+    /// Returns the sorted list of field names whose values differ from `expected`.
+    public func mismatchingFields(against expected: FocusPulseRestorationSnapshot) -> [String] {
+
+        var diffs: [String] = []
+        if pulseCount != expected.pulseCount { diffs.append("pulseCount") }
+        if phase != expected.phase { diffs.append("phase") }
+        if cadence != expected.cadence { diffs.append("cadence") }
+        if sessionLabel != expected.sessionLabel { diffs.append("sessionLabel") }
+        if targetMinutes != expected.targetMinutes { diffs.append("targetMinutes") }
+        if cooldownMinutes != expected.cooldownMinutes { diffs.append("cooldownMinutes") }
+        if settingsCadence != expected.settingsCadence { diffs.append("settingsCadence") }
+        if autoPauseOnLowPower != expected.autoPauseOnLowPower { diffs.append("autoPauseOnLowPower") }
+        if hapticsEnabled != expected.hapticsEnabled { diffs.append("hapticsEnabled") }
+        if accentHex != expected.accentHex { diffs.append("accentHex") }
+        return diffs
+
+    }
+
+}
+
 // MARK: - Shared Observable Extension State
 
 /// Owns all reactive presentation, settings, telemetry, and feedback state for `FocusPulse`.

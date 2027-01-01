@@ -161,6 +161,9 @@ public final class FocusPulsePlugin: MacHooPlugin {
     /// Weak reference to the active host context for interactive Settings and view callbacks.
     private weak var activeContext: (any MacHooHostContext)?
 
+    /// Tracks whether the plugin is currently active (`activate` completed and `deactivate` has not started).
+    private var isActive = false
+
     /// Monotonic generation bumped on every activation and deactivation to fence async actions.
     private var activationGeneration: UInt64 = 0
 
@@ -258,6 +261,8 @@ public final class FocusPulsePlugin: MacHooPlugin {
     public func activate(in context: any MacHooHostContext) async throws {
 
         activationGeneration &+= 1
+        let activeGen          = activationGeneration
+        isActive               = true
         activeContext          = context
         state.isStorageBound   = true
 
@@ -283,7 +288,11 @@ public final class FocusPulsePlugin: MacHooPlugin {
         }
 
         serviceClient.connect(in: context, state: state) { [weak self] in
-            guard let self, let context = self.activeContext else { return }
+            guard let self,
+                  self.isActive,
+                  self.activationGeneration == activeGen,
+                  let context = self.activeContext
+            else { return }
             try? self.publishActivity(in: context)
         }
 
@@ -326,19 +335,25 @@ public final class FocusPulsePlugin: MacHooPlugin {
     public func deactivate() async {
 
         activationGeneration &+= 1
+        let deactivationGen  = activationGeneration
+        isActive             = false
 
-        if let context = activeContext {
+        let snapshotContext  = activeContext
+        activeContext        = nil
+        state.isStorageBound = false
 
-            try? context.storage.set(
+        if let snapshotContext {
+
+            try? snapshotContext.storage.set(
                 state.makeReloadSnapshot(),
                 forKey: FocusPulseSettings.StorageKey.runtimeSnapshot
             )
 
         }
 
-        activeContext        = nil
-        state.isStorageBound = false
         await serviceClient.tearDown(state: state)
+
+        guard !isActive, activationGeneration == deactivationGen else { return }
         state.phase = .idle
         state.recordFeedback(
             actionID: "deactivate",
@@ -350,7 +365,37 @@ public final class FocusPulsePlugin: MacHooPlugin {
 
     // MARK: - Actions
 
+    /// Schedules an interactive UI action fenced to the current active lifecycle generation.
+    ///
+    /// If deactivation or re-activation occurs before the queued task executes, the stale action is
+    /// dropped without rebinding context or mutating state.
+    public func enqueueUIAction(_ actionID: String, parameters: [String: String] = [:]) {
+
+        guard isActive, let boundContext = activeContext else { return }
+        let capturedGeneration = activationGeneration
+        let payload = PluginAction(
+            pluginID: FocusPulsePlugin.pluginID,
+            actionID: actionID,
+            activityID: FocusPulsePlugin.activityID,
+            parameters: parameters
+        )
+
+        Task { @MainActor [weak self] in
+            guard let self,
+                  self.isActive,
+                  self.activationGeneration == capturedGeneration,
+                  let currentContext = self.activeContext,
+                  currentContext === boundContext
+            else { return }
+            try? await self.handleAction(payload, in: currentContext)
+        }
+
+    }
+
     /// Routes interactive control, command palette, and harness actions.
+    ///
+    /// Actions arriving while inactive or during a suspended `deactivate()` are ignored without
+    /// rebinding `activeContext` or reconnecting subscriptions.
     ///
     /// - Parameters:
     ///   - action: Incoming `PluginAction` identifying the requested operation and parameters.
@@ -359,21 +404,24 @@ public final class FocusPulsePlugin: MacHooPlugin {
     ///   validation rejections into structured observable state and feedback.
     public func handleAction(_ action: PluginAction, in context: any MacHooHostContext) async throws {
 
+        // Never rebind `activeContext` from an action; reject actions arriving after deactivation starts.
+        guard isActive, let boundContext = activeContext, boundContext === context else {
+            return
+        }
         let expectedGeneration = activationGeneration
-        activeContext          = context
 
         switch action.actionID {
         case "pulse":
-            try await handlePulseAction(in: context, expectedGeneration: expectedGeneration)
+            try await handlePulseAction(in: boundContext, expectedGeneration: expectedGeneration)
 
         case "toggleSession":
-            handleToggleSession(in: context)
+            handleToggleSession(in: boundContext)
 
         case "setCadence":
-            handleSelectCadence(rawValue: action.parameters["cadence"], in: context)
+            handleSelectCadence(rawValue: action.parameters["cadence"], in: boundContext)
 
         case "toggleStayAwake":
-            await handleToggleStayAwake(in: context, expectedGeneration: expectedGeneration)
+            await handleToggleStayAwake(in: boundContext, expectedGeneration: expectedGeneration)
 
         case "applySettings":
             handleApplySettingsAction(parameters: action.parameters)
@@ -382,7 +430,7 @@ public final class FocusPulsePlugin: MacHooPlugin {
             _ = resetSettingsToDefault()
 
         case "recover":
-            handleRecovery(in: context)
+            handleRecovery(in: boundContext, expectedGeneration: expectedGeneration)
 
         default:
             state.recordFeedback(
@@ -393,8 +441,8 @@ public final class FocusPulsePlugin: MacHooPlugin {
         }
 
         // Fence against deactivation or hot-swap that occurred while an async action suspended.
-        guard activationGeneration == expectedGeneration, activeContext === context else { return }
-        try publishActivity(in: context)
+        guard isActive, activationGeneration == expectedGeneration, activeContext === boundContext else { return }
+        try publishActivity(in: boundContext)
 
     }
 
@@ -410,7 +458,7 @@ public final class FocusPulsePlugin: MacHooPlugin {
     /// Restores ephemeral session state from a prior instance and republishes the updated activity.
     public func restoreReloadState(_ data: Data, in context: any MacHooHostContext) async {
 
-        activeContext = context
+        guard isActive, let boundContext = activeContext, boundContext === context else { return }
         guard let snapshot = try? JSONDecoder().decode(FocusPulseReloadSnapshot.self, from: data) else {
 
             return
@@ -423,8 +471,8 @@ public final class FocusPulsePlugin: MacHooPlugin {
             outcome: .succeeded,
             message: "Restored \(snapshot.pulseCount) pulses (\(snapshot.cadence.displayName))"
         )
-        try? context.storage.set(snapshot, forKey: FocusPulseSettings.StorageKey.runtimeSnapshot)
-        try? publishActivity(in: context)
+        try? boundContext.storage.set(snapshot, forKey: FocusPulseSettings.StorageKey.runtimeSnapshot)
+        try? publishActivity(in: boundContext)
 
     }
 
@@ -680,19 +728,21 @@ public final class FocusPulsePlugin: MacHooPlugin {
         expectedGeneration: UInt64
     ) async {
 
-        let targetEnabled = !state.telemetry.stayAwakeActive
-        let reason        = "\(state.settings.sessionLabel) (\(state.selectedCadence.displayName))"
+        let reason = "\(state.settings.sessionLabel) (\(state.selectedCadence.displayName))"
 
         do {
 
-            let committed = try await serviceClient.setStayAwake(
-                enabled: targetEnabled,
+            let outcome = try await serviceClient.toggleStayAwake(
                 reason: reason,
                 in: context,
                 state: state
             )
             // Ignore late completion if the extension was deactivated or hot-swapped mid-await.
-            guard committed, activationGeneration == expectedGeneration, activeContext === context else {
+            guard outcome != .ignored,
+                  isActive,
+                  activationGeneration == expectedGeneration,
+                  activeContext === context
+            else {
                 return
             }
 
@@ -704,18 +754,18 @@ public final class FocusPulsePlugin: MacHooPlugin {
             state.recordFeedback(
                 actionID: "toggleStayAwake",
                 outcome: .succeeded,
-                message: targetEnabled ? "Stay-awake assertion active" : "Stay-awake assertion released",
+                message: outcome == .acquired ? "Stay-awake assertion active" : "Stay-awake assertion released",
                 hapticStyle: haptic
             )
 
         } catch let serviceError as FocusPulseServiceError {
 
-            guard activationGeneration == expectedGeneration, activeContext === context else { return }
+            guard isActive, activationGeneration == expectedGeneration, activeContext === context else { return }
             handleServiceError(serviceError, actionID: "toggleStayAwake", in: context)
 
         } catch {
 
-            guard activationGeneration == expectedGeneration, activeContext === context else { return }
+            guard isActive, activationGeneration == expectedGeneration, activeContext === context else { return }
             state.phase = .error
             let haptic = serviceClient.playHapticIfEnabled(.error, in: context, state: state)
             state.recordFeedback(
@@ -751,11 +801,22 @@ public final class FocusPulsePlugin: MacHooPlugin {
 
     }
 
-    private func handleRecovery(in context: any MacHooHostContext) {
+    private func handleRecovery(
+        in context: any MacHooHostContext,
+        expectedGeneration: UInt64
+    ) {
+
+        guard isActive, activationGeneration == expectedGeneration, activeContext === context else { return }
 
         state.phase = state.pulseCount > 0 ? .pulsing : .ready
-        serviceClient.connect(in: context, state: state, adoptHostAssertion: false) { [weak self] in
-            guard let self, let context = self.activeContext else { return }
+        // Confirmed grants for the same provider stay owned across recovery so teardown releases them;
+        // unconfirmed/denied assertions remain rejected by `FocusPulseStayAwakeCoordinator`.
+        serviceClient.connect(in: context, state: state, adoptHostAssertion: true) { [weak self] in
+            guard let self,
+                  self.isActive,
+                  self.activationGeneration == expectedGeneration,
+                  let context = self.activeContext
+            else { return }
             try? self.publishActivity(in: context)
         }
         let haptic = serviceClient.playHapticIfEnabled(.subtle, in: context, state: state)
@@ -826,20 +887,16 @@ public final class FocusPulsePlugin: MacHooPlugin {
             ]
         )
 
-        let pluginRef  = self
-        let stateRef   = state
-        let variant    = buildIdentity.controlVariantLabel
+        let pluginRef           = self
+        let stateRef            = state
+        let variant             = buildIdentity.controlVariantLabel
+        let publishedGeneration = activationGeneration
         let route: @MainActor (String, [String: String]) -> Void = { [weak pluginRef] actionID, params in
-            guard let pluginRef, let activeContext = pluginRef.activeContext else { return }
-            let payload = PluginAction(
-                pluginID: FocusPulsePlugin.pluginID,
-                actionID: actionID,
-                activityID: FocusPulsePlugin.activityID,
-                parameters: params
-            )
-            Task { @MainActor in
-                try? await pluginRef.handleAction(payload, in: activeContext)
-            }
+            guard let pluginRef,
+                  pluginRef.isActive,
+                  pluginRef.activationGeneration == publishedGeneration
+            else { return }
+            pluginRef.enqueueUIAction(actionID, parameters: params)
         }
 
         let activity = NotchActivity(

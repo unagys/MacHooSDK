@@ -41,7 +41,7 @@ done
 if [[ -z "$OUT_DIR" ]]; then
     OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/focus-pulse-verify.XXXXXX")"
 fi
-mkdir -p "$OUT_DIR/shots" "$OUT_DIR/shots_restart" "$OUT_DIR/shots_missing_snapshot"
+mkdir -p "$OUT_DIR/shots" "$OUT_DIR/shots_restart" "$OUT_DIR/shots_missing_snapshot" "$OUT_DIR/shots_flipped_setting"
 
 BUILD_ARGS=()
 if [[ -n "$SCRATCH_PATH" ]]; then
@@ -99,23 +99,38 @@ t5=$(python3 -c 'import time; print(f"{time.monotonic():.3f}")')
 echo "Scoped tests elapsed_sec=$(python3 -c "print(f'{$t5 - $t4:.2f}')")"
 
 STATE_FILE="$OUT_DIR/harness_state.json"
-rm -f "$STATE_FILE"
+MISSING_STATE_FILE="$OUT_DIR/harness_state_missing_snapshot.json"
+FLIPPED_STATE_FILE="$OUT_DIR/harness_state_flipped_haptics.json"
+rm -f \
+    "$STATE_FILE" \
+    "$MISSING_STATE_FILE" \
+    "$FLIPPED_STATE_FILE" \
+    "$OUT_DIR/report_cold.json" \
+    "$OUT_DIR/report_restart.json" \
+    "$OUT_DIR/report_missing_snapshot.json" \
+    "$OUT_DIR/report_flipped_setting.json"
+
+COLD_RUN_ID="$(uuidgen)"
+RESTART_RUN_ID="$(uuidgen)"
+MISSING_RUN_ID="$(uuidgen)"
+FLIPPED_RUN_ID="$(uuidgen)"
 
 echo "==> Run FocusPulseHarness verification pass 1 (cold state)"
 "$HARNESS_BIN" --verify \
     --shots "$OUT_DIR/shots" \
     --report "$OUT_DIR/report_cold.json" \
-    --state-file "$STATE_FILE"
+    --state-file "$STATE_FILE" \
+    --run-id "$COLD_RUN_ID"
 
 echo "==> Run FocusPulseHarness verification pass 2 (cross-restart state restoration)"
 "$HARNESS_BIN" --verify \
     --shots "$OUT_DIR/shots_restart" \
     --report "$OUT_DIR/report_restart.json" \
     --state-file "$STATE_FILE" \
-    --expect-restored-from "$OUT_DIR/report_cold.json"
+    --expect-restored-from "$OUT_DIR/report_cold.json" \
+    --run-id "$RESTART_RUN_ID"
 
 echo "==> Run FocusPulseHarness verification pass 3 (negative control: missing runtimeSnapshot)"
-MISSING_STATE_FILE="$OUT_DIR/harness_state_missing_snapshot.json"
 python3 - "$STATE_FILE" "$MISSING_STATE_FILE" <<'PY'
 import json, sys
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -133,15 +148,51 @@ set +e
 "$HARNESS_BIN" --verify \
     --shots "$OUT_DIR/shots_missing_snapshot" \
     --report "$OUT_DIR/report_missing_snapshot.json" \
-    --state-file "$MISSING_STATE_FILE"
+    --state-file "$MISSING_STATE_FILE" \
+    --run-id "$MISSING_RUN_ID"
 MISSING_EXIT=$?
 set -e
 
-echo "==> Validate cold, restart, and missing-snapshot reports"
+echo "==> Run FocusPulseHarness verification pass 4 (negative control: flipped hapticsEnabled)"
+python3 - "$STATE_FILE" "$FLIPPED_STATE_FILE" <<'PY'
+import base64, json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    envelope = json.load(fh)
+entries = envelope.get("entriesBase64", {})
+raw_b64 = entries.get("hapticsEnabled")
+if raw_b64 is None:
+    print("ERROR: expected hapticsEnabled in state file before flipping", file=sys.stderr)
+    sys.exit(1)
+current = json.loads(base64.b64decode(raw_b64).decode("utf-8"))
+flipped = json.dumps(not current).encode("utf-8")
+entries["hapticsEnabled"] = base64.b64encode(flipped).decode("ascii")
+with open(sys.argv[2], "w", encoding="utf-8") as fh:
+    json.dump(envelope, fh, indent=2, sort_keys=True)
+PY
+
+set +e
+"$HARNESS_BIN" --verify \
+    --shots "$OUT_DIR/shots_flipped_setting" \
+    --report "$OUT_DIR/report_flipped_setting.json" \
+    --state-file "$FLIPPED_STATE_FILE" \
+    --expect-restored-from "$OUT_DIR/report_restart.json" \
+    --run-id "$FLIPPED_RUN_ID"
+FLIPPED_EXIT=$?
+set -e
+
+echo "==> Validate cold, restart, missing-snapshot, and flipped-setting reports (+ validator self-tests)"
 python3 "$SCRIPT_DIR/verify_reports.py" \
     --cold "$OUT_DIR/report_cold.json" \
+    --cold-run-id "$COLD_RUN_ID" \
     --restart "$OUT_DIR/report_restart.json" \
+    --restart-run-id "$RESTART_RUN_ID" \
     --missing-snapshot "$OUT_DIR/report_missing_snapshot.json" \
-    --missing-snapshot-exit "$MISSING_EXIT"
+    --missing-snapshot-exit "$MISSING_EXIT" \
+    --missing-run-id "$MISSING_RUN_ID" \
+    --flipped-setting "$OUT_DIR/report_flipped_setting.json" \
+    --flipped-setting-exit "$FLIPPED_EXIT" \
+    --flipped-setting-run-id "$FLIPPED_RUN_ID" \
+    --flipped-setting-field "hapticsEnabled" \
+    --self-test
 
 echo "==> Verification complete. Artifacts written to: $OUT_DIR"

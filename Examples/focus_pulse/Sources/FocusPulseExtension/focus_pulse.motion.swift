@@ -218,6 +218,15 @@ public struct FocusPulseLayerSnapshot: Sendable, Hashable, Codable {
     /// Preferred maximum frame rate of the first active animation, if any.
     public let activePreferredMaxFPS: Int?
 
+    /// Concrete `CAAnimation` subclass attached directly to the live `CALayer`, if any.
+    public let activeAnimationClass: String?
+
+    /// Actual scalar `fromValue` read from the attached `CABasicAnimation`/`CASpringAnimation`, if any.
+    public let activeAnimationFromValue: Double?
+
+    /// Actual scalar `toValue` read from the attached `CABasicAnimation`/`CASpringAnimation`, if any.
+    public let activeAnimationToValue: Double?
+
     /// Creates a layer inspection snapshot.
     public init(
         layerName: String,
@@ -225,15 +234,21 @@ public struct FocusPulseLayerSnapshot: Sendable, Hashable, Codable {
         modelValue: Double,
         presentationValue: Double?,
         activeAnimationKeys: [String],
-        activePreferredMaxFPS: Int?
+        activePreferredMaxFPS: Int?,
+        activeAnimationClass: String? = nil,
+        activeAnimationFromValue: Double? = nil,
+        activeAnimationToValue: Double? = nil
     ) {
 
-        self.layerName             = layerName
-        self.keyPath               = keyPath
-        self.modelValue            = modelValue
-        self.presentationValue     = presentationValue
-        self.activeAnimationKeys   = activeAnimationKeys
-        self.activePreferredMaxFPS = activePreferredMaxFPS
+        self.layerName                = layerName
+        self.keyPath                  = keyPath
+        self.modelValue               = modelValue
+        self.presentationValue        = presentationValue
+        self.activeAnimationKeys      = activeAnimationKeys
+        self.activePreferredMaxFPS    = activePreferredMaxFPS
+        self.activeAnimationClass     = activeAnimationClass
+        self.activeAnimationFromValue = activeAnimationFromValue
+        self.activeAnimationToValue   = activeAnimationToValue
 
     }
 
@@ -447,6 +462,15 @@ public struct FocusPulsePillInterruptionVerdict: Sendable, Hashable, Codable {
     /// Requested destination X for the interrupting cadence segment.
     public let requestedDestinationX: Double
 
+    /// Concrete class name of the actual `CAAnimation` attached to `cadence.pill` right after interruption, if inspected.
+    public let attachedAnimationClass: String?
+
+    /// Actual `fromValue` read directly from the live attached `CASpringAnimation` on `cadence.pill`, if inspected.
+    public let attachedFromX: Double?
+
+    /// Actual `toValue` read directly from the live attached `CASpringAnimation` on `cadence.pill`, if inspected.
+    public let attachedToX: Double?
+
     /// Human-readable reason explaining failure when `passed == false`, or `nil` when passing.
     public let failureReason: String?
 
@@ -457,6 +481,9 @@ public struct FocusPulsePillInterruptionVerdict: Sendable, Hashable, Codable {
         replacementFromX: Double?,
         replacementToX: Double?,
         requestedDestinationX: Double,
+        attachedAnimationClass: String? = nil,
+        attachedFromX: Double? = nil,
+        attachedToX: Double? = nil,
         failureReason: String?
     ) {
 
@@ -465,6 +492,9 @@ public struct FocusPulsePillInterruptionVerdict: Sendable, Hashable, Codable {
         self.replacementFromX          = replacementFromX
         self.replacementToX            = replacementToX
         self.requestedDestinationX     = requestedDestinationX
+        self.attachedAnimationClass    = attachedAnimationClass
+        self.attachedFromX             = attachedFromX
+        self.attachedToX               = attachedToX
         self.failureReason             = failureReason
 
     }
@@ -477,16 +507,23 @@ public enum FocusPulseMotionEvaluator {
 
     /// Verifies that `newEvents` recorded strictly after an interrupting cadence change contain a
     /// `cadence.pill` `position.x` `CASpringAnimation` starting near `preInterruptPresentationX`
-    /// (and strictly away from `oldModelTargetX` and `requestedDestinationX`) and targeting `requestedDestinationX`.
+    /// (and strictly away from `oldModelTargetX` and `requestedDestinationX`) and targeting
+    /// `requestedDestinationX`. When `attachedPillSnapshot` is provided, also validates the actual
+    /// live `CASpringAnimation` attached to `cadence.pill`.
     public static func evaluatePillInterruption(
         newEvents: [FocusPulseAnimationEvent],
         preInterruptPresentationX: Double?,
         oldModelTargetX: Double,
         requestedDestinationX: Double,
+        attachedPillSnapshot: FocusPulseLayerSnapshot? = nil,
         presentationTolerance: Double = 35.0,
         destinationTolerance: Double = 1.0,
-        modelSeparationThreshold: Double = 5.0
+        modelSeparationThreshold: Double = 15.0
     ) -> FocusPulsePillInterruptionVerdict {
+
+        let attachedClass = attachedPillSnapshot?.activeAnimationClass
+        let attachedFrom  = attachedPillSnapshot?.activeAnimationFromValue
+        let attachedTo    = attachedPillSnapshot?.activeAnimationToValue
 
         guard let presX = preInterruptPresentationX else {
 
@@ -496,7 +533,29 @@ public enum FocusPulseMotionEvaluator {
                 replacementFromX: nil,
                 replacementToX: nil,
                 requestedDestinationX: requestedDestinationX,
-                failureReason: "Missing live pre-interrupt presentation X for cadence.pill."
+                attachedAnimationClass: attachedClass,
+                attachedFromX: attachedFrom,
+                attachedToX: attachedTo,
+                failureReason: "Missing strictly mid-flight pre-interrupt presentation X for cadence.pill."
+            )
+
+        }
+
+        // Verify the pre-interrupt sample itself was genuinely mid-flight and not already settled/overshot.
+        let sampleAwayFromOldModel = abs(presX - oldModelTargetX) > modelSeparationThreshold
+        let sampleAwayFromDest     = abs(presX - requestedDestinationX) > modelSeparationThreshold
+        if !sampleAwayFromOldModel || !sampleAwayFromDest {
+
+            return FocusPulsePillInterruptionVerdict(
+                passed: false,
+                preInterruptPresentationX: presX,
+                replacementFromX: nil,
+                replacementToX: nil,
+                requestedDestinationX: requestedDestinationX,
+                attachedAnimationClass: attachedClass,
+                attachedFromX: attachedFrom,
+                attachedToX: attachedTo,
+                failureReason: "Pre-interrupt presentation X (\(presX)) was too close to start/destination (\(requestedDestinationX), \(oldModelTargetX)) to prove mid-flight retargeting."
             )
 
         }
@@ -516,6 +575,9 @@ public enum FocusPulseMotionEvaluator {
                 replacementFromX: nil,
                 replacementToX: nil,
                 requestedDestinationX: requestedDestinationX,
+                attachedAnimationClass: attachedClass,
+                attachedFromX: attachedFrom,
+                attachedToX: attachedTo,
                 failureReason: "No new cadence.pill position.x CASpringAnimation was recorded after interruption."
             )
 
@@ -529,6 +591,9 @@ public enum FocusPulseMotionEvaluator {
                 replacementFromX: pillEvent.fromValue,
                 replacementToX: pillEvent.toValue,
                 requestedDestinationX: requestedDestinationX,
+                attachedAnimationClass: attachedClass,
+                attachedFromX: attachedFrom,
+                attachedToX: attachedTo,
                 failureReason: "Replacement cadence.pill spring was not marked retargetedFromPresentation."
             )
 
@@ -547,6 +612,9 @@ public enum FocusPulseMotionEvaluator {
                 replacementFromX: pillEvent.fromValue,
                 replacementToX: pillEvent.toValue,
                 requestedDestinationX: requestedDestinationX,
+                attachedAnimationClass: attachedClass,
+                attachedFromX: attachedFrom,
+                attachedToX: attachedTo,
                 failureReason: "Replacement cadence.pill spring started at the old model position instead of live presentation."
             )
 
@@ -560,6 +628,9 @@ public enum FocusPulseMotionEvaluator {
                 replacementFromX: pillEvent.fromValue,
                 replacementToX: pillEvent.toValue,
                 requestedDestinationX: requestedDestinationX,
+                attachedAnimationClass: attachedClass,
+                attachedFromX: attachedFrom,
+                attachedToX: attachedTo,
                 failureReason: "Replacement cadence.pill start (\(pillEvent.fromValue)) diverged from pre-interrupt presentation (\(presX))."
             )
 
@@ -573,8 +644,56 @@ public enum FocusPulseMotionEvaluator {
                 replacementFromX: pillEvent.fromValue,
                 replacementToX: pillEvent.toValue,
                 requestedDestinationX: requestedDestinationX,
+                attachedAnimationClass: attachedClass,
+                attachedFromX: attachedFrom,
+                attachedToX: attachedTo,
                 failureReason: "Replacement cadence.pill target (\(pillEvent.toValue)) did not match requested destination (\(requestedDestinationX))."
             )
+
+        }
+
+        if let attached = attachedPillSnapshot {
+
+            let hasAttachedKey = attached.activeAnimationKeys.contains(FocusPulseAnimationKey.cadencePillPositionX)
+            let isSpring       = attached.activeAnimationClass == "CASpringAnimation"
+            guard hasAttachedKey,
+                  isSpring,
+                  let liveFrom = attached.activeAnimationFromValue,
+                  let liveTo = attached.activeAnimationToValue
+            else {
+
+                return FocusPulsePillInterruptionVerdict(
+                    passed: false,
+                    preInterruptPresentationX: presX,
+                    replacementFromX: pillEvent.fromValue,
+                    replacementToX: pillEvent.toValue,
+                    requestedDestinationX: requestedDestinationX,
+                    attachedAnimationClass: attachedClass,
+                    attachedFromX: attachedFrom,
+                    attachedToX: attachedTo,
+                    failureReason: "Actual live CASpringAnimation was not attached to cadence.pill after interruption."
+                )
+
+            }
+
+            let attachedAwayFromOld   = abs(liveFrom - oldModelTargetX) > modelSeparationThreshold
+            let attachedNearPres      = abs(liveFrom - presX) <= presentationTolerance
+            let attachedMatchesDest   = abs(liveTo - requestedDestinationX) <= destinationTolerance
+            if !attachedAwayFromOld || !attachedNearPres || !attachedMatchesDest {
+
+                return FocusPulsePillInterruptionVerdict(
+                    passed: false,
+                    preInterruptPresentationX: presX,
+                    replacementFromX: pillEvent.fromValue,
+                    replacementToX: pillEvent.toValue,
+                    requestedDestinationX: requestedDestinationX,
+                    attachedAnimationClass: attachedClass,
+                    attachedFromX: liveFrom,
+                    attachedToX: liveTo,
+                    failureReason: "Attached cadence.pill CASpringAnimation (from=\(liveFrom), to=\(liveTo)) did not match live retarget from \(presX) to \(requestedDestinationX)."
+                )
+
+            }
 
         }
 
@@ -584,6 +703,9 @@ public enum FocusPulseMotionEvaluator {
             replacementFromX: pillEvent.fromValue,
             replacementToX: pillEvent.toValue,
             requestedDestinationX: requestedDestinationX,
+            attachedAnimationClass: attachedClass,
+            attachedFromX: attachedFrom,
+            attachedToX: attachedTo,
             failureReason: nil
         )
 
@@ -791,17 +913,17 @@ public final class FocusPulseRingLayerView: NSView, FocusPulseAnimatableLayerHos
 
     public func captureLayerSnapshots() -> [FocusPulseLayerSnapshot] {
 
-        let progressKeys   = progressLayer.animationKeys() ?? []
-        let progressMaxFPS = progressKeys.first.flatMap {
-            progressLayer.animation(forKey: $0).map { Int($0.preferredFrameRateRange.maximum.rounded()) }
-        }
-        let progressPres = progressLayer.presentation().map { Double($0.strokeEnd) }
+        let progressKeys   = (progressLayer.animationKeys() ?? []).sorted()
+        let progressAnim   = progressLayer.animation(forKey: FocusPulseAnimationKey.ringStrokeEnd)
+            ?? progressKeys.first.flatMap { progressLayer.animation(forKey: $0) }
+        let progressMaxFPS = progressAnim.map { Int($0.preferredFrameRateRange.maximum.rounded()) }
+        let progressPres   = progressLayer.presentation().map { Double($0.strokeEnd) }
 
-        let beatKeys   = pulseLayer.animationKeys() ?? []
-        let beatMaxFPS = beatKeys.first.flatMap {
-            pulseLayer.animation(forKey: $0).map { Int($0.preferredFrameRateRange.maximum.rounded()) }
-        }
-        let beatPres = pulseLayer.presentation().map { Double($0.transform.m11) }
+        let beatKeys   = (pulseLayer.animationKeys() ?? []).sorted()
+        let beatAnim   = pulseLayer.animation(forKey: FocusPulseAnimationKey.ringBeatScale)
+            ?? beatKeys.first.flatMap { pulseLayer.animation(forKey: $0) }
+        let beatMaxFPS = beatAnim.map { Int($0.preferredFrameRateRange.maximum.rounded()) }
+        let beatPres   = pulseLayer.presentation().map { Double($0.transform.m11) }
 
         return [
             FocusPulseLayerSnapshot(
@@ -809,16 +931,20 @@ public final class FocusPulseRingLayerView: NSView, FocusPulseAnimatableLayerHos
                 keyPath: "strokeEnd",
                 modelValue: Double(progressLayer.strokeEnd),
                 presentationValue: progressPres,
-                activeAnimationKeys: progressKeys.sorted(),
-                activePreferredMaxFPS: progressMaxFPS
+                activeAnimationKeys: progressKeys,
+                activePreferredMaxFPS: progressMaxFPS,
+                activeAnimationClass: progressAnim.map { String(describing: type(of: $0)) },
+                activeAnimationFromValue: ((progressAnim as? CABasicAnimation)?.fromValue as? NSNumber)?.doubleValue,
+                activeAnimationToValue: ((progressAnim as? CABasicAnimation)?.toValue as? NSNumber)?.doubleValue
             ),
             FocusPulseLayerSnapshot(
                 layerName: "ring.beat",
                 keyPath: "transform.scale",
                 modelValue: Double(pulseLayer.transform.m11),
                 presentationValue: beatPres,
-                activeAnimationKeys: beatKeys.sorted(),
-                activePreferredMaxFPS: beatMaxFPS
+                activeAnimationKeys: beatKeys,
+                activePreferredMaxFPS: beatMaxFPS,
+                activeAnimationClass: beatAnim.map { String(describing: type(of: $0)) }
             )
         ]
 
@@ -1270,11 +1396,11 @@ public final class FocusPulseCadencePillLayerView: NSView, FocusPulseAnimatableL
 
     public func captureLayerSnapshots() -> [FocusPulseLayerSnapshot] {
 
-        let keys   = selectionLayer.animationKeys() ?? []
-        let maxFPS = keys.first.flatMap {
-            selectionLayer.animation(forKey: $0).map { Int($0.preferredFrameRateRange.maximum.rounded()) }
-        }
-        let presX = selectionLayer.presentation().map { Double($0.position.x) }
+        let keys   = (selectionLayer.animationKeys() ?? []).sorted()
+        let anim   = selectionLayer.animation(forKey: FocusPulseAnimationKey.cadencePillPositionX)
+            ?? keys.first.flatMap { selectionLayer.animation(forKey: $0) }
+        let maxFPS = anim.map { Int($0.preferredFrameRateRange.maximum.rounded()) }
+        let presX  = selectionLayer.presentation().map { Double($0.position.x) }
 
         return [
             FocusPulseLayerSnapshot(
@@ -1282,8 +1408,11 @@ public final class FocusPulseCadencePillLayerView: NSView, FocusPulseAnimatableL
                 keyPath: "position.x",
                 modelValue: Double(selectionLayer.position.x),
                 presentationValue: presX,
-                activeAnimationKeys: keys.sorted(),
-                activePreferredMaxFPS: maxFPS
+                activeAnimationKeys: keys,
+                activePreferredMaxFPS: maxFPS,
+                activeAnimationClass: anim.map { String(describing: type(of: $0)) },
+                activeAnimationFromValue: ((anim as? CABasicAnimation)?.fromValue as? NSNumber)?.doubleValue,
+                activeAnimationToValue: ((anim as? CABasicAnimation)?.toValue as? NSNumber)?.doubleValue
             )
         ]
 
@@ -1638,10 +1767,10 @@ public final class FocusPulseMeterBarLayerView: NSView, FocusPulseAnimatableLaye
 
     public func captureLayerSnapshots() -> [FocusPulseLayerSnapshot] {
 
-        let keys   = fillLayer.animationKeys() ?? []
-        let maxFPS = keys.first.flatMap {
-            fillLayer.animation(forKey: $0).map { Int($0.preferredFrameRateRange.maximum.rounded()) }
-        }
+        let keys       = (fillLayer.animationKeys() ?? []).sorted()
+        let anim       = fillLayer.animation(forKey: FocusPulseAnimationKey.meterFillScaleX)
+            ?? keys.first.flatMap { fillLayer.animation(forKey: $0) }
+        let maxFPS     = anim.map { Int($0.preferredFrameRateRange.maximum.rounded()) }
         let presScaleX = fillLayer.presentation().map { Double($0.transform.m11) }
 
         return [
@@ -1650,8 +1779,11 @@ public final class FocusPulseMeterBarLayerView: NSView, FocusPulseAnimatableLaye
                 keyPath: "transform.scale.x",
                 modelValue: Double(fillLayer.transform.m11),
                 presentationValue: presScaleX,
-                activeAnimationKeys: keys.sorted(),
-                activePreferredMaxFPS: maxFPS
+                activeAnimationKeys: keys,
+                activePreferredMaxFPS: maxFPS,
+                activeAnimationClass: anim.map { String(describing: type(of: $0)) },
+                activeAnimationFromValue: ((anim as? CABasicAnimation)?.fromValue as? NSNumber)?.doubleValue,
+                activeAnimationToValue: ((anim as? CABasicAnimation)?.toValue as? NSNumber)?.doubleValue
             )
         ]
 

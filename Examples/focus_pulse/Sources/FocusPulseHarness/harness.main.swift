@@ -24,6 +24,7 @@ private struct HarnessCLIOptions {
     var reportURL: URL?
     var stateFileURL: URL?
     var expectRestoredFromURL: URL?
+    var runID: String = UUID().uuidString
 
     static func parse(arguments: [String]) -> HarnessCLIOptions {
 
@@ -68,6 +69,18 @@ private struct HarnessCLIOptions {
 
                     index += 1
                     options.expectRestoredFromURL = URL(fileURLWithPath: arguments[index], isDirectory: false)
+
+                }
+            case "--run-id":
+                if index + 1 < arguments.count {
+
+                    index += 1
+                    let candidate = arguments[index].trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !candidate.isEmpty {
+
+                        options.runID = candidate
+
+                    }
 
                 }
             default:
@@ -120,7 +133,7 @@ enum FocusPulseHarnessApp {
 
             Usage:
               FocusPulseHarness [--interactive] [--state-file <path>]
-              FocusPulseHarness --verify [--shots <dir>] [--report <json>] [--state-file <path>] [--expect-restored-from <prior-report.json>]
+              FocusPulseHarness --verify [--shots <dir>] [--report <json>] [--state-file <path>] [--expect-restored-from <prior-report.json>] [--run-id <id>]
               FocusPulseHarness --print-identity
               FocusPulseHarness --help
             """
@@ -260,6 +273,7 @@ private final class HarnessVerificationCoordinator: NSObject, NSApplicationDeleg
 
         let expectedRestorationChecked: Bool
         let sessionRestorationMatchesExpected: Bool
+        let restorationMismatchFields: [String]
         if let priorURL = options.expectRestoredFromURL {
 
             let priorData   = try Data(contentsOf: priorURL)
@@ -267,14 +281,16 @@ private final class HarnessVerificationCoordinator: NSObject, NSApplicationDeleg
             let expected    = priorReport.settingsAndRestoration.savedSessionAtTeardown
 
             expectedRestorationChecked        = true
+            restorationMismatchFields         = preActionSnapshot.mismatchingFields(against: expected)
             sessionRestorationMatchesExpected = restoredSession
                 && expected.pulseCount > 0
-                && preActionSnapshot == expected
+                && restorationMismatchFields.isEmpty
 
         } else {
 
             expectedRestorationChecked        = false
             sessionRestorationMatchesExpected = false
+            restorationMismatchFields         = []
 
         }
 
@@ -756,6 +772,7 @@ private final class HarnessVerificationCoordinator: NSObject, NSApplicationDeleg
             missingSessionSnapshotDetected: missingSnapshotWhileSettingsPresent,
             expectedRestorationChecked: expectedRestorationChecked,
             sessionRestorationMatchesExpected: sessionRestorationMatchesExpected,
+            restorationMismatchFields: restorationMismatchFields,
             crossRestartStateRestored: crossRestartRestored,
             preActionSnapshot: preActionSnapshot,
             savedSessionAtTeardown: savedSessionAtTeardown,
@@ -789,7 +806,8 @@ private final class HarnessVerificationCoordinator: NSObject, NSApplicationDeleg
             && !allCaptures.isEmpty
 
         return HarnessVerificationReport(
-            schemaVersion: 3,
+            schemaVersion: 4,
+            runID: options.runID,
             executionMode: "simulated_standalone_harness",
             generatedAt: ISO8601DateFormatter().string(from: Date()),
             buildIdentity: buildIdentity,
@@ -812,16 +830,7 @@ private final class HarnessVerificationCoordinator: NSObject, NSApplicationDeleg
 
     private static func captureSessionSnapshot(from state: FocusPulseState) -> HarnessSessionSnapshot {
 
-        let reload = state.makeReloadSnapshot()
-        return HarnessSessionSnapshot(
-            pulseCount: reload.pulseCount,
-            phase: reload.phase.rawValue,
-            cadence: reload.cadence.rawValue,
-            sessionLabel: state.settings.sessionLabel,
-            targetMinutes: state.settings.targetMinutes,
-            cooldownMinutes: state.settings.cooldownMinutes,
-            accentHex: state.settings.accentHex
-        )
+        FocusPulseRestorationSnapshot.capture(from: state)
 
     }
 
