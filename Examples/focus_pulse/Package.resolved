@@ -1,0 +1,15 @@
+{
+  "originHash" : "a32a63be27f93316026e2bb808ee05c83acd35e306af1477633c4e315c71f366",
+  "pins" : [
+    {
+      "identity" : "machoosdk",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/unagys/MacHooSDK.git",
+      "state" : {
+        "revision" : "a71cbfa8fca9f6480acd3775133ffd202366b12d",
+        "version" : "2.1.0"
+      }
+    }
+  ],
+  "version" : 3
+}
