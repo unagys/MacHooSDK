@@ -161,6 +161,9 @@ public final class FocusPulsePlugin: MacHooPlugin {
     /// Weak reference to the active host context for interactive Settings and view callbacks.
     private weak var activeContext: (any MacHooHostContext)?
 
+    /// Monotonic generation bumped on every activation and deactivation to fence async actions.
+    private var activationGeneration: UInt64 = 0
+
     // MARK: - Lifecycle
 
     /// Creates a new `FocusPulsePlugin` instance ready for registration in a host or test harness.
@@ -254,11 +257,14 @@ public final class FocusPulsePlugin: MacHooPlugin {
     /// - Throws: Any validation or publishing error returned by `context.publish(_:)`.
     public func activate(in context: any MacHooHostContext) async throws {
 
-        activeContext = context
+        activationGeneration &+= 1
+        activeContext          = context
+        state.isStorageBound   = true
 
-        let loaded     = FocusPulseSettingsStore.load(from: context.storage)
-        state.settings = loaded.settings
-        state.selectedCadence = loaded.settings.cadence
+        let loaded             = FocusPulseSettingsStore.load(from: context.storage)
+        state.settings         = loaded.settings
+        state.selectedCadence  = loaded.settings.cadence
+        state.didRestoreSettings = loaded.restoredFromStorage
 
         if let storedSnapshot = try? context.storage.value(
             forKey: FocusPulseSettings.StorageKey.runtimeSnapshot,
@@ -269,8 +275,10 @@ public final class FocusPulsePlugin: MacHooPlugin {
 
         } else {
 
-            state.phase           = .ready
-            state.didRestoreState = loaded.restoredFromStorage
+            state.phase                     = .ready
+            state.pulseCount                = 0
+            state.didRestoreSessionSnapshot = false
+            state.didRestoreState           = loaded.restoredFromStorage
 
         }
 
@@ -283,12 +291,20 @@ public final class FocusPulsePlugin: MacHooPlugin {
 
             state.recordFeedback(actionID: "activate", outcome: .info, message: warning)
 
-        } else if state.didRestoreState {
+        } else if state.didRestoreSessionSnapshot {
 
             state.recordFeedback(
                 actionID: "activate",
                 outcome: .info,
                 message: "Restored session (\(state.settings.sessionLabel), \(state.pulseCount) pulses)"
+            )
+
+        } else if state.didRestoreSettings {
+
+            state.recordFeedback(
+                actionID: "activate",
+                outcome: .info,
+                message: "Loaded saved settings (\(state.settings.sessionLabel))"
             )
 
         } else {
@@ -309,6 +325,8 @@ public final class FocusPulsePlugin: MacHooPlugin {
     /// stay-awake assertion, and detaches from the host context.
     public func deactivate() async {
 
+        activationGeneration &+= 1
+
         if let context = activeContext {
 
             try? context.storage.set(
@@ -318,9 +336,10 @@ public final class FocusPulsePlugin: MacHooPlugin {
 
         }
 
+        activeContext        = nil
+        state.isStorageBound = false
         await serviceClient.tearDown(state: state)
-        activeContext = nil
-        state.phase   = .idle
+        state.phase = .idle
         state.recordFeedback(
             actionID: "deactivate",
             outcome: .info,
@@ -340,11 +359,12 @@ public final class FocusPulsePlugin: MacHooPlugin {
     ///   validation rejections into structured observable state and feedback.
     public func handleAction(_ action: PluginAction, in context: any MacHooHostContext) async throws {
 
-        activeContext = context
+        let expectedGeneration = activationGeneration
+        activeContext          = context
 
         switch action.actionID {
         case "pulse":
-            try await handlePulseAction(in: context)
+            try await handlePulseAction(in: context, expectedGeneration: expectedGeneration)
 
         case "toggleSession":
             handleToggleSession(in: context)
@@ -353,7 +373,7 @@ public final class FocusPulsePlugin: MacHooPlugin {
             handleSelectCadence(rawValue: action.parameters["cadence"], in: context)
 
         case "toggleStayAwake":
-            await handleToggleStayAwake(in: context)
+            await handleToggleStayAwake(in: context, expectedGeneration: expectedGeneration)
 
         case "applySettings":
             handleApplySettingsAction(parameters: action.parameters)
@@ -372,6 +392,8 @@ public final class FocusPulsePlugin: MacHooPlugin {
             )
         }
 
+        // Fence against deactivation or hot-swap that occurred while an async action suspended.
+        guard activationGeneration == expectedGeneration, activeContext === context else { return }
         try publishActivity(in: context)
 
     }
@@ -408,7 +430,8 @@ public final class FocusPulsePlugin: MacHooPlugin {
 
     // MARK: - Direct Settings API
 
-    /// Validates and persists a draft `FocusPulseSettings`, updating live state only when valid.
+    /// Validates and persists a draft `FocusPulseSettings`, updating live state only when bound
+    /// to an active host context and durable persistence succeeds.
     ///
     /// - Parameter draft: Candidate settings edited in the native Settings pane.
     /// - Returns: `.success` with the normalized saved settings, or `.failure` with structured issues.
@@ -417,26 +440,32 @@ public final class FocusPulsePlugin: MacHooPlugin {
         _ draft: FocusPulseSettings
     ) -> Result<FocusPulseSettings, FocusPulseSettingsValidationError> {
 
+        guard let context = activeContext else {
+
+            let issue = FocusPulseValidationIssue(
+                field: .sessionLabel,
+                code: "pluginInactive",
+                message: "FocusPulse is inactive; enable the extension before saving settings."
+            )
+            state.lastValidationIssues = [issue]
+            state.recordFeedback(
+                actionID: "applySettings",
+                outcome: .failed,
+                message: issue.message
+            )
+            return .failure(FocusPulseSettingsValidationError(issues: [issue]))
+
+        }
+
         do {
 
-            let validated: FocusPulseSettings
-            if let context = activeContext {
-
-                validated = try FocusPulseSettingsStore.save(draft, to: context.storage)
-
-            } else {
-
-                validated = try FocusPulseSettingsStore.validated(draft)
-
-            }
+            let validated = try FocusPulseSettingsStore.save(draft, to: context.storage)
 
             state.settings             = validated
             state.selectedCadence      = validated.cadence
             state.lastValidationIssues = []
 
-            let haptic = activeContext.flatMap {
-                serviceClient.playHapticIfEnabled(.subtle, in: $0, state: state)
-            }
+            let haptic = serviceClient.playHapticIfEnabled(.subtle, in: context, state: state)
             state.recordFeedback(
                 actionID: "applySettings",
                 outcome: .succeeded,
@@ -444,20 +473,13 @@ public final class FocusPulsePlugin: MacHooPlugin {
                 hapticStyle: haptic
             )
 
-            if let context = activeContext {
-
-                try? publishActivity(in: context)
-
-            }
-
+            try? publishActivity(in: context)
             return .success(validated)
 
         } catch let validationError as FocusPulseSettingsValidationError {
 
             state.lastValidationIssues = validationError.issues
-            let haptic = activeContext.flatMap {
-                serviceClient.playHapticIfEnabled(.error, in: $0, state: state)
-            }
+            let haptic = serviceClient.playHapticIfEnabled(.error, in: context, state: state)
             state.recordFeedback(
                 actionID: "applySettings",
                 outcome: .failed,
@@ -474,10 +496,12 @@ public final class FocusPulsePlugin: MacHooPlugin {
                 message: error.localizedDescription
             )
             state.lastValidationIssues = [issue]
+            let haptic = serviceClient.playHapticIfEnabled(.error, in: context, state: state)
             state.recordFeedback(
                 actionID: "applySettings",
                 outcome: .failed,
-                message: error.localizedDescription
+                message: error.localizedDescription,
+                hapticStyle: haptic
             )
             return .failure(FocusPulseSettingsValidationError(issues: [issue]))
 
@@ -485,41 +509,72 @@ public final class FocusPulsePlugin: MacHooPlugin {
 
     }
 
-    /// Restores `FocusPulseSettings.default` and persists it when an active storage context is bound.
+    /// Restores `FocusPulseSettings.default` and persists it before updating observable state.
     ///
-    /// - Returns: The restored default settings.
+    /// - Returns: `.success` with default settings once persisted, or `.failure` if inactive or storage fails.
     @discardableResult
-    public func resetSettingsToDefault() -> FocusPulseSettings {
+    public func resetSettingsToDefault() -> Result<FocusPulseSettings, FocusPulseSettingsValidationError> {
+
+        guard let context = activeContext else {
+
+            let issue = FocusPulseValidationIssue(
+                field: .sessionLabel,
+                code: "pluginInactive",
+                message: "FocusPulse is inactive; enable the extension before resetting settings."
+            )
+            state.lastValidationIssues = [issue]
+            state.recordFeedback(
+                actionID: "resetSettings",
+                outcome: .failed,
+                message: issue.message
+            )
+            return .failure(FocusPulseSettingsValidationError(issues: [issue]))
+
+        }
 
         let defaults = FocusPulseSettings.default
-        if let context = activeContext {
 
-            _ = try? FocusPulseSettingsStore.save(defaults, to: context.storage)
+        do {
 
-        }
-
-        state.settings             = defaults
-        state.selectedCadence      = defaults.cadence
-        state.lastValidationIssues = []
-        state.recordFeedback(
-            actionID: "resetSettings",
-            outcome: .info,
-            message: "Settings reset to defaults"
-        )
-
-        if let context = activeContext {
-
+            let persisted = try FocusPulseSettingsStore.save(defaults, to: context.storage)
+            state.settings             = persisted
+            state.selectedCadence      = persisted.cadence
+            state.lastValidationIssues = []
+            state.recordFeedback(
+                actionID: "resetSettings",
+                outcome: .info,
+                message: "Settings reset to defaults"
+            )
             try? publishActivity(in: context)
+            return .success(persisted)
+
+        } catch {
+
+            let issue = FocusPulseValidationIssue(
+                field: .sessionLabel,
+                code: "storageError",
+                message: "Failed to persist default settings: \(error.localizedDescription)"
+            )
+            state.lastValidationIssues = [issue]
+            let haptic = serviceClient.playHapticIfEnabled(.error, in: context, state: state)
+            state.recordFeedback(
+                actionID: "resetSettings",
+                outcome: .failed,
+                message: issue.message,
+                hapticStyle: haptic
+            )
+            return .failure(FocusPulseSettingsValidationError(issues: [issue]))
 
         }
-
-        return defaults
 
     }
 
     // MARK: - Private Action Handlers
 
-    private func handlePulseAction(in context: any MacHooHostContext) async throws {
+    private func handlePulseAction(
+        in context: any MacHooHostContext,
+        expectedGeneration: UInt64
+    ) async throws {
 
         state.phase              = .pulsing
         state.pulseCount        += 1
@@ -540,6 +595,7 @@ public final class FocusPulsePlugin: MacHooPlugin {
                     ]
                 )
             )
+            guard activationGeneration == expectedGeneration, activeContext === context else { return }
             try? context.storage.set(
                 state.makeReloadSnapshot(),
                 forKey: FocusPulseSettings.StorageKey.runtimeSnapshot
@@ -553,10 +609,12 @@ public final class FocusPulsePlugin: MacHooPlugin {
 
         } catch let serviceError as FocusPulseServiceError {
 
+            guard activationGeneration == expectedGeneration, activeContext === context else { return }
             handleServiceError(serviceError, actionID: "pulse", in: context)
 
         } catch {
 
+            guard activationGeneration == expectedGeneration, activeContext === context else { return }
             state.phase = .error
             let errHaptic = serviceClient.playHapticIfEnabled(.error, in: context, state: state)
             state.recordFeedback(
@@ -617,19 +675,27 @@ public final class FocusPulsePlugin: MacHooPlugin {
 
     }
 
-    private func handleToggleStayAwake(in context: any MacHooHostContext) async {
+    private func handleToggleStayAwake(
+        in context: any MacHooHostContext,
+        expectedGeneration: UInt64
+    ) async {
 
         let targetEnabled = !state.telemetry.stayAwakeActive
         let reason        = "\(state.settings.sessionLabel) (\(state.selectedCadence.displayName))"
 
         do {
 
-            try await serviceClient.setStayAwake(
+            let committed = try await serviceClient.setStayAwake(
                 enabled: targetEnabled,
                 reason: reason,
                 in: context,
                 state: state
             )
+            // Ignore late completion if the extension was deactivated or hot-swapped mid-await.
+            guard committed, activationGeneration == expectedGeneration, activeContext === context else {
+                return
+            }
+
             let haptic = serviceClient.playHapticIfEnabled(.success, in: context, state: state)
             try? context.storage.set(
                 state.makeReloadSnapshot(),
@@ -644,10 +710,12 @@ public final class FocusPulsePlugin: MacHooPlugin {
 
         } catch let serviceError as FocusPulseServiceError {
 
+            guard activationGeneration == expectedGeneration, activeContext === context else { return }
             handleServiceError(serviceError, actionID: "toggleStayAwake", in: context)
 
         } catch {
 
+            guard activationGeneration == expectedGeneration, activeContext === context else { return }
             state.phase = .error
             let haptic = serviceClient.playHapticIfEnabled(.error, in: context, state: state)
             state.recordFeedback(

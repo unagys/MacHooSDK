@@ -87,11 +87,25 @@ public struct SimulatedCapabilityReport: Sendable, Codable {
     public let capability: String
     public let simulated: Bool
     public let initialSnapshotDelivered: Bool
+    public let observedValueMatched: Bool
     public let liveUpdateCount: Int
     public let listenerCountWhileActive: Int
     public let listenerCountAfterTeardown: Int
     public let postTeardownDeliveryCount: Int
     public let verified: Bool
+
+}
+
+/// Captures exact extension session and settings fields at a specific verification boundary.
+public struct HarnessSessionSnapshot: Sendable, Hashable, Codable {
+
+    public let pulseCount: Int
+    public let phase: String
+    public let cadence: String
+    public let sessionLabel: String
+    public let targetMinutes: Int
+    public let cooldownMinutes: Int
+    public let accentHex: String
 
 }
 
@@ -103,7 +117,14 @@ public struct SettingsRestorationReport: Sendable, Codable {
     public let validDraftSaved: Bool
     public let persistedKeysMatchBackupSchema: Bool
     public let hotSwapStateRestored: Bool
+    public let restoredSettingsFromStorage: Bool
+    public let restoredSessionSnapshot: Bool
+    public let missingSessionSnapshotDetected: Bool
+    public let expectedRestorationChecked: Bool
+    public let sessionRestorationMatchesExpected: Bool
     public let crossRestartStateRestored: Bool
+    public let preActionSnapshot: HarnessSessionSnapshot
+    public let savedSessionAtTeardown: HarnessSessionSnapshot
     public let persistedPulseCountAfterRestore: Int
 
 }

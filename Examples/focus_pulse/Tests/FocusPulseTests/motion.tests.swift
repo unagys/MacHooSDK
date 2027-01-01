@@ -193,4 +193,103 @@ struct FocusPulseMotionTests {
 
     }
 
+    @Test("Cancels all running spatial CA keys immediately when Reduce Motion turns on mid-flight without changing targets")
+    func reduceMotionMidFlightCancelsAllSpatialKeys() {
+
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
+        let inspector = FocusPulseMotionInspector()
+        let window    = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        container.wantsLayer = true
+        window.contentView   = container
+
+        let ringView = FocusPulseRingLayerView(frame: NSRect(x: 8, y: 8, width: 36, height: 36))
+        let pillView = FocusPulseCadencePillLayerView(frame: NSRect(x: 8, y: 52, width: 300, height: 28))
+        let barView  = FocusPulseMeterBarLayerView(frame: NSRect(x: 8, y: 90, width: 300, height: 6))
+        container.addSubview(ringView)
+        container.addSubview(pillView)
+        container.addSubview(barView)
+
+        let normalPolicy = FocusPulseMotionPolicy(
+            reducedMotion: false,
+            isLowPowerMode: false,
+            isDisplayAsleep: false,
+            isActive: true
+        )
+        ringView.apply(progress: 0.25, beatRevision: 0, symbolName: "scope", tintColor: .systemGreen, policy: normalPolicy, inspector: inspector)
+        pillView.apply(selectedIndex: 0, segmentCount: 3, accentColor: .systemGreen, policy: normalPolicy, inspector: inspector)
+        barView.apply(progress: 0.25, accentColor: .systemGreen, policy: normalPolicy, inspector: inspector)
+        container.layoutSubtreeIfNeeded()
+        CATransaction.flush()
+
+        // Start all 4 spatial animations.
+        ringView.apply(progress: 0.85, beatRevision: 1, symbolName: "waveform.path.ecg", tintColor: .systemGreen, policy: normalPolicy, inspector: inspector)
+        pillView.apply(selectedIndex: 2, segmentCount: 3, accentColor: .systemGreen, policy: normalPolicy, inspector: inspector)
+        barView.apply(progress: 0.85, accentColor: .systemGreen, policy: normalPolicy, inspector: inspector)
+        CATransaction.flush()
+
+        let expectedPillX = pillView.captureLayerSnapshots().first?.modelValue ?? 0
+        let beforeKeys = Set(
+            (ringView.captureLayerSnapshots() + pillView.captureLayerSnapshots() + barView.captureLayerSnapshots())
+                .flatMap(\.activeAnimationKeys)
+        )
+        #expect(beforeKeys.contains(FocusPulseAnimationKey.ringStrokeEnd))
+        #expect(beforeKeys.contains(FocusPulseAnimationKey.ringBeatScale))
+        #expect(beforeKeys.contains(FocusPulseAnimationKey.cadencePillPositionX))
+        #expect(beforeKeys.contains(FocusPulseAnimationKey.meterFillScaleX))
+
+        // Toggle ONLY Reduce Motion with identical progress, beatRevision, and selectedIndex (no manual cancel).
+        let reducedPolicy = FocusPulseMotionPolicy(
+            reducedMotion: true,
+            isLowPowerMode: false,
+            isDisplayAsleep: false,
+            isActive: true
+        )
+        ringView.apply(progress: 0.85, beatRevision: 1, symbolName: "waveform.path.ecg", tintColor: .systemGreen, policy: reducedPolicy, inspector: inspector)
+        pillView.apply(selectedIndex: 2, segmentCount: 3, accentColor: .systemGreen, policy: reducedPolicy, inspector: inspector)
+        barView.apply(progress: 0.85, accentColor: .systemGreen, policy: reducedPolicy, inspector: inspector)
+        CATransaction.flush()
+
+        let directSnapshots = ringView.captureLayerSnapshots() + pillView.captureLayerSnapshots() + barView.captureLayerSnapshots()
+        let remainingSpatial = Set(directSnapshots.flatMap(\.activeAnimationKeys))
+            .intersection(FocusPulseAnimationKey.spatialKeys)
+        #expect(remainingSpatial.isEmpty)
+
+        // Final model values must remain exact on every layer.
+        #expect(abs((directSnapshots.first(where: { $0.layerName == "ring.progress" })?.modelValue ?? 0) - 0.85) < 0.001)
+        #expect(abs((directSnapshots.first(where: { $0.layerName == "ring.beat" })?.modelValue ?? 0) - 1.0) < 0.001)
+        #expect(abs((directSnapshots.first(where: { $0.layerName == "cadence.pill" })?.modelValue ?? 0) - expectedPillX) < 0.01)
+        #expect(abs((directSnapshots.first(where: { $0.layerName == "meter.fill" })?.modelValue ?? 0) - 0.85) < 0.001)
+
+        // Also verify direct strong-reference cleanup on detach (never relying on an emptied registry).
+        ringView.apply(progress: 0.35, beatRevision: 2, symbolName: "scope", tintColor: .systemGreen, policy: normalPolicy, inspector: inspector)
+        pillView.apply(selectedIndex: 0, segmentCount: 3, accentColor: .systemGreen, policy: normalPolicy, inspector: inspector)
+        barView.apply(progress: 0.35, accentColor: .systemGreen, policy: normalPolicy, inspector: inspector)
+        CATransaction.flush()
+
+        let activeBeforeDetach = (ringView.captureLayerSnapshots() + pillView.captureLayerSnapshots() + barView.captureLayerSnapshots())
+            .reduce(0) { $0 + $1.activeAnimationKeys.count }
+        #expect(activeBeforeDetach >= 4)
+
+        ringView.removeFromSuperview()
+        pillView.removeFromSuperview()
+        barView.removeFromSuperview()
+        window.contentView = nil
+        window.close()
+        CATransaction.flush()
+
+        let activeAfterDetachDirect = (ringView.captureLayerSnapshots() + pillView.captureLayerSnapshots() + barView.captureLayerSnapshots())
+            .reduce(0) { $0 + $1.activeAnimationKeys.count }
+        #expect(activeAfterDetachDirect == 0)
+
+    }
+
 }

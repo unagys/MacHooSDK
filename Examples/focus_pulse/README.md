@@ -31,7 +31,7 @@ unset MACHOO_LOCAL_SDK
 swift build --product FocusPulseExtension
 swift build --product FocusPulseHarness
 
-# 3. Run scoped tests (4 suites, 8 tests)
+# 3. Run scoped tests (6 suites)
 swift test --filter FocusPulseTests
 
 # 4. Run interactive standalone Harness preview window (Extension views + SettingsPage + simulated host controls)
@@ -43,7 +43,8 @@ swift run FocusPulseHarness -- --verify \
   --report /tmp/focus-pulse-out/report.json \
   --state-file /tmp/focus-pulse-out/state.json
 
-# Or run the full reproducible verification wrapper (build, otool -L, tests, cold + cross-restart verify):
+# Or run the full reproducible 3-pass verification wrapper
+# (build, otool -L, tests, cold + warm --expect-restored-from + missing-snapshot negative control):
 ./scripts/verify.sh --out /tmp/focus-pulse-verify
 ```
 
@@ -69,10 +70,11 @@ SwiftUI handles composition, accessibility, and `@Observable` state; **all custo
 | `meter.fill` (`CALayer`) | `transform.scale.x` | `CASpringAnimation` | `focusPulse.meter.fill.scaleX.spring` | Leading-edge anchor (`0.0, 0.5`); retargets from live `presentation()?.transform.m11` |
 | Reduce Motion crossfade | `opacity` | `CABasicAnimation` | `focusPulse.reduced.opacity` | Suppresses every spatial key (`FocusPulseAnimationKey.spatialKeys`); exact model settle |
 
-Gating verified in both unit tests (`FocusPulseMotionTests`) and live visible-window runtime (`FocusPulseHarness --verify`):
-- **Reduce Motion:** removes spatial springs/keyframes; emits only `focusPulse.reduced.opacity` while committing exact model state.
+Gating verified in both unit tests (`FocusPulseMotionTests`, `FocusPulseVerificationTests`) and live visible-window runtime (`FocusPulseHarness --verify`):
+- **Reduce Motion:** immediately cancels in-flight spatial keys across all three layer views when toggled mid-flight (even without a preceding cancel or target change), suppresses spatial keys on new interactions, and emits only `focusPulse.reduced.opacity` while preserving exact model state.
 - **Low Power Mode:** clamps `CAAnimation.preferredFrameRateRange` from `60...120 Hz` down to `30...60 Hz`.
-- **Display Sleep / Hidden / Window Detach / Teardown:** cancels all active `CAAnimation`s immediately (`removeAllAnimations()`), suppresses new spatial animations while asleep or inactive, and leaves exact model-layer targets intact.
+- **Interruption verification:** samples the moving `cadence.pill` `presentation()` position immediately before the interrupting action, isolates strictly new `cadence.pill` `position.x` `CASpringAnimation` events, and verifies that the replacement spring starts near live presentation (away from the stale model) toward the requested destination.
+- **Display Sleep / Hidden / Window Detach / Mounted Teardown:** cancels all active `CAAnimation`s immediately (`removeAllAnimations()`), suppresses new spatial animations while asleep or inactive, and verifies cleanup via direct strong host references on both window detach and mounted `deactivate()`.
 
 ## Edit, Rebuild, and Rerun Workflow
 
@@ -113,14 +115,19 @@ otool -L "$BIN_DIR/FocusPulseHarness"
 
 - **Scoped tests (`swift test --filter FocusPulseTests`):**
   - `FocusPulseTests`: initial snapshot ingestion, live push updates via `MacHooSignal`, Low Power auto-pause, action feedback, compact Dynamic Island camera-keepout assertion (`MacHooSnapshotRenderer.assertCameraKeepoutClearance`), and teardown cancellation (`listenerCount == 0` on all 4 signals + zero post-teardown deliveries + stay-awake release).
-  - `FocusPulseSettingsTests`: field & cross-field validation (`sessionLabel`, `targetMinutes`, `cooldownMinutes < targetMinutes`, 6-digit `accentHex`), storage protection on rejected drafts, `PluginBackupSchema` parity, corruption recovery, native `SettingsPage.makeView()`, and state restoration across `disable`/`enable` and `PluginTestHarness.hotSwap`.
+  - `FocusPulseSettingsTests`: field & cross-field validation (`sessionLabel`, `targetMinutes`, `cooldownMinutes < targetMinutes`, 6-digit `accentHex`), storage protection on rejected drafts, disabled/write-failure handling for Apply and Reset without losing user drafts, `PluginBackupSchema` parity, corruption recovery, native `SettingsPage.makeView()`, and state restoration across `disable`/`enable` and `PluginTestHarness.hotSwap`.
   - `FocusPulseHarnessContractTests`: simulated permission denial (`.denied`), transient capability errors (`.error`), recovery via `"recover"`, and single-SDK runtime identity verification.
-  - `FocusPulseMotionTests`: `CASpringAnimation` / `CAKeyframeAnimation` / `CABasicAnimation` factory contracts, live `CALayer` / `CAShapeLayer` key attachment, explicit cancellation, Reduce Motion, Low Power Mode 60 Hz clamping, Display Sleep, and window-detach cleanup.
-- **Cross-restart state restoration:** passing `--state-file <path>` to `FocusPulseHarness` backs `PluginStorage` with `HarnessFilePluginStorage`; running `--verify` twice against the same file verifies `settingsAndRestoration.crossRestartStateRestored == true`.
+  - `FocusPulseMotionTests`: `CASpringAnimation` / `CAKeyframeAnimation` / `CABasicAnimation` factory contracts, live `CALayer` / `CAShapeLayer` key attachment, mid-flight Reduce Motion spatial cancellation without a prior cancel, Low Power Mode 60 Hz clamping, Display Sleep, explicit cancellation, and direct-reference window-detach cleanup.
+  - `FocusPulseLifecycleRegressionTests`: suspended stay-awake acquisition compensated against its original provider on deactivation, FIFO serialization preventing stale cleanup from releasing a newer session's assertion, denied stay-awake rejection across hot swap and re-enable, and disabled Settings Apply rejection.
+  - `FocusPulseVerificationTests`: negative controls for missing `runtimeSnapshot` with intact preferences, per-signal delivery measurement and dropped-callback detection, strict `FocusPulseMotionEvaluator.evaluatePillInterruption` checks, and separate mounted `deactivate()` vs. direct-reference window detach verification.
+- **Cross-restart state restoration & negative control:** `./scripts/verify.sh` runs three passes validated by `scripts/verify_reports.py`:
+  1. Cold start (`report_cold.json`) with clean storage (`restoredSettingsFromStorage == false`, `restoredSessionSnapshot == false`, `preActionSnapshot.pulseCount == 0`).
+  2. Warm restart (`report_restart.json`) with `--expect-restored-from report_cold.json`, asserting `preActionSnapshot` matches Pass 1's `savedSessionAtTeardown` (`pulseCount`, `phase`, `cadence`, and settings) before any new action runs.
+  3. Missing-snapshot negative control (`report_missing_snapshot.json`): copies `harness_state.json`, removes only `runtimeSnapshot` while keeping stored preferences intact, and asserts `FocusPulseHarness` exits non-zero with `overallPassed == false`, `missingSessionSnapshotDetected == true`, `crossRestartStateRestored == false`, and `preActionSnapshot.pulseCount == 0`.
 
 ## Evidence Boundaries (Simulated vs. Live Host)
 
-Every `HarnessVerificationReport` (`schemaVersion: 2`) explicitly tags its evidence tiers:
+Every `HarnessVerificationReport` (`schemaVersion: 3`) explicitly tags its evidence tiers:
 - **Deterministic unit tests (`swift test`):** in-process `MockHostCapabilities` + `PluginTestHarness` + AppKit `CALayer` tests.
 - **Offscreen native fixtures (`category: "offscreen_fixture"`):** 2× Retina `NSHostingView` captures of `FocusPulseExtension` views inside `HarnessShellChromeView` and `SettingsPage`, with `MacHooSnapshotRenderer.isCameraKeepoutClear` verified on clean Dynamic Island renders.
 - **Live visible-window Core Animation runtime (`category: "live_window_runtime"`):** non-activating `NSPanel` visible in WindowServer sampling real `CALayer.presentation()` interpolation, mid-flight retargeting, cancellation, Low Power clamping, Display Sleep, Reduce Motion, and teardown cleanup.

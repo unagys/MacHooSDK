@@ -224,8 +224,11 @@ public struct CoreAnimationRuntimeEvidence: Sendable, Hashable, Codable {
     /// Proves that `presentation()` values actually changed to strictly intermediate values mid-flight.
     public let presentationMovedMidFlight: Bool
 
-    /// Proves that a mid-flight interruption retargeted from the live `presentation()` value.
+    /// Proves that a mid-flight interruption retargeted the cadence pill from its live `presentation()` value.
     public let interruptionRetargetedFromPresentation: Bool
+
+    /// Structured cadence-pill-only interruption verdict excluding unrelated layers and stale model starts.
+    public let pillInterruptionVerdict: FocusPulsePillInterruptionVerdict
 
     /// Proves that explicit cancellation removed all animation keys while keeping exact model values.
     public let explicitCancelClearedKeysAndPreservedModel: Bool
@@ -240,13 +243,37 @@ public struct CoreAnimationRuntimeEvidence: Sendable, Hashable, Codable {
     /// Proves that display sleep cancelled active animations and suppressed new spatial animations.
     public let displaySleepSuppressedAnimations: Bool
 
-    /// Proves that Reduce Motion suppressed all spatial keys while landing on exact model values.
+    /// Proves that Reduce Motion cancelled running spatial keys mid-flight and suppressed new spatial keys.
     public let reducedMotionSuppressedSpatialKeys: Bool
 
     /// Proves that settled layers ended with zero active keys and exact target model values.
     public let settledFinalModelExact: Bool
 
-    /// Proves that window detach and plugin deactivation cleared all layer animations.
+    /// Number of retained layer hosts queried directly across window detach.
+    public let detachHostsSampledCount: Int
+
+    /// Active CA animation keys observed immediately before window detach.
+    public let activeKeysBeforeDetach: Int
+
+    /// Active CA animation keys queried directly on retained hosts after window detach.
+    public let activeKeysAfterDetachDirect: Int
+
+    /// Proves that window detach cleared active animations on direct strong host references.
+    public let detachClearedAnimations: Bool
+
+    /// Number of retained layer hosts queried directly across mounted plugin deactivation.
+    public let mountedDeactivateHostsSampledCount: Int
+
+    /// Active CA animation keys observed immediately before mounted plugin deactivation.
+    public let activeKeysBeforeMountedDeactivate: Int
+
+    /// Active CA animation keys queried directly on retained hosts while still mounted after deactivation.
+    public let activeKeysAfterMountedDeactivateDirect: Int
+
+    /// Proves that plugin `deactivate()` cleared animations while the views remained attached to a window.
+    public let mountedDeactivateClearedAnimations: Bool
+
+    /// Proves that both window detach and mounted plugin deactivation cleared all layer animations.
     public let teardownClearedAnimations: Bool
 
     /// Explicit runtime limitations or environmental caveats observed during execution.
@@ -261,7 +288,7 @@ public struct CoreAnimationRuntimeEvidence: Sendable, Hashable, Codable {
         observedAnimationKeys: [String],
         presentationSamples: [LivePresentationSample],
         presentationMovedMidFlight: Bool,
-        interruptionRetargetedFromPresentation: Bool,
+        pillInterruptionVerdict: FocusPulsePillInterruptionVerdict,
         explicitCancelClearedKeysAndPreservedModel: Bool,
         lowPowerModeClampedMaxFPS: Bool,
         normalPowerMaxFPS: Int?,
@@ -269,7 +296,14 @@ public struct CoreAnimationRuntimeEvidence: Sendable, Hashable, Codable {
         displaySleepSuppressedAnimations: Bool,
         reducedMotionSuppressedSpatialKeys: Bool,
         settledFinalModelExact: Bool,
-        teardownClearedAnimations: Bool,
+        detachHostsSampledCount: Int,
+        activeKeysBeforeDetach: Int,
+        activeKeysAfterDetachDirect: Int,
+        detachClearedAnimations: Bool,
+        mountedDeactivateHostsSampledCount: Int,
+        activeKeysBeforeMountedDeactivate: Int,
+        activeKeysAfterMountedDeactivateDirect: Int,
+        mountedDeactivateClearedAnimations: Bool,
         limitations: [String]
     ) {
 
@@ -277,7 +311,8 @@ public struct CoreAnimationRuntimeEvidence: Sendable, Hashable, Codable {
         self.observedAnimationKeys                      = observedAnimationKeys
         self.presentationSamples                        = presentationSamples
         self.presentationMovedMidFlight                 = presentationMovedMidFlight
-        self.interruptionRetargetedFromPresentation     = interruptionRetargetedFromPresentation
+        self.pillInterruptionVerdict                    = pillInterruptionVerdict
+        self.interruptionRetargetedFromPresentation     = pillInterruptionVerdict.passed
         self.explicitCancelClearedKeysAndPreservedModel = explicitCancelClearedKeysAndPreservedModel
         self.lowPowerModeClampedMaxFPS                  = lowPowerModeClampedMaxFPS
         self.normalPowerMaxFPS                          = normalPowerMaxFPS
@@ -285,18 +320,27 @@ public struct CoreAnimationRuntimeEvidence: Sendable, Hashable, Codable {
         self.displaySleepSuppressedAnimations           = displaySleepSuppressedAnimations
         self.reducedMotionSuppressedSpatialKeys         = reducedMotionSuppressedSpatialKeys
         self.settledFinalModelExact                     = settledFinalModelExact
-        self.teardownClearedAnimations                  = teardownClearedAnimations
+        self.detachHostsSampledCount                    = detachHostsSampledCount
+        self.activeKeysBeforeDetach                     = activeKeysBeforeDetach
+        self.activeKeysAfterDetachDirect                = activeKeysAfterDetachDirect
+        self.detachClearedAnimations                    = detachClearedAnimations
+        self.mountedDeactivateHostsSampledCount         = mountedDeactivateHostsSampledCount
+        self.activeKeysBeforeMountedDeactivate          = activeKeysBeforeMountedDeactivate
+        self.activeKeysAfterMountedDeactivateDirect     = activeKeysAfterMountedDeactivateDirect
+        self.mountedDeactivateClearedAnimations         = mountedDeactivateClearedAnimations
+        self.teardownClearedAnimations                  = detachClearedAnimations && mountedDeactivateClearedAnimations
         self.limitations                                = limitations
         self.allChecksPassed                            = windowWasVisible
             && !observedAnimationKeys.isEmpty
             && presentationMovedMidFlight
-            && interruptionRetargetedFromPresentation
+            && pillInterruptionVerdict.passed
             && explicitCancelClearedKeysAndPreservedModel
             && lowPowerModeClampedMaxFPS
             && displaySleepSuppressedAnimations
             && reducedMotionSuppressedSpatialKeys
             && settledFinalModelExact
-            && teardownClearedAnimations
+            && detachClearedAnimations
+            && mountedDeactivateClearedAnimations
 
     }
 
@@ -545,15 +589,15 @@ public enum HarnessNativeCapture {
             )
         )
 
-        pumpRunLoop(seconds: 0.070, hosting: hosting)
+        pumpRunLoop(seconds: 0.045, hosting: hosting)
         let mid2 = controller.plugin.state.motionInspector.captureAllSnapshots()
-        samples.append(LivePresentationSample(elapsedMilliseconds: 115, layers: mid2))
+        samples.append(LivePresentationSample(elapsedMilliseconds: 90, layers: mid2))
 
         let targetDeepX      = mid1.first(where: { $0.layerName == "cadence.pill" })?.modelValue ?? startCalmX
         let targetDeepStroke = mid1.first(where: { $0.layerName == "ring.progress" })?.modelValue ?? startStroke
 
-        let mid1PillPres = mid1.first(where: { $0.layerName == "cadence.pill" })?.presentationValue
-        let mid2PillPres = mid2.first(where: { $0.layerName == "cadence.pill" })?.presentationValue
+        let mid1PillPres   = mid1.first(where: { $0.layerName == "cadence.pill" })?.presentationValue
+        let mid2PillPres   = mid2.first(where: { $0.layerName == "cadence.pill" })?.presentationValue
         let mid1StrokePres = mid1.first(where: { $0.layerName == "ring.progress" })?.presentationValue
         let mid2StrokePres = mid2.first(where: { $0.layerName == "ring.progress" })?.presentationValue
 
@@ -571,18 +615,40 @@ public enum HarnessNativeCapture {
         )
         let presentationMoved = pillMoved || strokeMoved
 
-        // 3. Mid-flight interruption: retarget Deep -> Calm while animations are still active!
+        // 3. Mid-flight interruption: capture live cadence.pill presentation immediately before the
+        //    second action, isolate strictly new events, and verify the replacement spring starts
+        //    at the live presentation position and targets Calm rather than the old Deep model.
+        let preInterruptSnapshots = controller.plugin.state.motionInspector.captureAllSnapshots()
+        let preInterruptPill      = preInterruptSnapshots.first(where: { $0.layerName == "cadence.pill" })
+        let preInterruptHasSpring = preInterruptPill?.activeAnimationKeys
+            .contains(FocusPulseAnimationKey.cadencePillPositionX) == true
+        let preInterruptPresX     = preInterruptHasSpring ? preInterruptPill?.presentationValue : nil
+        let interruptEventOffset  = controller.plugin.state.motionInspector.recordedEvents.count
+
         try await controller.sendAction("setCadence", parameters: ["cadence": FocusCadence.calm.rawValue])
         hosting.layoutSubtreeIfNeeded()
         CATransaction.flush()
         pumpRunLoop(seconds: 0.040, hosting: hosting)
 
-        let retargetEvents = controller.plugin.state.motionInspector.recordedEvents
-        let interruptionRetargeted = retargetEvents.contains { $0.retargetedFromPresentation }
+        let newInterruptEvents = Array(
+            controller.plugin.state.motionInspector.recordedEvents.dropFirst(interruptEventOffset)
+        )
+        let pillVerdict = FocusPulseMotionEvaluator.evaluatePillInterruption(
+            newEvents: newInterruptEvents,
+            preInterruptPresentationX: preInterruptPresX,
+            oldModelTargetX: targetDeepX,
+            requestedDestinationX: startCalmX
+        )
+
+        if !pillVerdict.passed, let reason = pillVerdict.failureReason {
+
+            limitations.append("Pill interruption check failed: \(reason)")
+
+        }
 
         samples.append(
             LivePresentationSample(
-                elapsedMilliseconds: 155,
+                elapsedMilliseconds: 135,
                 layers: controller.plugin.state.motionInspector.captureAllSnapshots()
             )
         )
@@ -679,11 +745,39 @@ public enum HarnessNativeCapture {
         controller.pushDisplaySleep(false)
         pumpRunLoop(seconds: 0.03, hosting: hosting)
 
-        // 8. Reduce Motion check: suppresses all spatial CA keys and uses opacity crossfade only.
+        // 8. Reduce Motion check: first flip Reduce Motion mid-flight with NO preceding cancel or
+        //    target change and verify all spatial keys stop immediately while preserving final models,
+        //    then verify subsequent actions suppress spatial keys and use opacity crossfade only.
+        try await controller.sendAction("setCadence", parameters: ["cadence": FocusCadence.calm.rawValue])
+        hosting.layoutSubtreeIfNeeded()
+        CATransaction.flush()
+        pumpRunLoop(seconds: 0.025, hosting: hosting)
+
+        try await controller.sendAction("setCadence", parameters: ["cadence": FocusCadence.deep.rawValue])
+        try await controller.sendAction("pulse")
+        hosting.layoutSubtreeIfNeeded()
+        CATransaction.flush()
+        pumpRunLoop(seconds: 0.025, hosting: hosting)
+
+        let beforeMidFlightRM      = controller.plugin.state.motionInspector.captureAllSnapshots()
+        let activeSpatialBeforeRM  = beforeMidFlightRM.flatMap(\.activeAnimationKeys)
+            .filter { FocusPulseAnimationKey.spatialKeys.contains($0) }
+            .count
+
         controller.plugin.state.motionInspector.resetEvents()
         controller.prefersReducedMotion = true
         pumpRunLoop(seconds: 0.04, hosting: hosting)
 
+        let afterMidFlightRM       = controller.plugin.state.motionInspector.captureAllSnapshots()
+        let remainingSpatialOnRM   = afterMidFlightRM.flatMap(\.activeAnimationKeys)
+            .filter { FocusPulseAnimationKey.spatialKeys.contains($0) }
+            .count
+        let midFlightRMModelStroke = afterMidFlightRM.first(where: { $0.layerName == "ring.progress" })?.modelValue ?? -1
+        let midFlightRMPassed      = activeSpatialBeforeRM > 0
+            && remainingSpatialOnRM == 0
+            && abs(midFlightRMModelStroke - controller.plugin.state.visualProgress) < 0.005
+
+        controller.plugin.state.motionInspector.resetEvents()
         try await controller.sendAction("setCadence", parameters: ["cadence": FocusCadence.calm.rawValue])
         try await controller.sendAction("pulse")
         hosting.layoutSubtreeIfNeeded()
@@ -695,22 +789,109 @@ public enum HarnessNativeCapture {
         let emittedSpatialKeys  = reducedEvents.contains { FocusPulseAnimationKey.spatialKeys.contains($0.animationKey) }
         let emittedOpacityFade  = reducedEvents.contains { $0.animationKey == FocusPulseAnimationKey.reducedMotionOpacity }
         let reducedStrokeModel  = reducedSnapshots.first(where: { $0.layerName == "ring.progress" })?.modelValue ?? -1
-        let reducedMotionPassed = !emittedSpatialKeys
+        let reducedMotionPassed = midFlightRMPassed
+            && !emittedSpatialKeys
             && emittedOpacityFade
             && abs(reducedStrokeModel - controller.plugin.state.visualProgress) < 0.005
 
-        // Restore normal motion preference for subsequent fixtures.
+        // Restore normal motion preference and start fresh animations before testing direct detach cleanup.
         controller.prefersReducedMotion = false
         pumpRunLoop(seconds: 0.03, hosting: hosting)
 
-        // 9. Window detach & teardown animation cleanup check.
+        // 9a. Window detach cleanup: retain strong references to all mounted layer hosts, require
+        //     active keys immediately before detach, then query those views directly after detach.
+        try await controller.sendAction("setCadence", parameters: ["cadence": FocusCadence.deep.rawValue])
+        try await controller.sendAction("pulse")
+        hosting.layoutSubtreeIfNeeded()
+        CATransaction.flush()
+        pumpRunLoop(seconds: 0.025, hosting: hosting)
+
+        let retainedHostsBeforeDetach = controller.plugin.state.motionInspector.mountedHosts()
+        let activeKeysBeforeDetach    = retainedHostsBeforeDetach
+            .flatMap { $0.captureLayerSnapshots() }
+            .reduce(0) { $0 + $1.activeAnimationKeys.count }
+
         panel.orderOut(nil)
         panel.contentView = nil
         panel.close()
         CATransaction.flush()
 
-        let activeAfterDetach = controller.plugin.state.motionInspector.totalActiveAnimationCount
-        let teardownCleared   = activeAfterDetach == 0
+        let activeKeysAfterDetachDirect = retainedHostsBeforeDetach
+            .flatMap { $0.captureLayerSnapshots() }
+            .reduce(0) { $0 + $1.activeAnimationKeys.count }
+        let detachCleared = !retainedHostsBeforeDetach.isEmpty
+            && activeKeysBeforeDetach > 0
+            && activeKeysAfterDetachDirect == 0
+
+        // 9b. Plugin teardown cleanup while views remain mounted in a visible window: pin the
+        //     extension's expanded surface so SwiftUI does not unmount on activity removal, prove
+        //     active keys exist, call `deactivateExtension()`, and query retained hosts directly.
+        let mountedController = HarnessHostController(surfaceKind: .dynamicIsland)
+        try await mountedController.activateExtension()
+        try await mountedController.sendAction("setCadence", parameters: ["cadence": FocusCadence.calm.rawValue])
+
+        let pinnedExpandedView = mountedController.activeActivity?.expanded?.makeView()
+            ?? AnyView(EmptyView())
+        let mountedHosting = NSHostingView(
+            rootView: HarnessShellChromeView(
+                surfaceKind: .dynamicIsland,
+                tier: .expanded,
+                showGeometryGuide: true,
+                prefersReducedMotion: false,
+                isLowPowerMode: false
+            ) {
+                pinnedExpandedView
+            }
+        )
+        mountedHosting.frame      = NSRect(origin: .zero, size: size)
+        mountedHosting.wantsLayer = true
+        mountedHosting.appearance = NSAppearance(named: .darkAqua)
+
+        let mountedPanel = NSPanel(
+            contentRect: NSRect(origin: panelOrigin, size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        mountedPanel.isReleasedWhenClosed = false
+        mountedPanel.appearance           = NSAppearance(named: .darkAqua)
+        mountedPanel.isOpaque             = false
+        mountedPanel.backgroundColor      = .clear
+        mountedPanel.hasShadow            = true
+        mountedPanel.level                = .floating
+        mountedPanel.ignoresMouseEvents   = true
+        mountedPanel.contentView          = mountedHosting
+        mountedPanel.orderFrontRegardless()
+        pumpRunLoop(seconds: 0.06, hosting: mountedHosting)
+
+        try await mountedController.sendAction("setCadence", parameters: ["cadence": FocusCadence.deep.rawValue])
+        try await mountedController.sendAction("pulse")
+        mountedHosting.layoutSubtreeIfNeeded()
+        CATransaction.flush()
+        pumpRunLoop(seconds: 0.025, hosting: mountedHosting)
+
+        let retainedMountedHosts              = mountedController.plugin.state.motionInspector.mountedHosts()
+        let activeKeysBeforeMountedDeactivate = retainedMountedHosts
+            .flatMap { $0.captureLayerSnapshots() }
+            .reduce(0) { $0 + $1.activeAnimationKeys.count }
+
+        try await mountedController.deactivateExtension()
+        CATransaction.flush()
+
+        let stillMountedInWindow                   = mountedHosting.window === mountedPanel
+            && !mountedController.plugin.state.motionInspector.mountedHosts().isEmpty
+        let activeKeysAfterMountedDeactivateDirect = retainedMountedHosts
+            .flatMap { $0.captureLayerSnapshots() }
+            .reduce(0) { $0 + $1.activeAnimationKeys.count }
+        let mountedDeactivateCleared = stillMountedInWindow
+            && !retainedMountedHosts.isEmpty
+            && activeKeysBeforeMountedDeactivate > 0
+            && activeKeysAfterMountedDeactivateDirect == 0
+
+        mountedPanel.orderOut(nil)
+        mountedPanel.contentView = nil
+        mountedPanel.close()
+        await mountedController.tearDown()
 
         if !presentationMoved {
 
@@ -723,7 +904,7 @@ public enum HarnessNativeCapture {
             observedAnimationKeys: observedKeysSet.sorted(),
             presentationSamples: samples,
             presentationMovedMidFlight: presentationMoved,
-            interruptionRetargetedFromPresentation: interruptionRetargeted,
+            pillInterruptionVerdict: pillVerdict,
             explicitCancelClearedKeysAndPreservedModel: cancelPassed,
             lowPowerModeClampedMaxFPS: lowPowerClamped,
             normalPowerMaxFPS: normalMaxFPS,
@@ -731,7 +912,14 @@ public enum HarnessNativeCapture {
             displaySleepSuppressedAnimations: displaySleepSuppressed,
             reducedMotionSuppressedSpatialKeys: reducedMotionPassed,
             settledFinalModelExact: settledExact,
-            teardownClearedAnimations: teardownCleared,
+            detachHostsSampledCount: retainedHostsBeforeDetach.count,
+            activeKeysBeforeDetach: activeKeysBeforeDetach,
+            activeKeysAfterDetachDirect: activeKeysAfterDetachDirect,
+            detachClearedAnimations: detachCleared,
+            mountedDeactivateHostsSampledCount: retainedMountedHosts.count,
+            activeKeysBeforeMountedDeactivate: activeKeysBeforeMountedDeactivate,
+            activeKeysAfterMountedDeactivateDirect: activeKeysAfterMountedDeactivateDirect,
+            mountedDeactivateClearedAnimations: mountedDeactivateCleared,
             limitations: limitations
         )
 

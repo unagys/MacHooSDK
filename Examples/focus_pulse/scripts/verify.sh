@@ -24,9 +24,10 @@ while [[ $# -gt 0 ]]; do
 Usage: ./scripts/verify.sh [--out <dir>] [--scratch-path <dir>]
 
 Builds FocusPulseExtension (dynamic library) and FocusPulseHarness (executable),
-inspects real Mach-O linkage, runs scoped tests, and runs two FocusPulseHarness
-verification passes (initial + cross-restart state restoration) with native PNG
-captures and machine-readable JSON reports.
+inspects real Mach-O linkage, runs scoped tests, and runs three FocusPulseHarness
+verification passes (cold start, warm cross-restart restoration checked against
+Pass 1's saved teardown snapshot, and a missing-runtimeSnapshot negative control)
+with native PNG captures and machine-readable JSON reports.
 EOF
             exit 0
             ;;
@@ -40,7 +41,7 @@ done
 if [[ -z "$OUT_DIR" ]]; then
     OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/focus-pulse-verify.XXXXXX")"
 fi
-mkdir -p "$OUT_DIR/shots" "$OUT_DIR/shots_restart"
+mkdir -p "$OUT_DIR/shots" "$OUT_DIR/shots_restart" "$OUT_DIR/shots_missing_snapshot"
 
 BUILD_ARGS=()
 if [[ -n "$SCRATCH_PATH" ]]; then
@@ -110,19 +111,37 @@ echo "==> Run FocusPulseHarness verification pass 2 (cross-restart state restora
 "$HARNESS_BIN" --verify \
     --shots "$OUT_DIR/shots_restart" \
     --report "$OUT_DIR/report_restart.json" \
-    --state-file "$STATE_FILE"
+    --state-file "$STATE_FILE" \
+    --expect-restored-from "$OUT_DIR/report_cold.json"
 
-python3 - "$OUT_DIR/report_restart.json" <<'PY'
+echo "==> Run FocusPulseHarness verification pass 3 (negative control: missing runtimeSnapshot)"
+MISSING_STATE_FILE="$OUT_DIR/harness_state_missing_snapshot.json"
+python3 - "$STATE_FILE" "$MISSING_STATE_FILE" <<'PY'
 import json, sys
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
-    report = json.load(fh)
-restored = report["settingsAndRestoration"]["crossRestartStateRestored"]
-single_sdk = report["linkage"]["singleSDKIdentityVerified"]
-ca_ok = report["coreAnimationRuntime"]["allChecksPassed"]
-passed = report["overallPassed"]
-print(f"Restart report summary: overallPassed={passed} singleSDK={single_sdk} caPassed={ca_ok} crossRestartRestored={restored}")
-if not (passed and restored and single_sdk and ca_ok):
+    envelope = json.load(fh)
+entries = envelope.get("entriesBase64", {})
+removed = entries.pop("runtimeSnapshot", None)
+if removed is None:
+    print("ERROR: expected runtimeSnapshot in state file before stripping", file=sys.stderr)
     sys.exit(1)
+with open(sys.argv[2], "w", encoding="utf-8") as fh:
+    json.dump(envelope, fh, indent=2, sort_keys=True)
 PY
+
+set +e
+"$HARNESS_BIN" --verify \
+    --shots "$OUT_DIR/shots_missing_snapshot" \
+    --report "$OUT_DIR/report_missing_snapshot.json" \
+    --state-file "$MISSING_STATE_FILE"
+MISSING_EXIT=$?
+set -e
+
+echo "==> Validate cold, restart, and missing-snapshot reports"
+python3 "$SCRIPT_DIR/verify_reports.py" \
+    --cold "$OUT_DIR/report_cold.json" \
+    --restart "$OUT_DIR/report_restart.json" \
+    --missing-snapshot "$OUT_DIR/report_missing_snapshot.json" \
+    --missing-snapshot-exit "$MISSING_EXIT"
 
 echo "==> Verification complete. Artifacts written to: $OUT_DIR"

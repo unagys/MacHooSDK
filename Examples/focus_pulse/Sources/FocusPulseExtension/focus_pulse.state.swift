@@ -224,6 +224,18 @@ public struct FocusServiceTelemetry: Sendable, Hashable, Codable {
     /// Counts live push updates delivered after initial snapshot ingestion.
     public var receivedUpdateCount: Int
 
+    /// Counts live Focus push deliveries observed by this subscriber.
+    public var focusUpdateCount: Int
+
+    /// Counts live Active App push deliveries observed by this subscriber.
+    public var activeAppUpdateCount: Int
+
+    /// Counts live Battery push deliveries observed by this subscriber.
+    public var batteryUpdateCount: Int
+
+    /// Counts live Display Sleep/Wake push deliveries observed by this subscriber.
+    public var displaySleepUpdateCount: Int
+
     /// Creates a telemetry snapshot initialized to safe defaults.
     public init(
         hasInitialSnapshot: Bool = false,
@@ -237,21 +249,29 @@ public struct FocusServiceTelemetry: Sendable, Hashable, Codable {
         isLowPowerMode: Bool = false,
         isDisplayAsleep: Bool = false,
         stayAwakeActive: Bool = false,
-        receivedUpdateCount: Int = 0
+        receivedUpdateCount: Int = 0,
+        focusUpdateCount: Int = 0,
+        activeAppUpdateCount: Int = 0,
+        batteryUpdateCount: Int = 0,
+        displaySleepUpdateCount: Int = 0
     ) {
 
-        self.hasInitialSnapshot  = hasInitialSnapshot
-        self.focusActive         = focusActive
-        self.focusName           = focusName
-        self.focusSymbolName     = focusSymbolName
-        self.activeAppName       = activeAppName
-        self.activeAppBundleID   = activeAppBundleID
-        self.batteryPercentage   = batteryPercentage
-        self.isCharging          = isCharging
-        self.isLowPowerMode      = isLowPowerMode
-        self.isDisplayAsleep     = isDisplayAsleep
-        self.stayAwakeActive     = stayAwakeActive
-        self.receivedUpdateCount = receivedUpdateCount
+        self.hasInitialSnapshot      = hasInitialSnapshot
+        self.focusActive             = focusActive
+        self.focusName               = focusName
+        self.focusSymbolName         = focusSymbolName
+        self.activeAppName           = activeAppName
+        self.activeAppBundleID       = activeAppBundleID
+        self.batteryPercentage       = batteryPercentage
+        self.isCharging              = isCharging
+        self.isLowPowerMode          = isLowPowerMode
+        self.isDisplayAsleep         = isDisplayAsleep
+        self.stayAwakeActive         = stayAwakeActive
+        self.receivedUpdateCount     = receivedUpdateCount
+        self.focusUpdateCount        = focusUpdateCount
+        self.activeAppUpdateCount    = activeAppUpdateCount
+        self.batteryUpdateCount      = batteryUpdateCount
+        self.displaySleepUpdateCount = displaySleepUpdateCount
 
     }
 
@@ -337,7 +357,16 @@ public final class FocusPulseState {
     /// Most recent validation issues raised by a rejected settings update, if any.
     public var lastValidationIssues: [FocusPulseValidationIssue] = []
 
-    /// Indicates whether the current session restored persisted or reload state.
+    /// Indicates whether an active host storage context is currently bound for durable writes.
+    public var isStorageBound: Bool = false
+
+    /// Indicates whether persisted preferences were restored from `PluginStorage` on activation.
+    public var didRestoreSettings: Bool = false
+
+    /// Indicates whether an explicit `FocusPulseReloadSnapshot` was restored on activation or reload.
+    public var didRestoreSessionSnapshot: Bool = false
+
+    /// Indicates whether the current session restored persisted settings or a session snapshot.
     public var didRestoreState: Bool = false
 
     /// Number of currently active `MacHooSubscription` connections owned by the service client.
@@ -435,10 +464,11 @@ public final class FocusPulseState {
     /// - Parameter snapshot: Validated reload snapshot captured from a prior session.
     public func applyReloadSnapshot(_ snapshot: FocusPulseReloadSnapshot) {
 
-        phase           = snapshot.phase
-        selectedCadence = snapshot.cadence
-        pulseCount      = max(0, snapshot.pulseCount)
-        didRestoreState = true
+        phase                     = snapshot.phase
+        selectedCadence           = snapshot.cadence
+        pulseCount                = max(0, snapshot.pulseCount)
+        didRestoreSessionSnapshot = true
+        didRestoreState           = true
 
     }
 

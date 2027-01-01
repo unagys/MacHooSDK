@@ -382,6 +382,15 @@ public final class FocusPulseMotionInspector {
 
     // MARK: - Live Queries & Teardown
 
+    /// Returns strong references to every currently mounted Core Animation layer host so tests and
+    /// runtime probes can inspect layers directly even after detach unregisters them.
+    public func mountedHosts() -> [any FocusPulseAnimatableLayerHost] {
+
+        pruneDeadHosts()
+        return hosts.compactMap(\.value)
+
+    }
+
     /// Returns snapshots across every currently mounted Core Animation host.
     public func captureAllSnapshots() -> [FocusPulseLayerSnapshot] {
 
@@ -412,6 +421,171 @@ public final class FocusPulseMotionInspector {
     private func pruneDeadHosts() {
 
         hosts.removeAll { $0.value == nil }
+
+    }
+
+}
+
+// MARK: - Pill Interruption Verdict Evaluator
+
+/// Structured result verifying that a cadence-pill interruption retargeted its own `position.x`
+/// `CASpringAnimation` from the live moving presentation position toward the requested destination.
+public struct FocusPulsePillInterruptionVerdict: Sendable, Hashable, Codable {
+
+    /// Indicates whether all pill-specific interruption invariants passed.
+    public let passed: Bool
+
+    /// Presentation X sampled immediately before triggering the interrupting action.
+    public let preInterruptPresentationX: Double?
+
+    /// Actual `fromValue` passed into the replacement `cadence.pill` `CASpringAnimation`.
+    public let replacementFromX: Double?
+
+    /// Actual `toValue` passed into the replacement `cadence.pill` `CASpringAnimation`.
+    public let replacementToX: Double?
+
+    /// Requested destination X for the interrupting cadence segment.
+    public let requestedDestinationX: Double
+
+    /// Human-readable reason explaining failure when `passed == false`, or `nil` when passing.
+    public let failureReason: String?
+
+    /// Creates a pill interruption verdict.
+    public init(
+        passed: Bool,
+        preInterruptPresentationX: Double?,
+        replacementFromX: Double?,
+        replacementToX: Double?,
+        requestedDestinationX: Double,
+        failureReason: String?
+    ) {
+
+        self.passed                    = passed
+        self.preInterruptPresentationX = preInterruptPresentationX
+        self.replacementFromX          = replacementFromX
+        self.replacementToX            = replacementToX
+        self.requestedDestinationX     = requestedDestinationX
+        self.failureReason             = failureReason
+
+    }
+
+}
+
+/// Evaluates explicit Core Animation event streams without accepting unrelated layer events or
+/// springs restarted from stale model positions.
+public enum FocusPulseMotionEvaluator {
+
+    /// Verifies that `newEvents` recorded strictly after an interrupting cadence change contain a
+    /// `cadence.pill` `position.x` `CASpringAnimation` starting near `preInterruptPresentationX`
+    /// (and strictly away from `oldModelTargetX` and `requestedDestinationX`) and targeting `requestedDestinationX`.
+    public static func evaluatePillInterruption(
+        newEvents: [FocusPulseAnimationEvent],
+        preInterruptPresentationX: Double?,
+        oldModelTargetX: Double,
+        requestedDestinationX: Double,
+        presentationTolerance: Double = 35.0,
+        destinationTolerance: Double = 1.0,
+        modelSeparationThreshold: Double = 5.0
+    ) -> FocusPulsePillInterruptionVerdict {
+
+        guard let presX = preInterruptPresentationX else {
+
+            return FocusPulsePillInterruptionVerdict(
+                passed: false,
+                preInterruptPresentationX: nil,
+                replacementFromX: nil,
+                replacementToX: nil,
+                requestedDestinationX: requestedDestinationX,
+                failureReason: "Missing live pre-interrupt presentation X for cadence.pill."
+            )
+
+        }
+
+        let pillEvents = newEvents.filter {
+            $0.layerName == "cadence.pill"
+                && $0.animationKey == FocusPulseAnimationKey.cadencePillPositionX
+                && $0.keyPath == "position.x"
+                && $0.animationClass == "CASpringAnimation"
+        }
+
+        guard let pillEvent = pillEvents.last else {
+
+            return FocusPulsePillInterruptionVerdict(
+                passed: false,
+                preInterruptPresentationX: presX,
+                replacementFromX: nil,
+                replacementToX: nil,
+                requestedDestinationX: requestedDestinationX,
+                failureReason: "No new cadence.pill position.x CASpringAnimation was recorded after interruption."
+            )
+
+        }
+
+        guard pillEvent.retargetedFromPresentation else {
+
+            return FocusPulsePillInterruptionVerdict(
+                passed: false,
+                preInterruptPresentationX: presX,
+                replacementFromX: pillEvent.fromValue,
+                replacementToX: pillEvent.toValue,
+                requestedDestinationX: requestedDestinationX,
+                failureReason: "Replacement cadence.pill spring was not marked retargetedFromPresentation."
+            )
+
+        }
+
+        let awayFromOldModel   = abs(pillEvent.fromValue - oldModelTargetX) > modelSeparationThreshold
+        let awayFromDest       = abs(pillEvent.fromValue - requestedDestinationX) > modelSeparationThreshold
+        let nearPresentation   = abs(pillEvent.fromValue - presX) <= presentationTolerance
+        let matchesDestination = abs(pillEvent.toValue - requestedDestinationX) <= destinationTolerance
+
+        if !awayFromOldModel {
+
+            return FocusPulsePillInterruptionVerdict(
+                passed: false,
+                preInterruptPresentationX: presX,
+                replacementFromX: pillEvent.fromValue,
+                replacementToX: pillEvent.toValue,
+                requestedDestinationX: requestedDestinationX,
+                failureReason: "Replacement cadence.pill spring started at the old model position instead of live presentation."
+            )
+
+        }
+
+        if !awayFromDest || !nearPresentation {
+
+            return FocusPulsePillInterruptionVerdict(
+                passed: false,
+                preInterruptPresentationX: presX,
+                replacementFromX: pillEvent.fromValue,
+                replacementToX: pillEvent.toValue,
+                requestedDestinationX: requestedDestinationX,
+                failureReason: "Replacement cadence.pill start (\(pillEvent.fromValue)) diverged from pre-interrupt presentation (\(presX))."
+            )
+
+        }
+
+        if !matchesDestination {
+
+            return FocusPulsePillInterruptionVerdict(
+                passed: false,
+                preInterruptPresentationX: presX,
+                replacementFromX: pillEvent.fromValue,
+                replacementToX: pillEvent.toValue,
+                requestedDestinationX: requestedDestinationX,
+                failureReason: "Replacement cadence.pill target (\(pillEvent.toValue)) did not match requested destination (\(requestedDestinationX))."
+            )
+
+        }
+
+        return FocusPulsePillInterruptionVerdict(
+            passed: true,
+            preInterruptPresentationX: presX,
+            replacementFromX: pillEvent.fromValue,
+            replacementToX: pillEvent.toValue,
+            requestedDestinationX: requestedDestinationX,
+            failureReason: nil
+        )
 
     }
 
@@ -552,6 +726,12 @@ public final class FocusPulseRingLayerView: NSView, FocusPulseAnimatableLayerHos
 
             cancelAllAnimations()
 
+        } else if effectivePolicy.reducedMotion {
+
+            // Enabling Reduce Motion mid-flight must immediately cancel running spatial springs
+            // and keyframes even when progress and beatRevision remain unchanged.
+            cancelSpatialAnimations()
+
         }
 
         // First render commits exact model values with zero entrance animation so initial snapshots
@@ -649,6 +829,13 @@ public final class FocusPulseRingLayerView: NSView, FocusPulseAnimatableLayerHos
         progressLayer.removeAllAnimations()
         pulseLayer.removeAllAnimations()
         glyphLayer.removeAllAnimations()
+
+    }
+
+    private func cancelSpatialAnimations() {
+
+        progressLayer.removeAnimation(forKey: FocusPulseAnimationKey.ringStrokeEnd)
+        pulseLayer.removeAnimation(forKey: FocusPulseAnimationKey.ringBeatScale)
 
     }
 
@@ -1052,6 +1239,12 @@ public final class FocusPulseCadencePillLayerView: NSView, FocusPulseAnimatableL
 
             cancelAllAnimations()
 
+        } else if effectivePolicy.reducedMotion {
+
+            // Enabling Reduce Motion mid-flight must immediately cancel running spatial springs
+            // and keyframes even when progress and beatRevision remain unchanged.
+            cancelSpatialAnimations()
+
         }
 
         let selectionChanged = safeIndex != self.selectedIndex || safeCount != self.segmentCount
@@ -1099,6 +1292,13 @@ public final class FocusPulseCadencePillLayerView: NSView, FocusPulseAnimatableL
     public func cancelAllAnimations() {
 
         selectionLayer.removeAllAnimations()
+
+    }
+
+    private func cancelSpatialAnimations() {
+
+        selectionLayer.removeAnimation(forKey: FocusPulseAnimationKey.cadencePillPositionX)
+        selectionLayer.removeAnimation(forKey: FocusPulseAnimationKey.cadencePillWidth)
 
     }
 
@@ -1403,6 +1603,12 @@ public final class FocusPulseMeterBarLayerView: NSView, FocusPulseAnimatableLaye
 
             cancelAllAnimations()
 
+        } else if effectivePolicy.reducedMotion {
+
+            // Enabling Reduce Motion mid-flight must immediately cancel running spatial springs
+            // and keyframes even when progress and beatRevision remain unchanged.
+            cancelSpatialAnimations()
+
         }
 
         if !hasAppliedInitialState {
@@ -1454,6 +1660,12 @@ public final class FocusPulseMeterBarLayerView: NSView, FocusPulseAnimatableLaye
     public func cancelAllAnimations() {
 
         fillLayer.removeAllAnimations()
+
+    }
+
+    private func cancelSpatialAnimations() {
+
+        fillLayer.removeAnimation(forKey: FocusPulseAnimationKey.meterFillScaleX)
 
     }
 

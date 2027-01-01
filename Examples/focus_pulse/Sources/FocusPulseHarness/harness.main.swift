@@ -23,6 +23,7 @@ private struct HarnessCLIOptions {
         .appendingPathComponent("focus-pulse-shots", isDirectory: true)
     var reportURL: URL?
     var stateFileURL: URL?
+    var expectRestoredFromURL: URL?
 
     static func parse(arguments: [String]) -> HarnessCLIOptions {
 
@@ -60,6 +61,13 @@ private struct HarnessCLIOptions {
 
                     index += 1
                     options.stateFileURL = URL(fileURLWithPath: arguments[index], isDirectory: false)
+
+                }
+            case "--expect-restored-from":
+                if index + 1 < arguments.count {
+
+                    index += 1
+                    options.expectRestoredFromURL = URL(fileURLWithPath: arguments[index], isDirectory: false)
 
                 }
             default:
@@ -112,7 +120,7 @@ enum FocusPulseHarnessApp {
 
             Usage:
               FocusPulseHarness [--interactive] [--state-file <path>]
-              FocusPulseHarness --verify [--shots <dir>] [--report <json>] [--state-file <path>]
+              FocusPulseHarness --verify [--shots <dir>] [--report <json>] [--state-file <path>] [--expect-restored-from <prior-report.json>]
               FocusPulseHarness --print-identity
               FocusPulseHarness --help
             """
@@ -241,19 +249,86 @@ private final class HarnessVerificationCoordinator: NSObject, NSApplicationDeleg
             stateFileURL: options.stateFileURL
         )
 
-        // 1. Activate and verify initial snapshot ingestion + live signal listeners.
+        // 1. Activate and capture pre-action restoration snapshot + initial capability snapshots
+        //    before any action, settings mutation, recovery, or hot swap runs.
         try await controller.activateExtension()
-        let initialSnapshotOK    = controller.plugin.state.telemetry.hasInitialSnapshot
-            && controller.plugin.state.telemetry.focusActive
-            && controller.plugin.state.telemetry.activeAppName == "Xcode"
-            && controller.plugin.state.telemetry.batteryPercentage == 86
-        let activeListeners      = controller.signalListenerSnapshot()
-        let restoredAcrossLaunch = controller.plugin.state.didRestoreState
 
-        // 2. Push simulated live typed service updates (Focus, Active App, Battery).
+        let preActionSnapshot = Self.captureSessionSnapshot(from: controller.plugin.state)
+        let restoredSettings  = controller.plugin.state.didRestoreSettings
+        let restoredSession   = controller.plugin.state.didRestoreSessionSnapshot
+        let missingSnapshotWhileSettingsPresent = restoredSettings && !restoredSession
+
+        let expectedRestorationChecked: Bool
+        let sessionRestorationMatchesExpected: Bool
+        if let priorURL = options.expectRestoredFromURL {
+
+            let priorData   = try Data(contentsOf: priorURL)
+            let priorReport = try JSONDecoder().decode(HarnessVerificationReport.self, from: priorData)
+            let expected    = priorReport.settingsAndRestoration.savedSessionAtTeardown
+
+            expectedRestorationChecked        = true
+            sessionRestorationMatchesExpected = restoredSession
+                && expected.pulseCount > 0
+                && preActionSnapshot == expected
+
+        } else {
+
+            expectedRestorationChecked        = false
+            sessionRestorationMatchesExpected = false
+
+        }
+
+        let crossRestartRestored = expectedRestorationChecked
+            ? (restoredSession && sessionRestorationMatchesExpected)
+            : (restoredSession && preActionSnapshot.pulseCount > 0)
+
+        let initTelemetry       = controller.plugin.state.telemetry
+        let focusInitialOK      = initTelemetry.hasInitialSnapshot
+            && initTelemetry.focusActive
+            && initTelemetry.focusName == "Work"
+        let activeAppInitialOK  = initTelemetry.hasInitialSnapshot
+            && initTelemetry.activeAppName == "Xcode"
+            && initTelemetry.activeAppBundleID == "com.apple.dt.Xcode"
+        let batteryInitialOK    = initTelemetry.hasInitialSnapshot
+            && initTelemetry.batteryPercentage == 86
+            && initTelemetry.isCharging
+            && !initTelemetry.isLowPowerMode
+        let sleepInitialOK      = initTelemetry.hasInitialSnapshot
+            && !initTelemetry.isDisplayAsleep
+        let activeListeners     = controller.signalListenerSnapshot()
+
+        // 2. Push simulated live typed service updates and verify each observed counter & payload
+        //    immediately before any probe, recovery, or hot swap mutates or replaces state.
+        let baseFocusCount     = controller.plugin.state.telemetry.focusUpdateCount
         controller.pushFocus(isActive: true, name: "Writing", symbolName: "pencil.line")
+        let focusPushDelta     = controller.plugin.state.telemetry.focusUpdateCount - baseFocusCount
+        let focusValueMatched  = controller.plugin.state.telemetry.focusActive
+            && controller.plugin.state.telemetry.focusName == "Writing"
+            && controller.plugin.state.telemetry.focusSymbolName == "pencil.line"
+            && focusPushDelta == 1
+
+        let baseAppCount       = controller.plugin.state.telemetry.activeAppUpdateCount
         controller.pushActiveApp(bundleID: "com.apple.Terminal", name: "Terminal")
+        let appPushDelta       = controller.plugin.state.telemetry.activeAppUpdateCount - baseAppCount
+        let appValueMatched    = controller.plugin.state.telemetry.activeAppBundleID == "com.apple.Terminal"
+            && controller.plugin.state.telemetry.activeAppName == "Terminal"
+            && appPushDelta == 1
+
+        let baseBatteryCount   = controller.plugin.state.telemetry.batteryUpdateCount
         controller.pushBattery(percentage: 74, isCharging: false, isLowPowerMode: false)
+        let batteryPushDelta   = controller.plugin.state.telemetry.batteryUpdateCount - baseBatteryCount
+        let batteryValueMatched = controller.plugin.state.telemetry.batteryPercentage == 74
+            && !controller.plugin.state.telemetry.isCharging
+            && !controller.plugin.state.telemetry.isLowPowerMode
+            && batteryPushDelta == 1
+
+        let baseSleepCount     = controller.plugin.state.telemetry.displaySleepUpdateCount
+        controller.pushDisplaySleep(true)
+        let sleepOnObserved    = controller.plugin.state.telemetry.isDisplayAsleep
+        controller.pushDisplaySleep(false)
+        let sleepOffObserved   = !controller.plugin.state.telemetry.isDisplayAsleep
+        let sleepPushDelta     = controller.plugin.state.telemetry.displaySleepUpdateCount - baseSleepCount
+        let sleepValueMatched  = sleepOnObserved && sleepOffObserved && sleepPushDelta == 2
 
         // 3. Exercise validated Settings (invalid rejected without mutating storage, valid saved).
         let invalidDraft = FocusPulseSettings(
@@ -499,6 +574,13 @@ private final class HarnessVerificationCoordinator: NSObject, NSApplicationDeleg
         let transientErrorHandled = controller.plugin.state.phase == .error
             && controller.plugin.state.feedback.outcome == .failed
 
+        // Snapshot cumulative measured per-signal update counts right before `recover` reconnects
+        // `serviceClient` (which resets telemetry counters to a fresh initial snapshot).
+        let measuredFocusUpdates        = controller.plugin.state.telemetry.focusUpdateCount
+        let measuredActiveAppUpdates    = controller.plugin.state.telemetry.activeAppUpdateCount
+        let measuredBatteryUpdates      = controller.plugin.state.telemetry.batteryUpdateCount
+        let measuredDisplaySleepUpdates = controller.plugin.state.telemetry.displaySleepUpdateCount
+
         try await controller.sendAction("recover")
         try await controller.sendAction("toggleStayAwake")
         let recoveredOK = controller.plugin.state.phase == .pulsing
@@ -534,16 +616,27 @@ private final class HarnessVerificationCoordinator: NSObject, NSApplicationDeleg
 
         }
 
-        // 8. Hot-swap reload restoration check inside MacHooRegistry.
-        let pulsesBeforeSwap = controller.plugin.state.pulseCount
+        // 8. Verify hot-swap reload restoration inside MacHooRegistry.
+        let preSwapPlugin                = controller.plugin
+        let preSwapFocusCount            = preSwapPlugin.state.telemetry.focusUpdateCount
+        let preSwapActiveAppCount        = preSwapPlugin.state.telemetry.activeAppUpdateCount
+        let preSwapBatteryCount          = preSwapPlugin.state.telemetry.batteryUpdateCount
+        let preSwapDisplaySleepCount     = preSwapPlugin.state.telemetry.displaySleepUpdateCount
+
+        let pulsesBeforeSwap = preSwapPlugin.state.pulseCount
         let swapResult       = try await controller.hotSwapExtension()
         let hotSwapRestored  = swapResult.restoredState
             && controller.plugin.state.pulseCount == pulsesBeforeSwap
             && controller.plugin.state.settings.sessionLabel == "Sprint Block"
 
-        let totalUpdatesBeforeTeardown = controller.plugin.state.telemetry.receivedUpdateCount
+        let savedSessionAtTeardown = Self.captureSessionSnapshot(from: controller.plugin.state)
 
-        // 9. Teardown & post-teardown silence proof (zero zombie subscriptions or leaked assertions).
+        let preTeardownFocusCount        = controller.plugin.state.telemetry.focusUpdateCount
+        let preTeardownActiveAppCount    = controller.plugin.state.telemetry.activeAppUpdateCount
+        let preTeardownBatteryCount      = controller.plugin.state.telemetry.batteryUpdateCount
+        let preTeardownDisplaySleepCount = controller.plugin.state.telemetry.displaySleepUpdateCount
+
+        // 9. Teardown & per-signal post-teardown silence proof (checks both post-swap and pre-swap instances).
         try await controller.deactivateExtension()
         let afterTeardownListeners = controller.signalListenerSnapshot()
 
@@ -552,65 +645,98 @@ private final class HarnessVerificationCoordinator: NSObject, NSApplicationDeleg
         controller.pushBattery(percentage: 42, isCharging: false, isLowPowerMode: true)
         controller.pushDisplaySleep(true)
 
-        let postTeardownDeliveries = controller.plugin.state.telemetry.receivedUpdateCount - totalUpdatesBeforeTeardown
-        let stayAwakeReleased      = controller.capabilities.backing.activeAssertion == nil
+        let postTeardownFocus = (controller.plugin.state.telemetry.focusUpdateCount - preTeardownFocusCount)
+            + (preSwapPlugin.state.telemetry.focusUpdateCount - preSwapFocusCount)
+        let postTeardownActiveApp = (controller.plugin.state.telemetry.activeAppUpdateCount - preTeardownActiveAppCount)
+            + (preSwapPlugin.state.telemetry.activeAppUpdateCount - preSwapActiveAppCount)
+        let postTeardownBattery = (controller.plugin.state.telemetry.batteryUpdateCount - preTeardownBatteryCount)
+            + (preSwapPlugin.state.telemetry.batteryUpdateCount - preSwapBatteryCount)
+        let postTeardownDisplaySleep = (controller.plugin.state.telemetry.displaySleepUpdateCount - preTeardownDisplaySleepCount)
+            + (preSwapPlugin.state.telemetry.displaySleepUpdateCount - preSwapDisplaySleepCount)
+        let stayAwakeReleased = controller.capabilities.backing.activeAssertion == nil
         await controller.tearDown()
 
         let capabilityReports: [SimulatedCapabilityReport] = [
             SimulatedCapabilityReport(
                 capability: "focus",
                 simulated: true,
-                initialSnapshotDelivered: initialSnapshotOK,
-                liveUpdateCount: 1,
+                initialSnapshotDelivered: focusInitialOK,
+                observedValueMatched: focusValueMatched,
+                liveUpdateCount: measuredFocusUpdates,
                 listenerCountWhileActive: activeListeners.focus,
                 listenerCountAfterTeardown: afterTeardownListeners.focus,
-                postTeardownDeliveryCount: postTeardownDeliveries,
-                verified: initialSnapshotOK && activeListeners.focus == 1 && afterTeardownListeners.focus == 0 && postTeardownDeliveries == 0
+                postTeardownDeliveryCount: postTeardownFocus,
+                verified: focusInitialOK
+                    && focusValueMatched
+                    && measuredFocusUpdates >= 1
+                    && activeListeners.focus == 1
+                    && afterTeardownListeners.focus == 0
+                    && postTeardownFocus == 0
             ),
             SimulatedCapabilityReport(
                 capability: "activeApp",
                 simulated: true,
-                initialSnapshotDelivered: initialSnapshotOK,
-                liveUpdateCount: 1,
+                initialSnapshotDelivered: activeAppInitialOK,
+                observedValueMatched: appValueMatched,
+                liveUpdateCount: measuredActiveAppUpdates,
                 listenerCountWhileActive: activeListeners.activeApp,
                 listenerCountAfterTeardown: afterTeardownListeners.activeApp,
-                postTeardownDeliveryCount: postTeardownDeliveries,
-                verified: initialSnapshotOK && activeListeners.activeApp == 1 && afterTeardownListeners.activeApp == 0 && postTeardownDeliveries == 0
+                postTeardownDeliveryCount: postTeardownActiveApp,
+                verified: activeAppInitialOK
+                    && appValueMatched
+                    && measuredActiveAppUpdates >= 1
+                    && activeListeners.activeApp == 1
+                    && afterTeardownListeners.activeApp == 0
+                    && postTeardownActiveApp == 0
             ),
             SimulatedCapabilityReport(
                 capability: "system.battery",
                 simulated: true,
-                initialSnapshotDelivered: initialSnapshotOK,
-                liveUpdateCount: 2,
+                initialSnapshotDelivered: batteryInitialOK,
+                observedValueMatched: batteryValueMatched,
+                liveUpdateCount: measuredBatteryUpdates,
                 listenerCountWhileActive: activeListeners.systemBattery,
                 listenerCountAfterTeardown: afterTeardownListeners.systemBattery,
-                postTeardownDeliveryCount: postTeardownDeliveries,
-                verified: initialSnapshotOK && activeListeners.systemBattery == 1 && afterTeardownListeners.systemBattery == 0 && postTeardownDeliveries == 0
+                postTeardownDeliveryCount: postTeardownBattery,
+                verified: batteryInitialOK
+                    && batteryValueMatched
+                    && measuredBatteryUpdates >= 1
+                    && activeListeners.systemBattery == 1
+                    && afterTeardownListeners.systemBattery == 0
+                    && postTeardownBattery == 0
             ),
             SimulatedCapabilityReport(
                 capability: "system.displaySleep",
                 simulated: true,
-                initialSnapshotDelivered: true,
-                liveUpdateCount: 2,
+                initialSnapshotDelivered: sleepInitialOK,
+                observedValueMatched: sleepValueMatched,
+                liveUpdateCount: measuredDisplaySleepUpdates,
                 listenerCountWhileActive: activeListeners.displaySleep,
                 listenerCountAfterTeardown: afterTeardownListeners.displaySleep,
-                postTeardownDeliveryCount: postTeardownDeliveries,
-                verified: activeListeners.displaySleep == 1 && afterTeardownListeners.displaySleep == 0 && postTeardownDeliveries == 0
+                postTeardownDeliveryCount: postTeardownDisplaySleep,
+                verified: sleepInitialOK
+                    && sleepValueMatched
+                    && measuredDisplaySleepUpdates >= 2
+                    && activeListeners.displaySleep == 1
+                    && afterTeardownListeners.displaySleep == 0
+                    && postTeardownDisplaySleep == 0
             ),
             SimulatedCapabilityReport(
                 capability: "sleepAssertion",
                 simulated: true,
                 initialSnapshotDelivered: true,
+                observedValueMatched: recoveredOK && stayAwakeReleased,
                 liveUpdateCount: controller.capabilities.acquiredSleepAssertions.count,
                 listenerCountWhileActive: 0,
                 listenerCountAfterTeardown: 0,
                 postTeardownDeliveryCount: 0,
-                verified: recoveredOK && stayAwakeReleased
+                verified: recoveredOK && stayAwakeReleased && !controller.capabilities.acquiredSleepAssertions.isEmpty
             ),
             SimulatedCapabilityReport(
                 capability: "haptics",
                 simulated: true,
                 initialSnapshotDelivered: true,
+                observedValueMatched: !controller.capabilities.playedHaptics.isEmpty,
                 liveUpdateCount: controller.capabilities.playedHaptics.count,
                 listenerCountWhileActive: 0,
                 listenerCountAfterTeardown: 0,
@@ -625,8 +751,15 @@ private final class HarnessVerificationCoordinator: NSObject, NSApplicationDeleg
             validDraftSaved: validSaved,
             persistedKeysMatchBackupSchema: keysMatchSchema,
             hotSwapStateRestored: hotSwapRestored,
-            crossRestartStateRestored: restoredAcrossLaunch,
-            persistedPulseCountAfterRestore: controller.plugin.state.pulseCount
+            restoredSettingsFromStorage: restoredSettings,
+            restoredSessionSnapshot: restoredSession,
+            missingSessionSnapshotDetected: missingSnapshotWhileSettingsPresent,
+            expectedRestorationChecked: expectedRestorationChecked,
+            sessionRestorationMatchesExpected: sessionRestorationMatchesExpected,
+            crossRestartStateRestored: crossRestartRestored,
+            preActionSnapshot: preActionSnapshot,
+            savedSessionAtTeardown: savedSessionAtTeardown,
+            persistedPulseCountAfterRestore: preActionSnapshot.pulseCount
         )
 
         let permissionReport = PermissionsAndErrorsReport(
@@ -637,12 +770,17 @@ private final class HarnessVerificationCoordinator: NSObject, NSApplicationDeleg
         )
 
         let keepoutsAllClear = allCaptures.compactMap(\.cameraKeepoutClear).allSatisfy { $0 }
+        let restorationGatePassed = !settingsReport.missingSessionSnapshotDetected
+            && (!settingsReport.expectedRestorationChecked
+                || (settingsReport.sessionRestorationMatchesExpected && settingsReport.crossRestartStateRestored))
+
         let overallPassed = linkage.singleSDKIdentityVerified
             && capabilityReports.allSatisfy(\.verified)
             && settingsReport.invalidDraftRejected
             && settingsReport.validDraftSaved
             && settingsReport.persistedKeysMatchBackupSchema
             && settingsReport.hotSwapStateRestored
+            && restorationGatePassed
             && permissionReport.stayAwakePermissionDeniedHandled
             && permissionReport.transientServiceErrorHandled
             && permissionReport.recoveredAfterPermissionGrant
@@ -651,7 +789,7 @@ private final class HarnessVerificationCoordinator: NSObject, NSApplicationDeleg
             && !allCaptures.isEmpty
 
         return HarnessVerificationReport(
-            schemaVersion: 2,
+            schemaVersion: 3,
             executionMode: "simulated_standalone_harness",
             generatedAt: ISO8601DateFormatter().string(from: Date()),
             buildIdentity: buildIdentity,
@@ -668,6 +806,21 @@ private final class HarnessVerificationCoordinator: NSObject, NSApplicationDeleg
                 "Private host integration, Playground, dev bundle loading, and production runtime verification are out of scope for Phase 02."
             ],
             overallPassed: overallPassed
+        )
+
+    }
+
+    private static func captureSessionSnapshot(from state: FocusPulseState) -> HarnessSessionSnapshot {
+
+        let reload = state.makeReloadSnapshot()
+        return HarnessSessionSnapshot(
+            pulseCount: reload.pulseCount,
+            phase: reload.phase.rawValue,
+            cadence: reload.cadence.rawValue,
+            sessionLabel: state.settings.sessionLabel,
+            targetMinutes: state.settings.targetMinutes,
+            cooldownMinutes: state.settings.cooldownMinutes,
+            accentHex: state.settings.accentHex
         )
 
     }

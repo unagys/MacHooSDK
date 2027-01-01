@@ -377,13 +377,38 @@ public enum FocusPulseSettingsStore {
 
         let valid = try validated(candidate)
 
-        try storage.set(valid.sessionLabel, forKey: FocusPulseSettings.StorageKey.sessionLabel)
-        try storage.set(valid.targetMinutes, forKey: FocusPulseSettings.StorageKey.targetMinutes)
-        try storage.set(valid.cooldownMinutes, forKey: FocusPulseSettings.StorageKey.cooldownMinutes)
-        try storage.set(valid.cadence.rawValue, forKey: FocusPulseSettings.StorageKey.cadence)
-        try storage.set(valid.autoPauseOnLowPower, forKey: FocusPulseSettings.StorageKey.autoPauseOnLowPower)
-        try storage.set(valid.hapticsEnabled, forKey: FocusPulseSettings.StorageKey.hapticsEnabled)
-        try storage.set(valid.accentHex, forKey: FocusPulseSettings.StorageKey.accentHex)
+        let keys = [
+            FocusPulseSettings.StorageKey.sessionLabel,
+            FocusPulseSettings.StorageKey.targetMinutes,
+            FocusPulseSettings.StorageKey.cooldownMinutes,
+            FocusPulseSettings.StorageKey.cadence,
+            FocusPulseSettings.StorageKey.autoPauseOnLowPower,
+            FocusPulseSettings.StorageKey.hapticsEnabled,
+            FocusPulseSettings.StorageKey.accentHex
+        ]
+        let previousEntries = Dictionary(uniqueKeysWithValues: keys.map { ($0, storage.data(forKey: $0)) })
+
+        do {
+
+            try storage.set(valid.sessionLabel, forKey: FocusPulseSettings.StorageKey.sessionLabel)
+            try storage.set(valid.targetMinutes, forKey: FocusPulseSettings.StorageKey.targetMinutes)
+            try storage.set(valid.cooldownMinutes, forKey: FocusPulseSettings.StorageKey.cooldownMinutes)
+            try storage.set(valid.cadence.rawValue, forKey: FocusPulseSettings.StorageKey.cadence)
+            try storage.set(valid.autoPauseOnLowPower, forKey: FocusPulseSettings.StorageKey.autoPauseOnLowPower)
+            try storage.set(valid.hapticsEnabled, forKey: FocusPulseSettings.StorageKey.hapticsEnabled)
+            try storage.set(valid.accentHex, forKey: FocusPulseSettings.StorageKey.accentHex)
+
+        } catch {
+
+            // Best-effort rollback so a mid-batch storage failure never leaves half-written settings.
+            for key in keys {
+
+                try? storage.setData(previousEntries[key] ?? nil, forKey: key)
+
+            }
+            throw error
+
+        }
 
         return valid
 
@@ -420,7 +445,7 @@ public struct FocusPulseSettingsView: View {
 
     @Bindable private var state: FocusPulseState
     private let onApply: @MainActor (FocusPulseSettings) -> Result<FocusPulseSettings, FocusPulseSettingsValidationError>
-    private let onReset: @MainActor () -> FocusPulseSettings
+    private let onReset: @MainActor () -> Result<FocusPulseSettings, FocusPulseSettingsValidationError>
 
     @LocalState private var draft: FocusPulseSettings
     @LocalState private var statusMessage: String?
@@ -445,7 +470,7 @@ public struct FocusPulseSettingsView: View {
         state: FocusPulseState,
         initialDraft: FocusPulseSettings? = nil,
         onApply: @escaping @MainActor (FocusPulseSettings) -> Result<FocusPulseSettings, FocusPulseSettingsValidationError>,
-        onReset: @escaping @MainActor () -> FocusPulseSettings
+        onReset: @escaping @MainActor () -> Result<FocusPulseSettings, FocusPulseSettingsValidationError>
     ) {
 
         self.state   = state
@@ -556,6 +581,21 @@ public struct FocusPulseSettingsView: View {
 
             }
 
+            if !state.isStorageBound {
+
+                Section("Extension Inactive") {
+
+                    Label(
+                        "FocusPulse is disabled. Enable the extension to save or reset settings; your draft stays intact.",
+                        systemImage: "pause.circle"
+                    )
+                    .foregroundStyle(.orange)
+                    .font(.callout)
+
+                }
+
+            }
+
             if !liveIssues.isEmpty {
 
                 Section("Validation") {
@@ -577,13 +617,18 @@ public struct FocusPulseSettingsView: View {
                 HStack {
 
                     Button("Reset Defaults") {
-                        let restored = onReset()
-                        draft        = restored
-                        statusMessage = "Restored default settings."
+                        switch onReset() {
+                        case .success(let restored):
+                            draft         = restored
+                            statusMessage = "Restored default settings."
+                        case .failure(let error):
+                            statusMessage = error.localizedDescription
+                        }
                     }
+                    .disabled(!state.isStorageBound)
 
                     Button("Revert") {
-                        draft        = state.settings
+                        draft         = state.settings
                         statusMessage = "Reverted unsaved changes."
                     }
                     .disabled(!hasUnsavedChanges)
@@ -596,9 +641,15 @@ public struct FocusPulseSettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
-                    } else if state.didRestoreState {
+                    } else if state.didRestoreSessionSnapshot {
 
-                        Text("Restored from storage")
+                        Text("Restored session from storage")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                    } else if state.didRestoreSettings {
+
+                        Text("Loaded saved settings")
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
@@ -614,7 +665,7 @@ public struct FocusPulseSettingsView: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!liveIssues.isEmpty)
+                    .disabled(!liveIssues.isEmpty || !state.isStorageBound)
 
                 }
 
@@ -622,8 +673,8 @@ public struct FocusPulseSettingsView: View {
 
         }
         .formStyle(.grouped)
-        .onChange(of: state.settings) { _, updated in
-            if !hasUnsavedChanges {
+        .onChange(of: state.settings) { oldValue, updated in
+            if draft.normalized() == oldValue {
 
                 draft = updated
 

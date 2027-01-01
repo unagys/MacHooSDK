@@ -129,9 +129,171 @@ struct FocusPulseSettingsTests {
 
         try await harness.registry.enable(pluginID: manifest.id)
         #expect(replacement.state.settings == .default)
+        #expect(!replacement.state.didRestoreSessionSnapshot)
+        #expect(replacement.state.pulseCount == 0)
         #expect(replacement.state.feedback.message.contains("Recovered default settings"))
 
         await harness.tearDown()
+
+    }
+
+    @Test("Fails reset while disabled and propagates storage write errors on apply and reset without mutating UI state")
+    func failsDisabledResetAndPropagatesStorageWriteFailures() async throws {
+
+        let storage = FaultInjectingPluginStorage(pluginID: FocusPulsePlugin.pluginID)
+        let registry = MacHooRegistry(
+            environment: HostEnvironmentInfo(surfaceKind: .dynamicIsland, cameraCutout: .standardPill),
+            capabilities: MockHostCapabilities(),
+            storageFactory: { _ in storage }
+        )
+        let plugin = FocusPulsePlugin()
+        try registry.register(plugin)
+        try await registry.enable(pluginID: plugin.manifest.id)
+
+        let saved = FocusPulseSettings(
+            sessionLabel: "Focus Anchor",
+            targetMinutes: 35,
+            cooldownMinutes: 5,
+            cadence: .deep,
+            autoPauseOnLowPower: true,
+            hapticsEnabled: true,
+            accentHex: "#30D158"
+        )
+        if case .failure(let error) = plugin.applySettingsDraft(saved) {
+
+            Issue.record("Expected initial save to succeed, got: \(error.localizedDescription)")
+
+        }
+
+        // 1. Disabled reset must fail explicitly and preserve saved state and storage.
+        try await registry.disable(pluginID: plugin.manifest.id)
+        #expect(!plugin.state.isStorageBound)
+
+        let disabledReset = plugin.resetSettingsToDefault()
+        switch disabledReset {
+        case .success:
+            Issue.record("Expected resetSettingsToDefault to fail while plugin is disabled.")
+        case .failure(let error):
+            #expect(error.issues.contains { $0.code == "pluginInactive" })
+        }
+        #expect(plugin.state.settings == saved)
+        #expect(try storage.value(forKey: FocusPulseSettings.StorageKey.sessionLabel, as: String.self) == "Focus Anchor")
+
+        // 2. Re-enable and inject storage write failure: both apply and reset must fail before committing UI state.
+        try await registry.enable(pluginID: plugin.manifest.id)
+        #expect(plugin.state.isStorageBound)
+        storage.failWrites = true
+
+        let candidateDraft = FocusPulseSettings(
+            sessionLabel: "Unsaved Draft",
+            targetMinutes: 50,
+            cooldownMinutes: 10,
+            cadence: .calm,
+            autoPauseOnLowPower: false,
+            hapticsEnabled: false,
+            accentHex: "#FF9F0A"
+        )
+        let failingApply = plugin.applySettingsDraft(candidateDraft)
+        switch failingApply {
+        case .success:
+            Issue.record("Expected applySettingsDraft to propagate storage write failure.")
+        case .failure(let error):
+            #expect(error.issues.contains { $0.code == "storageError" })
+        }
+        #expect(plugin.state.settings == saved)
+        #expect(plugin.state.selectedCadence == .deep)
+        #expect(plugin.state.feedback.outcome == .failed)
+
+        let failingReset = plugin.resetSettingsToDefault()
+        switch failingReset {
+        case .success:
+            Issue.record("Expected resetSettingsToDefault to propagate storage write failure.")
+        case .failure(let error):
+            #expect(error.issues.contains { $0.code == "storageError" })
+        }
+        #expect(plugin.state.settings == saved)
+        #expect(plugin.state.selectedCadence == .deep)
+        #expect(plugin.state.feedback.outcome == .failed)
+        #expect(try storage.value(forKey: FocusPulseSettings.StorageKey.sessionLabel, as: String.self) == "Focus Anchor")
+
+        // 3. Clearing the storage fault allows reset to persist and commit defaults cleanly.
+        storage.failWrites = false
+        let recoveredReset = plugin.resetSettingsToDefault()
+        if case .failure(let error) = recoveredReset {
+
+            Issue.record("Expected resetSettingsToDefault to succeed once storage recovers, got: \(error.localizedDescription)")
+
+        }
+        #expect(plugin.state.settings == .default)
+        #expect(plugin.state.selectedCadence == FocusPulseSettings.default.cadence)
+
+        await registry.tearDownAll()
+
+    }
+
+}
+
+private final class FaultInjectingPluginStorage: PluginStorage, @unchecked Sendable {
+
+    let pluginID: String
+    private let lock = NSLock()
+    private var entries: [String: Data] = [:]
+    var failWrites = false
+
+    init(pluginID: String) {
+
+        self.pluginID = pluginID
+
+    }
+
+    func data(forKey key: String) -> Data? {
+
+        lock.withLock { entries[key] }
+
+    }
+
+    func setData(_ data: Data?, forKey key: String) throws {
+
+        try lock.withLock {
+
+            if failWrites {
+
+                throw FocusPulseServiceError.capabilityUnavailable(
+                    capability: "PluginStorage",
+                    reason: "Simulated disk write failure."
+                )
+
+            }
+
+            if let data {
+
+                entries[key] = data
+
+            } else {
+
+                entries.removeValue(forKey: key)
+
+            }
+
+        }
+
+    }
+
+    func removeValue(forKey key: String) {
+
+        lock.withLock { _ = entries.removeValue(forKey: key) }
+
+    }
+
+    func allKeys() -> Set<String> {
+
+        lock.withLock { Set(entries.keys) }
+
+    }
+
+    func removeAll() {
+
+        lock.withLock { entries.removeAll() }
 
     }
 
