@@ -413,12 +413,15 @@ export class MacHooClient {
       ?? process.env.MACHOO_IPC_SOCKET
       ?? path.join(os.homedir(), "Library/Caches/dev.machoo/host.sock");
 
-    this._parsed_version    = parsed_version;
-    this._socket            = null;
-    this._buffer            = "";
-    this._pending           = new Map();
-    this._permission_report = create_permission_report(this.permissions, { active: false });
-    this._inbox             = [];
+    this._parsed_version     = parsed_version;
+    this._socket             = null;
+    this._connecting_socket  = null;
+    this._session_generation = 0;
+    this._detach_socket      = null;
+    this._buffer             = "";
+    this._pending            = new Map();
+    this._permission_report  = create_permission_report(this.permissions, { active: false });
+    this._inbox              = [];
 
   }
 
@@ -491,6 +494,8 @@ export class MacHooClient {
 
     const handshake = this._buildHandshakePayload();
 
+    this._resetSession(new Error("MacHooClient reconnecting."));
+
     let stat;
     try {
 
@@ -508,32 +513,148 @@ export class MacHooClient {
 
     }
 
+    const generation = ++this._session_generation;
+
     await new Promise((resolve, reject) => {
 
-      const sock = net.createConnection({ path: this.socketPath });
-      sock.setEncoding("utf8");
-      sock.once("connect", () => {
+      const sock  = net.createConnection({ path: this.socketPath });
+      let settled = false;
 
-        this._socket = sock;
-        sock.on("data", (chunk) => this._onData(chunk));
-        sock.on("close", () => {
+      const ignore_stale_error = () => {};
 
-          this._permission_report.active = false;
-          this._permission_report.reset();
-          this._socket = null;
-          this._rejectPending(new Error("Host closed the IPC connection."));
+      const silence_socket_errors = () => {
+
+        if (sock.listenerCount("error") === 0) sock.on("error", ignore_stale_error);
+
+      };
+
+      const cleanup_connect = () => {
+
+        sock.removeListener("connect", on_connect);
+        sock.removeListener("error", on_connect_error);
+        sock.removeListener("close", on_connect_close);
+
+      };
+
+      const on_data = (chunk) => {
+
+        if (this._session_generation !== generation || this._socket !== sock) return;
+        this._onData(chunk, sock, generation);
+
+      };
+
+      const on_end = () => {
+
+        if (this._session_generation !== generation || this._socket !== sock) return;
+        this._buffer = "";
+
+      };
+
+      const on_close = () => {
+
+        this._resetSession(new Error("Host closed the IPC connection."), {
+
+          destroy_socket:      false,
+          expected_socket:     sock,
+          expected_generation: generation,
 
         });
-        sock.on("error", (err) => this._rejectPending(err));
-        resolve();
 
-      });
-      sock.once("error", reject);
+      };
+
+      const on_error = (err) => {
+
+        if (this._session_generation !== generation || this._socket !== sock) return;
+        this._rejectPending(err);
+
+      };
+
+      const detach_active = () => {
+
+        sock.removeListener("data", on_data);
+        sock.removeListener("end", on_end);
+        sock.removeListener("close", on_close);
+        sock.removeListener("error", on_error);
+        silence_socket_errors();
+
+      };
+
+      const on_connect_error = (err) => {
+
+        cleanup_connect();
+        silence_socket_errors();
+        if (this._connecting_socket === sock) this._connecting_socket = null;
+        if (!settled) {
+
+          settled = true;
+          reject(err);
+
+        }
+
+      };
+
+      const on_connect_close = () => {
+
+        cleanup_connect();
+        silence_socket_errors();
+        if (this._connecting_socket === sock) this._connecting_socket = null;
+        if (!settled) {
+
+          settled = true;
+          reject(new Error("MacHooClient closed."));
+
+        }
+
+      };
+
+      const on_connect = () => {
+
+        cleanup_connect();
+        if (this._connecting_socket === sock) this._connecting_socket = null;
+
+        if (this._session_generation !== generation) {
+
+          silence_socket_errors();
+          sock.destroy();
+          if (!settled) {
+
+            settled = true;
+            reject(new Error("MacHooClient closed."));
+
+          }
+
+          return;
+
+        }
+
+        this._socket        = sock;
+        this._detach_socket = detach_active;
+        this._buffer        = "";
+        this._inbox.length  = 0;
+        this._permission_report.reset();
+        this._permission_report.active = true;
+
+        sock.on("data", on_data);
+        sock.on("end", on_end);
+        sock.on("close", on_close);
+        sock.on("error", on_error);
+
+        if (!settled) {
+
+          settled = true;
+          resolve();
+
+        }
+
+      };
+
+      this._connecting_socket = sock;
+      sock.setEncoding("utf8");
+      sock.once("connect", on_connect);
+      sock.once("error", on_connect_error);
+      sock.once("close", on_connect_close);
 
     });
-
-    this._permission_report.reset();
-    this._permission_report.active = true;
 
     try {
 
@@ -541,7 +662,7 @@ export class MacHooClient {
 
     } catch (err) {
 
-      this.close();
+      this._resetSession(err, { expected_generation: generation });
       throw err;
 
     }
@@ -550,16 +671,37 @@ export class MacHooClient {
 
   close() {
 
+    this._resetSession(new Error("MacHooClient closed."));
+
+  }
+
+  _resetSession(error, { destroy_socket = true, expected_socket = null, expected_generation = null } = {}) {
+
+    if (expected_generation !== null && this._session_generation !== expected_generation) return false;
+    if (expected_socket !== null && this._socket !== expected_socket) return false;
+
+    // bump generation before teardown so any queued socket callback or in-flight connect sees stale state
+    this._session_generation += 1;
+
+    const active_socket     = this._socket;
+    const connecting_socket = this._connecting_socket;
+    const detach            = this._detach_socket;
+
+    this._socket                   = null;
+    this._connecting_socket        = null;
+    this._detach_socket            = null;
+    this._buffer                   = "";
+    this._inbox.length             = 0;
     this._permission_report.active = false;
     this._permission_report.reset();
-    this._buffer = "";
-    this._rejectPending(new Error("MacHooClient closed."));
-    if (this._socket) {
 
-      this._socket.destroy();
-      this._socket = null;
+    if (detach) detach();
+    if (destroy_socket && active_socket) active_socket.destroy();
+    if (destroy_socket && connecting_socket && connecting_socket !== active_socket) connecting_socket.destroy();
 
-    }
+    this._rejectPending(error);
+
+    return true;
 
   }
 
@@ -691,8 +833,9 @@ export class MacHooClient {
 
   }
 
-  _onData(chunk) {
+  _onData(chunk, sock = this._socket, generation = this._session_generation) {
 
+    if (this._session_generation !== generation || this._socket !== sock) return;
     this._buffer += chunk;
     if (Buffer.byteLength(this._buffer, "utf8") > MAX_FRAME_BYTES) {
 
@@ -706,6 +849,7 @@ export class MacHooClient {
     let idx;
     while ((idx = this._buffer.indexOf("\n")) !== -1) {
 
+      if (this._session_generation !== generation || this._socket !== sock) return;
       const line = this._buffer.slice(0, idx);
       this._buffer = this._buffer.slice(idx + 1);
       if (!line.trim()) continue;

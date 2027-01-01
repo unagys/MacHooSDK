@@ -133,6 +133,7 @@ class MacHooClient:
     def connect(self) -> dict[str, Any]:
         """Verifies user ownership on the Unix socket via lstat, connects, and completes handshake."""
         handshake_payload = self._build_handshake_payload()
+        self.close()
         try:
             st = os.lstat(self.socket_path)
         except OSError as exc:
@@ -145,7 +146,11 @@ class MacHooClient:
             )
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(5.0)
-        sock.connect(self.socket_path)
+        try:
+            sock.connect(self.socket_path)
+        except Exception:
+            sock.close()
+            raise
         self._sock = sock
         self._permission_report.reset()
         self._permission_report.active = True
@@ -160,6 +165,7 @@ class MacHooClient:
         self._permission_report.active = False
         self._permission_report.reset()
         self._buf.clear()
+        self._inbox.clear()
         if self._sock is not None:
             try:
                 self._sock.close()
@@ -194,7 +200,11 @@ class MacHooClient:
         line = (json.dumps(envelope, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
         if len(line) > MAX_FRAME_BYTES:
             raise MacHooWireError("Wire frame exceeds 1 MiB ceiling.")
-        self._sock.sendall(line)
+        try:
+            self._sock.sendall(line)
+        except ConnectionError:
+            self.close()
+            raise
         if not expect_reply:
             return envelope
         while True:
@@ -217,6 +227,7 @@ class MacHooClient:
                 try:
                     frame = json.loads(raw.decode("utf-8"))
                 except Exception as exc:
+                    self.close()
                     raise MacHooWireError(f"Malformed incoming JSON frame: {exc}") from exc
                 if not isinstance(frame, dict):
                     raise MacHooWireError("Incoming wire frame must be a JSON object.")
@@ -231,11 +242,17 @@ class MacHooClient:
                             f"Unsupported host protocolVersion '{received}' (client supports '{self.protocol_version}')."
                         )
                 return self._normalize_incoming_frame(frame)
-            chunk = self._sock.recv(8192)
+            try:
+                chunk = self._sock.recv(8192)
+            except ConnectionError:
+                self.close()
+                raise
             if not chunk:
+                self.close()
                 raise MacHooWireError("Host closed the IPC connection.")
             self._buf.extend(chunk)
             if len(self._buf) > MAX_FRAME_BYTES:
+                self.close()
                 raise MacHooWireError("Incoming wire frame exceeded 1 MiB ceiling.")
 
     def _normalize_incoming_frame(self, frame: dict[str, Any]) -> dict[str, Any]:
