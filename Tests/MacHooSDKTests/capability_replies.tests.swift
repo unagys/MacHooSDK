@@ -795,6 +795,64 @@ struct CapabilityRepliesTests {
 
     }
 
+    @Test("Cancelling after the provider commits but before its reply releases the live lease")
+    func cancellationBeforeSleepReply() async throws {
+
+        let dir = try makeSocketDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let socket = dir.appending(path: "pending.sock")
+        let server = MacHooIPCServer(socketURL: socket)
+        let reply = SignalGate()
+        var requests: [String] = []
+        server.resolvePermissions = { Set($0.requestedPermissions) }
+        server.onCapabilityRequestWithResponse = { [weak server] requestID, request in
+
+            requests.append(request.capabilityAction)
+            let acquiring = request.capabilityAction == "sleep.acquire"
+            let value: SleepAssertionState? = acquiring
+                ? .init(assertionID: "pending", mode: .system, reason: "Work")
+                : nil
+            if let event = try? HostEventPayload.encode(
+                kind: .sleepAssertionChanged, value: value, targetPluginID: request.pluginID
+            ) {
+
+                server?.broadcastEvent(event)
+
+            }
+            if acquiring { await reply.wait() }
+            return CapabilityResponsePayload(inReplyTo: requestID, pluginID: request.pluginID, accepted: true)
+
+        }
+        try server.start()
+        defer { server.stop() }
+        defer { reply.open() }
+        let feature = MacHooFeature(manifest: PluginManifest(
+            id: pluginID, name: "Power", version: "1.0.0", summary: "Pending lease", category: .system,
+            symbolName: "bolt", requiredPermissions: [.ipc, .sleepAssertion]
+        )) { _ in }
+        let runner = MacHooOutOfProcessRunner(plugin: feature, socketURL: socket)
+        try await runner.start()
+        let power = try #require(feature.services).power
+        let task = Task { @MainActor in
+
+            try await power.withSleepAssertion(id: "pending", mode: .system, reason: "Work") {
+
+                Issue.record("A cancelled acquisition must not start work.")
+
+            }
+
+        }
+        try await waitUntil { power.activeSleepAssertion?.assertionID == "pending" }
+        task.cancel()
+        await Task.yield()
+        reply.open()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(requests == ["sleep.acquire", "sleep.release"])
+        #expect(power.activeSleepAssertion == nil)
+        await runner.stop()
+
+    }
+
     @Test("Sleep assertion events preserve legacy handshakes, authoritative expiry and revocation")
     func sleep_assertion_events_opt_in_authoritative_state_validation_and_revocation() async throws {
 

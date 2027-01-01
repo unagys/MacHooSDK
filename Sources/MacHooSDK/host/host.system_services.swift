@@ -976,7 +976,8 @@ public struct MacHooPower {
             guard scope.active || !services.lifetime.active else { return }
             if let host = provider as? DefaultHostCapabilities {
 
-                guard host.assertionOwner == owner else { return }
+                try await host.releaseOwnedAssertion(id: id, owner: owner)
+                return
 
             } else if provider.activeAssertion?.assertionID != id {
 

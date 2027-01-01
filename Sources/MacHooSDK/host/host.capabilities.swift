@@ -1387,7 +1387,9 @@ public final class DefaultHostCapabilities:
         if !granted.contains(.sleepAssertion) {
 
             assertionRevision &+= 1
+            assertionSession &+= 1
             assertionOwner = nil
+            pendingAssertion = nil
             if clearSleepAssertion { onAssertionChanged.invalidateDelivery() }
             activeAssertion = nil
             if lastAuthoritativeSleepAssertion != nil { lastAuthoritativeSleepAssertion = .some(nil) }
@@ -1448,7 +1450,9 @@ public final class DefaultHostCapabilities:
 
         permissionReport?.reset()
         assertionRevision &+= 1
+        assertionSession &+= 1
         assertionOwner = nil
+        pendingAssertion = nil
 
         isCapsLockEnabled = nil
         isScreenLocked = false
@@ -1677,7 +1681,9 @@ public final class DefaultHostCapabilities:
     public private(set) var activeAssertion: SleepAssertionState?
     private var assertionRevision: UInt64 = 0
     // A provider may grant two indistinguishable leases in succession, even with the same expiry.
-    private(set) var assertionOwner: UUID?
+    private var assertionOwner: UUID?
+    private var assertionSession: UInt64 = 0
+    private var pendingAssertion: (owner: UUID, task: Task<Void, Error>)?
     private var lastAuthoritativeSleepAssertion: SleepAssertionState??
 
     /// Emits when `pushSleepAssertion(_:)` delivers an authoritative host sleep assertion update.
@@ -2232,31 +2238,68 @@ public final class DefaultHostCapabilities:
     /// - Throws: Any error thrown by `onAcquireSleepAssertion`.
     public func acquireAssertion(_ state: SleepAssertionState) async throws {
 
-        try await acquireAssertion(state, owner: UUID())
+        let owner = UUID()
+        try await acquireAssertion(state, owner: owner)
+        if Task.isCancelled {
+
+            try? await Task { @MainActor in
+
+                try await releaseOwnedAssertion(id: state.assertionID, owner: owner)
+
+            }.value
+            throw CancellationError()
+
+        }
 
     }
 
     func acquireAssertion(_ state: SleepAssertionState, owner: UUID) async throws {
 
-        let previous = assertionOwner
-        assertionOwner = owner
+        try Task.checkCancellation()
+        // Only one assertion can be active. Expiry of its predecessor must not invalidate a pending grant.
+        let session = assertionSession
+        while let pending = pendingAssertion {
+
+            _ = await pending.task.result
+            try Task.checkCancellation()
+            guard assertionSession == session else { throw MacHooServiceError.inactive }
+
+        }
         assertionRevision &+= 1
         let revision = assertionRevision
-        do {
+        // Once the request is sent, keep the bounded reply alive so a cancelled caller can release a grant.
+        let task = Task { @MainActor in
 
+            guard pendingAssertion?.owner == owner else { throw MacHooServiceError.inactive }
+            defer {
+
+                if pendingAssertion?.owner == owner { pendingAssertion = nil }
+
+            }
             try await onAcquireSleepAssertion?(state)
+            guard pendingAssertion?.owner == owner else { return }
+            assertionOwner = owner
+            if lastAuthoritativeSleepAssertion == nil, assertionRevision == revision {
 
-        } catch {
+                activeAssertion = state
 
-            if assertionOwner == owner { assertionOwner = previous }
-            throw error
-
-        }
-        if lastAuthoritativeSleepAssertion == nil, assertionRevision == revision {
-
-            activeAssertion = state
+            }
 
         }
+        pendingAssertion = (owner, task)
+        try await task.value
+
+    }
+
+    func releaseOwnedAssertion(id: String, owner: UUID) async throws {
+
+        while assertionOwner == owner, let pending = pendingAssertion {
+
+            _ = await pending.task.result
+
+        }
+        guard assertionOwner == owner else { return }
+        try await releaseAssertion(id: id)
 
     }
 

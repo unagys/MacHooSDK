@@ -504,6 +504,58 @@ struct SystemServicesTests {
 
     }
 
+    @Test func rejectedConcurrentReplacementDoesNotOrphanGrantedScope() async throws {
+
+        let (context, services) = makeServices(permissions: [.ipc, .sleepAssertion])
+        let mock = context.mockCapabilities
+        var gate: CheckedContinuation<Void, Never>?
+        mock.backing.onAcquireSleepAssertion = { state in
+
+            if state.reason == "Replacement" { throw SampleActionError.hostRejected }
+            await withCheckedContinuation { gate = $0 }
+
+        }
+        let first = Task { @MainActor in
+
+            try await services.power.withSleepAssertion(id: "work", reason: "First") {}
+
+        }
+        try await until { gate != nil }
+        let replacement = Task { @MainActor in
+
+            try await services.power.preventSleep(id: "work", reason: "Replacement")
+
+        }
+        await Task.yield()
+        gate?.resume()
+        try await first.value
+        await #expect(throws: SampleActionError.hostRejected) { try await replacement.value }
+        #expect(mock.releasedSleepAssertionIDs == ["work"])
+        #expect(services.power.activeSleepAssertion == nil)
+
+    }
+
+    @Test func predecessorExpiryWhileAcquiringDoesNotOrphanSuccessor() async throws {
+
+        let (context, services) = makeServices(permissions: [.ipc, .sleepAssertion])
+        let mock = context.mockCapabilities
+        let backing = mock.backing
+        backing.pushSleepAssertion(.init(assertionID: "old", mode: .display, reason: "Old"))
+        backing.onAcquireSleepAssertion = { [weak backing] state in
+
+            backing?.pushSleepAssertion(nil)
+            backing?.pushSleepAssertion(state)
+
+        }
+        try await services.power.withSleepAssertion(id: "next", reason: "Next") {
+
+            #expect(services.power.activeSleepAssertion?.assertionID == "next")
+
+        }
+        #expect(mock.releasedSleepAssertionIDs == ["next"])
+
+    }
+
     @Test func scopedCleanupSkipsExpiredAndRevokedLeases() async throws {
 
         let (context, services) = makeServices(permissions: [.ipc, .sleepAssertion])
