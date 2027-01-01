@@ -164,10 +164,18 @@ private struct SimulatorNodeBodyView: View {
 
     @Environment(\.simulatorPresentation) private var presentation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.macHooEnvironment) private var hostEnvironment
+    @Environment(\.simulatorTransitionHint) private var transitionHint
     let node: MacHooViewNode
     let pluginID: String
     let bindings: SimulatorBindingStore?
     let onAction: (String, [String: String]) -> Void
+
+    private var effectiveReduceMotion: Bool {
+
+        SimulatorMotionPolicy.isReducedMotion(osReduceMotion: reduceMotion, environment: hostEnvironment)
+
+    }
 
     private static func clockLabel(_ position: Double) -> String {
 
@@ -257,15 +265,36 @@ private struct SimulatorNodeBodyView: View {
             .frame(maxHeight: maxHeight.map { CGFloat($0) })
 
         case .text(let value, let style, let weight, let colorHex, let lineLimit):
+            let baseFont   = fontFor(style: style, weight: weight)
+            let useTabular = transitionHint == .numericText && !effectiveReduceMotion
             Text(value)
-                .font(fontFor(style: style, weight: weight))
+                .font(useTabular ? baseFont.monospacedDigit() : baseFont)
                 .foregroundStyle(colorHex.flatMap(colorFromHex) ?? .primary)
                 .lineLimit(lineLimit)
 
         case .symbol(let name, let size, let weight, let colorHex):
+            let reducedMotion = effectiveReduceMotion
+            let symbolPolicy  = transitionHint.map {
+                SimulatorMotionPolicy.resolve(hint: $0, reducedMotion: reducedMotion)
+            }
+            let symbolTransition: ContentTransition = {
+                if let symbolPolicy {
+
+                    if symbolPolicy.curve == .none { return .identity }
+                    if reducedMotion || symbolPolicy.hint == .crossfade { return symbolPolicy.contentTransition }
+                    if presentation?.replaceSymbols == true { return .symbolEffect(.replace) }
+                    return symbolPolicy.contentTransition
+
+                }
+                return presentation?.replaceSymbols == true && !reducedMotion ? .symbolEffect(.replace) : .identity
+            }()
+            let symbolAnimation: Animation? = {
+                if let symbolPolicy { return symbolPolicy.animation }
+                return presentation?.replaceSymbols == true && !reducedMotion ? .default : nil
+            }()
             Image(systemName: name)
-                .contentTransition(presentation?.replaceSymbols == true && !reduceMotion ? .symbolEffect(.replace) : .identity)
-                .animation(presentation?.replaceSymbols == true && !reduceMotion ? .default : nil, value: name)
+                .contentTransition(symbolTransition)
+                .animation(symbolAnimation, value: name)
                 .font(.system(size: CGFloat(size), weight: fontWeight(weight)))
                 .foregroundStyle(colorHex.flatMap(colorFromHex) ?? .primary)
 
@@ -420,7 +449,11 @@ private struct SimulatorNodeBodyView: View {
                 )
 
         case .keyed(let id, let child):
+            let keyedPolicy = transitionHint.map {
+                SimulatorMotionPolicy.resolve(hint: $0, reducedMotion: effectiveReduceMotion)
+            }
             SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
+                .transition(keyedPolicy?.branchTransition ?? .identity)
                 .id(id)
 
         case .liveTimer(let referenceEpochSeconds, let style, _, let fontStyle, let color):
@@ -622,8 +655,14 @@ private struct SimulatorNodeBodyView: View {
 
             }
 
-        case .animated(_, let child):
-            SimulatorNodeBodyView(node: child, pluginID: pluginID, bindings: bindings, onAction: onAction)
+        case .animated(let hint, let child):
+            SimulatorAnimatedView(
+                hint: hint,
+                child: child,
+                pluginID: pluginID,
+                bindings: bindings,
+                onAction: onAction
+            )
 
         case .localizedText(let content, let style, let weight, let color, let lineLimit):
             Text(content.resolve(for: Locale.current.identifier))
@@ -667,11 +706,15 @@ private struct SimulatorNodeBodyView: View {
                 onAction: onAction
             )
 
-        case .hoverOverlay(let scrimOpacity, _, let content, let overlay):
+        case .hoverOverlay(let scrimOpacity, let transition, let content, let overlay):
             SimulatorHoverOverlayView(
                 scrimOpacity: scrimOpacity,
-                content: SimulatorNodeBodyView(node: content, pluginID: pluginID, bindings: bindings, onAction: onAction),
-                overlay: SimulatorNodeBodyView(node: overlay, pluginID: pluginID, bindings: bindings, onAction: onAction)
+                transition: transition,
+                contentNode: content,
+                overlayNode: overlay,
+                pluginID: pluginID,
+                bindings: bindings,
+                onAction: onAction
             )
 
         case .mediaArtwork(let base64Data, _, let size, let cornerRadius):
@@ -1717,25 +1760,267 @@ private final class SimulatorStateBox<Value>: ObservableObject {
 
 }
 
-private struct SimulatorHoverOverlayView<Content: View, Overlay: View>: View {
+// MARK: - Simulator Motion Policy, Animated Container & Hover Overlay
 
-    let scrimOpacity: Double
-    let content: Content
-    let overlay: Overlay
-    @StateObject private var hoverState = SimulatorStateBox(false)
+/// Resolves one discrete update without changing the identity of stateful descendants.
+struct SimulatorMotionPolicy: Equatable, Sendable {
+
+    enum Curve: Sendable { case none, smooth, crossfade, slide }
+    enum ContentBehavior: Sendable { case identity, numericText, opacity }
+    enum StructuralTransition: Sendable { case identity, opacity, slideAndOpacity }
+
+    let hint: MacHooTransitionHint
+    let curve: Curve
+    let contentBehavior: ContentBehavior
+    let duration: Double
+
+    var allowsDirectionalTravel: Bool { curve == .slide }
+
+    var structuralTransition: StructuralTransition {
+
+        switch curve {
+
+        case .none:               .identity
+        case .slide:              .slideAndOpacity
+        case .smooth, .crossfade: .opacity
+
+        }
+
+    }
+
+    static func isReducedMotion(osReduceMotion: Bool, environment: HostEnvironmentInfo) -> Bool {
+
+        osReduceMotion || environment.prefersReducedMotion
+
+    }
+
+    static func resolve(hint: MacHooTransitionHint, reducedMotion: Bool) -> Self {
+
+        // Explicitly disabled motion stays disabled even when the user's preference changes.
+        if reducedMotion && hint != .none {
+
+            return Self(hint: hint, curve: .crossfade, contentBehavior: .opacity, duration: 0.14)
+
+        }
+        switch hint {
+
+        case .none:        return Self(hint: hint, curve: .none, contentBehavior: .identity, duration: 0)
+        case .smooth:      return Self(hint: hint, curve: .smooth, contentBehavior: .identity, duration: 0.24)
+        case .crossfade:   return Self(hint: hint, curve: .crossfade, contentBehavior: .opacity, duration: 0.18)
+        case .numericText: return Self(hint: hint, curve: .smooth, contentBehavior: .numericText, duration: 0.22)
+        case .cardSlide:   return Self(hint: hint, curve: .slide, contentBehavior: .opacity, duration: 0.26)
+
+        }
+
+    }
+
+    /// SwiftUI animation for a single change, or `nil` for an immediate update.
+    @MainActor
+    var animation: Animation? {
+
+        switch curve {
+        case .none:      nil
+        case .smooth:    .smooth(duration: duration)
+        case .crossfade: .easeInOut(duration: duration)
+        case .slide:     .smooth(duration: duration)
+        }
+
+    }
+
+    /// Standard SwiftUI `ContentTransition` corresponding to `contentBehavior`.
+    @MainActor
+    var contentTransition: ContentTransition {
+
+        switch contentBehavior {
+        case .identity:    .identity
+        case .numericText: .numericText()
+        case .opacity:     .opacity
+        }
+
+    }
+
+    /// Transition applied to the dark scrim layer inside `.hoverOverlay`.
+    @MainActor
+    var scrimTransition: AnyTransition {
+
+        curve == .none ? .identity : .opacity
+
+    }
+
+    /// Transition applied to the revealed overlay content inside `.hoverOverlay`.
+    @MainActor
+    var overlayAnyTransition: AnyTransition {
+
+        switch structuralTransition {
+        case .identity:        .identity
+        case .opacity:         .opacity
+        case .slideAndOpacity: .move(edge: .bottom).combined(with: .opacity)
+        }
+
+    }
+
+    /// Transition applied to structural replacements (`.binding(.when)` and `.keyed` ID swaps).
+    @MainActor
+    var branchTransition: AnyTransition {
+
+        switch structuralTransition {
+        case .identity: .identity
+        case .opacity:  .opacity
+        case .slideAndOpacity:
+            .asymmetric(
+                insertion: .move(edge: .trailing).combined(with: .opacity),
+                removal: .move(edge: .leading).combined(with: .opacity)
+            )
+        }
+
+    }
+
+}
+
+/// Publishes only actual hover changes. Repeated exits during teardown are no-ops.
+@MainActor
+final class SimulatorHoverController: ObservableObject {
+
+    @Published private(set) var isHovered = false
+
+    func setHovered(_ next: Bool) {
+
+        guard isHovered != next else { return }
+        isHovered = next
+
+    }
+
+    func reset() {
+
+        setHovered(false)
+
+    }
+
+}
+
+/// Non-generic container applying `.animated(hint:child:)` in place without altering child identity
+/// or introducing recursive generic view nesting.
+private struct SimulatorAnimatedView: View {
+
+    @Environment(\.accessibilityReduceMotion) private var osReduceMotion
+    @Environment(\.macHooEnvironment) private var hostEnvironment
+    let hint: MacHooTransitionHint
+    let child: MacHooViewNode
+    let pluginID: String
+    let bindings: SimulatorBindingStore?
+    let onAction: (String, [String: String]) -> Void
 
     var body: some View {
 
-        ZStack {
-            content
-            if hoverState.value {
-                Color.black.opacity(scrimOpacity)
-                overlay
+        let reducedMotion = SimulatorMotionPolicy.isReducedMotion(
+            osReduceMotion: osReduceMotion,
+            environment: hostEnvironment
+        )
+        let policy = SimulatorMotionPolicy.resolve(hint: hint, reducedMotion: reducedMotion)
+
+        // Single stable view path across all hints and Reduce Motion states so stateful descendants
+        // (disclosures, sliders, color pickers, text inputs) never lose identity or state.
+        SimulatorNodeBodyView(
+            node: child,
+            pluginID: pluginID,
+            bindings: bindings,
+            onAction: onAction
+        )
+        .environment(\.simulatorTransitionHint, hint)
+        .contentTransition(policy.contentTransition)
+        .animation(policy.animation, value: child)
+        .transaction { transaction in
+            if policy.curve == .none {
+
+                transaction.animation          = nil
+                transaction.disablesAnimations = true
+
             }
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: hoverState.value)
+
+    }
+
+}
+
+/// Non-generic hover overlay preview honoring `scrimOpacity`, `transition`, and Reduce Motion
+/// while keeping `contentNode` layout bounds and stateful descendant identity invariant.
+private struct SimulatorHoverOverlayView: View {
+
+    @Environment(\.accessibilityReduceMotion) private var osReduceMotion
+    @Environment(\.macHooEnvironment) private var hostEnvironment
+    @Environment(\.simulatorHoverOverride) private var hoverOverride
+    let scrimOpacity: Double
+    let transition: MacHooTransitionHint
+    let contentNode: MacHooViewNode
+    let overlayNode: MacHooViewNode
+    let pluginID: String
+    let bindings: SimulatorBindingStore?
+    let onAction: (String, [String: String]) -> Void
+    @StateObject private var controller = SimulatorHoverController()
+
+    var body: some View {
+
+        let clampedScrim  = scrimOpacity.isFinite ? min(max(scrimOpacity, 0), 0.85) : 0
+        let reducedMotion = SimulatorMotionPolicy.isReducedMotion(
+            osReduceMotion: osReduceMotion,
+            environment: hostEnvironment
+        )
+        let policy        = SimulatorMotionPolicy.resolve(hint: transition, reducedMotion: reducedMotion)
+        let isPresented   = hoverOverride ?? controller.isHovered
+
+        // Anchor the scrim and overlay via `.overlay` rather than a peer `Color.black` inside a
+        // `ZStack`, so hovering never expands `contentNode`'s measured footprint or resets its state.
+        SimulatorNodeBodyView(
+            node: contentNode,
+            pluginID: pluginID,
+            bindings: bindings,
+            onAction: onAction
+        )
+        .overlay {
+
+            ZStack {
+
+                if isPresented {
+
+                    if clampedScrim > 0 {
+
+                        Color.black.opacity(clampedScrim)
+                            .allowsHitTesting(false)
+                            .transition(policy.scrimTransition)
+
+                    }
+                    SimulatorNodeBodyView(
+                        node: overlayNode,
+                        pluginID: pluginID,
+                        bindings: bindings,
+                        onAction: onAction
+                    )
+                    .environment(\.simulatorTransitionHint, transition)
+                    .transition(policy.overlayAnyTransition)
+
+                }
+
+            }
+            .clipped()
+            .animation(policy.animation, value: isPresented)
+            .transaction { transaction in
+                if policy.curve == .none {
+
+                    transaction.animation          = nil
+                    transaction.disablesAnimations = true
+
+                }
+            }
+
+        }
         .onHover { hovering in
-            hoverState.value = hovering
+            controller.setHovered(hovering)
+        }
+        .onChange(of: pluginID) { _, _ in
+            controller.reset()
+        }
+        .onDisappear {
+            controller.reset()
         }
 
     }
@@ -1837,6 +2122,13 @@ private extension EnvironmentValues {
 
     @Entry var simulatorPresentation: MacHooPresentation?
     @Entry var simulatorBindingTint: Color?
+
+}
+
+internal extension EnvironmentValues {
+
+    @Entry var simulatorTransitionHint: MacHooTransitionHint?
+    @Entry var simulatorHoverOverride: Bool?
 
 }
 
@@ -2015,6 +2307,9 @@ private struct SimulatorBoundTextLeafView: View {
 
     @Environment(\.locale) private var locale
     @Environment(\.simulatorBindingTint) private var bindingTint
+    @Environment(\.simulatorTransitionHint) private var transitionHint
+    @Environment(\.accessibilityReduceMotion) private var osReduceMotion
+    @Environment(\.macHooEnvironment) private var hostEnvironment
     let source: MacHooTextSource
     let style: MacHooFontStyle
     let weight: MacHooFontWeight
@@ -2036,12 +2331,22 @@ private struct SimulatorBoundTextLeafView: View {
 
     var body: some View {
 
-        let value = bindings.text(source, for: pluginID, locale: locale)
-        let baseFont = simulatorFont(style: style, weight: weight)
+        let value         = bindings.text(source, for: pluginID, locale: locale)
+        let baseFont      = simulatorFont(style: style, weight: weight)
+        let reducedMotion = SimulatorMotionPolicy.isReducedMotion(
+            osReduceMotion: osReduceMotion,
+            environment: hostEnvironment
+        )
+        let policy        = transitionHint.map {
+            SimulatorMotionPolicy.resolve(hint: $0, reducedMotion: reducedMotion)
+        }
+        let useTabular    = usesMonospacedDigits || policy?.contentBehavior == .numericText
         Text(value ?? "—")
-            .font(usesMonospacedDigits ? baseFont.monospacedDigit() : baseFont)
+            .font(useTabular ? baseFont.monospacedDigit() : baseFont)
             .foregroundStyle(value == nil ? .secondary : (bindingTint ?? simulatorResolveColorToken(color)))
             .lineLimit(lineLimit)
+            .contentTransition(policy?.contentTransition ?? .identity)
+            .animation(policy?.animation, value: value)
 
     }
 
@@ -2107,7 +2412,9 @@ private struct SimulatorBoundImageLeafView: View {
 
 private struct SimulatorBoundSymbolLeafView: View {
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var osReduceMotion
+    @Environment(\.macHooEnvironment) private var hostEnvironment
+    @Environment(\.simulatorTransitionHint) private var transitionHint
     @Environment(\.simulatorBindingTint) private var bindingTint
     let source: MacHooSymbolSource
     let size: Double
@@ -2117,13 +2424,34 @@ private struct SimulatorBoundSymbolLeafView: View {
 
     var body: some View {
 
-        let name = bindings.symbolName(source, for: pluginID)
+        let name          = bindings.symbolName(source, for: pluginID)
+        let reducedMotion = SimulatorMotionPolicy.isReducedMotion(
+            osReduceMotion: osReduceMotion,
+            environment: hostEnvironment
+        )
+        let policy        = transitionHint.map {
+            SimulatorMotionPolicy.resolve(hint: $0, reducedMotion: reducedMotion)
+        }
+        let symbolTransition: ContentTransition = {
+            if let policy {
+
+                if policy.curve == .none { return .identity }
+                if reducedMotion || policy.hint == .crossfade { return policy.contentTransition }
+                return .symbolEffect(.replace)
+
+            }
+            return reducedMotion ? .identity : .symbolEffect(.replace)
+        }()
+        let symbolAnimation: Animation? = {
+            if let policy { return policy.animation }
+            return reducedMotion ? nil : .default
+        }()
         Image(systemName: name)
             .font(.system(size: CGFloat(size), weight: .medium))
             .symbolRenderingMode(.hierarchical)
             .foregroundStyle(bindingTint ?? simulatorResolveColorToken(color))
-            .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-            .animation(reduceMotion ? nil : .default, value: name)
+            .contentTransition(symbolTransition)
+            .animation(symbolAnimation, value: name)
 
     }
 
@@ -2132,6 +2460,9 @@ private struct SimulatorBoundSymbolLeafView: View {
 private struct SimulatorBoundProgressLeafView: View {
 
     @Environment(\.simulatorBindingTint) private var bindingTint
+    @Environment(\.simulatorTransitionHint) private var transitionHint
+    @Environment(\.accessibilityReduceMotion) private var osReduceMotion
+    @Environment(\.macHooEnvironment) private var hostEnvironment
     let source: MacHooProgressSource
     let color: MacHooColorToken
     let pluginID: String
@@ -2139,7 +2470,14 @@ private struct SimulatorBoundProgressLeafView: View {
 
     var body: some View {
 
-        let tintColor = bindingTint ?? simulatorResolveColorToken(color)
+        let tintColor     = bindingTint ?? simulatorResolveColorToken(color)
+        let reducedMotion = SimulatorMotionPolicy.isReducedMotion(
+            osReduceMotion: osReduceMotion,
+            environment: hostEnvironment
+        )
+        let policy        = transitionHint.map {
+            SimulatorMotionPolicy.resolve(hint: $0, reducedMotion: reducedMotion)
+        }
         switch source {
         case .playback:
             let timeline = bindings.playbackTimeline(for: pluginID)
@@ -2149,6 +2487,7 @@ private struct SimulatorBoundProgressLeafView: View {
                     let fraction = timeline.fraction(at: nil, now: context.date) ?? 0
                     ProgressView(value: fraction, total: 1.0)
                         .tint(tintColor)
+                        .animation(policy?.animation, value: fraction)
                 }
 
             } else {
@@ -2157,6 +2496,7 @@ private struct SimulatorBoundProgressLeafView: View {
                 ProgressView(value: fraction ?? 0, total: 1.0)
                     .tint(tintColor)
                     .opacity(fraction == nil ? 0.45 : 1.0)
+                    .animation(policy?.animation, value: fraction)
 
             }
 
@@ -2165,6 +2505,7 @@ private struct SimulatorBoundProgressLeafView: View {
             ProgressView(value: fraction ?? 0, total: 1.0)
                 .tint(tintColor)
                 .opacity(fraction == nil ? 0.45 : 1.0)
+                .animation(policy?.animation, value: fraction)
         }
 
     }
@@ -2336,6 +2677,9 @@ private struct SimulatorBoundToggleLeafView: View {
 
 private struct SimulatorBoundWhenBranchView: View {
 
+    @Environment(\.simulatorTransitionHint) private var transitionHint
+    @Environment(\.accessibilityReduceMotion) private var osReduceMotion
+    @Environment(\.macHooEnvironment) private var hostEnvironment
     let condition: MacHooCondition
     let content: MacHooViewNode?
     let alternate: MacHooViewNode?
@@ -2345,19 +2689,36 @@ private struct SimulatorBoundWhenBranchView: View {
 
     var body: some View {
 
-        if bindings.evaluate(condition, for: pluginID) {
+        let holds         = bindings.evaluate(condition, for: pluginID)
+        let reducedMotion = SimulatorMotionPolicy.isReducedMotion(
+            osReduceMotion: osReduceMotion,
+            environment: hostEnvironment
+        )
+        let policy        = transitionHint.map {
+            SimulatorMotionPolicy.resolve(hint: $0, reducedMotion: reducedMotion)
+        }
+        let branchTransition = policy?.branchTransition ?? .identity
 
-            if let content {
+        Group {
 
-                SimulatorNodeBodyView(node: content, pluginID: pluginID, bindings: bindings, onAction: onAction)
+            if holds {
+
+                if let content {
+
+                    SimulatorNodeBodyView(node: content, pluginID: pluginID, bindings: bindings, onAction: onAction)
+                        .transition(branchTransition)
+
+                }
+
+            } else if let alternate {
+
+                SimulatorNodeBodyView(node: alternate, pluginID: pluginID, bindings: bindings, onAction: onAction)
+                    .transition(branchTransition)
 
             }
 
-        } else if let alternate {
-
-            SimulatorNodeBodyView(node: alternate, pluginID: pluginID, bindings: bindings, onAction: onAction)
-
         }
+        .animation(policy?.animation, value: holds)
 
     }
 
@@ -2383,6 +2744,9 @@ private struct SimulatorBoundEnabledModifierView: View {
 
 private struct SimulatorBoundTintModifierView: View {
 
+    @Environment(\.simulatorTransitionHint) private var transitionHint
+    @Environment(\.accessibilityReduceMotion) private var osReduceMotion
+    @Environment(\.macHooEnvironment) private var hostEnvironment
     let condition: MacHooCondition
     let active: MacHooColorToken
     let inactive: MacHooColorToken
@@ -2393,12 +2757,20 @@ private struct SimulatorBoundTintModifierView: View {
 
     var body: some View {
 
-        let holds = bindings.evaluate(condition, for: pluginID)
-        let color = simulatorResolveColorToken(holds ? active : inactive)
+        let holds         = bindings.evaluate(condition, for: pluginID)
+        let color         = simulatorResolveColorToken(holds ? active : inactive)
+        let reducedMotion = SimulatorMotionPolicy.isReducedMotion(
+            osReduceMotion: osReduceMotion,
+            environment: hostEnvironment
+        )
+        let policy        = transitionHint.map {
+            SimulatorMotionPolicy.resolve(hint: $0, reducedMotion: reducedMotion)
+        }
         // Ternary tint keeps child view identity, focus, and scroll position stable across state flips.
         SimulatorNodeBodyView(node: content, pluginID: pluginID, bindings: bindings, onAction: onAction)
             .tint(color)
             .environment(\.simulatorBindingTint, color)
+            .animation(policy?.animation, value: holds)
 
     }
 
