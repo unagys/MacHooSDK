@@ -373,6 +373,12 @@ public final class MacHooIPCServer {
             guard let pluginID = client.pluginID else { continue }
             if let target = event.targetPluginID, target != pluginID { continue }
             if event.kind == .permissionsChanged, !client.reportsPermissions { continue }
+            if event.kind == .sleepAssertionChanged {
+
+                guard event.targetPluginID == pluginID, client.reportsSleepAssertions,
+                      client.grantedPermissions?.contains(.sleepAssertion) == true else { continue }
+
+            }
             if let grants = client.grantedPermissions, !event.kind.isAllowed(by: grants) { continue }
             let version = client.protocolVersion
             if frames[version] == nil {
@@ -621,6 +627,8 @@ public final class MacHooIPCServer {
             conn.launchGeneration     = handshake.reloadGeneration
             conn.protocolVersion      = message.protocolVersion
             conn.reportsPermissions   = handshake.additionalEvents?.contains(.permissionsChanged) == true
+            conn.reportsSleepAssertions = handshake.sleepAssertionEvents == true
+                && message.protocolVersion.major == 1 && message.protocolVersion.minor >= 8
 
             pendingReloadCleanup[handshake.pluginID]?.cancel()
             pendingReloadCleanup.removeValue(forKey: handshake.pluginID)
@@ -1391,6 +1399,7 @@ private final class ClientConnection {
     var launchGeneration: UInt64?
     var protocolVersion: MacHooProtocolVersion = .current
     var reportsPermissions = false
+    var reportsSleepAssertions = false
     var grantedPermissions: Set<PluginPermission>?
     var ready = false
     var prepared = false

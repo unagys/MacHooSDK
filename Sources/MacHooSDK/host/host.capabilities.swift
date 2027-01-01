@@ -1347,12 +1347,13 @@ public final class DefaultHostCapabilities:
     /// Applies an authoritative decision before the next snapshot or action is delivered.
     public func pushPermissions(_ granted: Set<PluginPermission>, playerHandoff: Bool = false) {
 
-        let clearPlayback = currentPlayback != nil && !granted.contains(.mediaRead)
-        let clearLyrics   = currentLyrics != nil && !granted.contains(.mediaLyrics)
-        let clearDevices  = !connectedDevices.isEmpty && !granted.contains(.devices)
-        let clearWeather  = currentWeather != nil && !granted.contains(.weather)
-        let clearVPN      = currentVPN != nil && !granted.contains(.vpn)
-        let clearCalendar = !upcomingEvents.isEmpty && !granted.contains(.calendar)
+        let clearPlayback       = currentPlayback != nil && !granted.contains(.mediaRead)
+        let clearLyrics         = currentLyrics != nil && !granted.contains(.mediaLyrics)
+        let clearDevices        = !connectedDevices.isEmpty && !granted.contains(.devices)
+        let clearWeather        = currentWeather != nil && !granted.contains(.weather)
+        let clearVPN            = currentVPN != nil && !granted.contains(.vpn)
+        let clearSleepAssertion = activeAssertion != nil && !granted.contains(.sleepAssertion)
+        let clearCalendar       = !upcomingEvents.isEmpty && !granted.contains(.calendar)
 
         if !granted.contains(.systemEvents) {
 
@@ -1386,7 +1387,12 @@ public final class DefaultHostCapabilities:
         if !granted.contains(.sleepAssertion) {
 
             assertionRevision &+= 1
+            assertionSession &+= 1
+            assertionOwner = nil
+            pendingAssertion = nil
+            if clearSleepAssertion { onAssertionChanged.invalidateDelivery() }
             activeAssertion = nil
+            if lastAuthoritativeSleepAssertion != nil { lastAuthoritativeSleepAssertion = .some(nil) }
 
         }
         if !granted.contains(.overlay) {
@@ -1434,6 +1440,7 @@ public final class DefaultHostCapabilities:
         if clearDevices && connectedDevices.isEmpty { onDevicesChanged.replaceSnapshot([]) }
         if clearWeather && currentWeather == nil { pushWeather(nil) }
         if clearVPN && currentVPN == nil { onVPNChanged.replaceSnapshot(nil) }
+        if clearSleepAssertion && activeAssertion == nil { onAssertionChanged.replaceSnapshot(nil) }
         if clearCalendar && upcomingEvents.isEmpty { onEventsChanged.replaceSnapshot([]) }
 
     }
@@ -1443,6 +1450,9 @@ public final class DefaultHostCapabilities:
 
         permissionReport?.reset()
         assertionRevision &+= 1
+        assertionSession &+= 1
+        assertionOwner = nil
+        pendingAssertion = nil
 
         isCapsLockEnabled = nil
         isScreenLocked = false
@@ -1456,7 +1466,9 @@ public final class DefaultHostCapabilities:
         onWeatherChanged.invalidateDelivery()
         currentVPN = nil
         currentNetwork = nil
+        onAssertionChanged.invalidateDelivery()
         activeAssertion = nil
+        lastAuthoritativeSleepAssertion = nil
         invalidateOverlays()
         latestEntry = nil
         currentApp = nil
@@ -1668,6 +1680,15 @@ public final class DefaultHostCapabilities:
     /// The currently active stay-awake sleep assertion, or `nil` when none is held.
     public private(set) var activeAssertion: SleepAssertionState?
     private var assertionRevision: UInt64 = 0
+    private var assertionChangeRevision: UInt64 = 0
+    // A provider may grant two indistinguishable leases in succession, even with the same expiry.
+    private var assertionOwner: UUID?
+    private var assertionSession: UInt64 = 0
+    private var pendingAssertion: (owner: UUID, task: Task<Void, Error>)?
+    private var lastAuthoritativeSleepAssertion: SleepAssertionState??
+
+    /// Emits when `pushSleepAssertion(_:)` delivers an authoritative host sleep assertion update.
+    public let onAssertionChanged = MacHooSignal<SleepAssertionState?>()
 
     /// The hook invoked by `acquireAssertion(_:)`.
     public var onAcquireSleepAssertion: (@MainActor (SleepAssertionState) async throws -> Void)?
@@ -2184,21 +2205,135 @@ public final class DefaultHostCapabilities:
 
     }
 
-    /// Records `state` as `activeAssertion` and invokes `onAcquireSleepAssertion`.
+    /// Replaces `activeAssertion` with an authoritative host-pushed state and emits on `onAssertionChanged`
+    /// without duplicating unchanged snapshots or synthesizing local provider signals.
+    ///
+    /// - Parameter state: The active sleep assertion reported by the host, or `nil` when none is held.
+    public func pushSleepAssertion(_ state: SleepAssertionState?) {
+
+        assertionRevision &+= 1
+        let previousAuthoritative = lastAuthoritativeSleepAssertion
+        let previousActive        = activeAssertion
+        if state == nil, previousActive != nil { assertionOwner = nil }
+        if previousActive != state { assertionChangeRevision &+= 1 }
+        lastAuthoritativeSleepAssertion = .some(state)
+        activeAssertion = state
+
+        if let previousAuthoritative {
+
+            guard previousAuthoritative != state else { return }
+
+        } else if state == nil && previousActive == nil {
+
+            return
+
+        }
+        onAssertionChanged.replaceSnapshot(state)
+
+    }
+
+    /// Invokes `onAcquireSleepAssertion` and records `state` locally only on legacy hosts that do not push
+    /// authoritative `sleepAssertionChanged` updates.
     ///
     /// - Parameter state: The sleep assertion parameters to acquire.
     ///
     /// - Throws: Any error thrown by `onAcquireSleepAssertion`.
     public func acquireAssertion(_ state: SleepAssertionState) async throws {
 
-        assertionRevision &+= 1
-        let revision = assertionRevision
-        try await onAcquireSleepAssertion?(state)
-        if assertionRevision == revision { activeAssertion = state }
+        let owner = UUID()
+        try await acquireAssertion(state, owner: owner)
+        if Task.isCancelled {
+
+            try? await Task { @MainActor in
+
+                try await releaseOwnedAssertion(id: state.assertionID, owner: owner)
+
+            }.value
+            throw CancellationError()
+
+        }
 
     }
 
-    /// Clears `activeAssertion` when its identifier matches `assertionID` and invokes `onReleaseSleepAssertion`.
+    func acquireAssertion(_ state: SleepAssertionState, owner: UUID) async throws {
+
+        try Task.checkCancellation()
+        // Only one assertion can be active. Expiry of its predecessor must not invalidate a pending grant.
+        let session = assertionSession
+        while let pending = pendingAssertion {
+
+            _ = await pending.task.result
+            try Task.checkCancellation()
+            guard assertionSession == session else { throw MacHooServiceError.inactive }
+
+        }
+        assertionRevision &+= 1
+        let revision = assertionRevision
+        let changeRevision = assertionChangeRevision
+        // Once the request is sent, keep the bounded reply alive so a cancelled caller can release a grant.
+        let task = Task { @MainActor in
+
+            guard pendingAssertion?.owner == owner else { throw MacHooServiceError.inactive }
+            defer {
+
+                if pendingAssertion?.owner == owner { pendingAssertion = nil }
+
+            }
+            do {
+
+                try await onAcquireSleepAssertion?(state)
+
+            } catch {
+
+                // The provider may have committed before its reply was lost. A replay of the previous
+                // snapshot alone is not evidence that this request acquired the lease.
+                if pendingAssertion?.owner == owner, assertionChangeRevision != changeRevision,
+                   let granted = activeAssertion,
+                   granted.assertionID == state.assertionID, granted.mode == state.mode, granted.reason == state.reason {
+
+                    try? await releaseAssertion(id: state.assertionID)
+
+                }
+                throw error
+
+            }
+            guard pendingAssertion?.owner == owner else { return }
+            assertionOwner = owner
+            if lastAuthoritativeSleepAssertion == nil, assertionRevision == revision {
+
+                activeAssertion = state
+
+            }
+
+        }
+        pendingAssertion = (owner, task)
+        do {
+
+            try await task.value
+
+        } catch {
+
+            try Task.checkCancellation()
+            throw error
+
+        }
+
+    }
+
+    func releaseOwnedAssertion(id: String, owner: UUID) async throws {
+
+        while assertionOwner == owner, let pending = pendingAssertion {
+
+            _ = await pending.task.result
+
+        }
+        guard assertionOwner == owner else { return }
+        try await releaseAssertion(id: id)
+
+    }
+
+    /// Invokes `onReleaseSleepAssertion` and clears `activeAssertion` locally only on legacy hosts that do not
+    /// push authoritative `sleepAssertionChanged` updates.
     ///
     /// - Parameter assertionID: The identifier of the assertion to release.
     ///
@@ -2208,8 +2343,10 @@ public final class DefaultHostCapabilities:
         let matches = activeAssertion?.assertionID == assertionID
         if matches { assertionRevision &+= 1 }
         let revision = assertionRevision
+        let owner = assertionOwner
         try await onReleaseSleepAssertion?(assertionID)
-        if matches, assertionRevision == revision {
+        if matches, assertionOwner == owner { assertionOwner = nil }
+        if lastAuthoritativeSleepAssertion == nil, matches, assertionRevision == revision {
 
             activeAssertion = nil
 

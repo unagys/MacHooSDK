@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import MacHooSDK
 import Shared
@@ -18,6 +19,21 @@ struct ProbeMain {
             while !Task.isCancelled {
 
                 try await Task.sleep(for: .seconds(60), tolerance: .seconds(6))
+
+            }
+            return
+
+        }
+        if CommandLine.arguments.contains("--sleep-service") {
+
+            do {
+
+                try await SleepServiceProbe.run()
+
+            } catch {
+
+                SleepServiceProbe.recordError("\(error)")
+                exit(1)
 
             }
             return
@@ -169,6 +185,414 @@ private final class ReloadProbe: MacHooPlugin {
         let pid = ProcessInfo.processInfo.processIdentifier
         let text = "\(name) \(pid) \(label) \(sharedValue) \(value) \(Date.now.timeIntervalSince1970)\n"
         FileHandle.standardError.write(Data(text.utf8))
+
+    }
+
+}
+
+@MainActor
+private enum SleepServiceProbe {
+
+    private struct ProbeFailure: Error, CustomStringConvertible { let description: String }
+
+    private static let pluginID = "dev.machoo.test.sleep"
+    private static let waitTimeout: Duration = .seconds(10)
+
+    static func run() async throws {
+
+        let env = ProcessInfo.processInfo.environment
+        guard let socketPath = env["MACHOO_IPC_SOCKET"], !socketPath.isEmpty else {
+
+            throw ProbeFailure(description: "MACHOO_IPC_SOCKET is required for --sleep-service.")
+
+        }
+        let readyPath = env["MACHOO_READY_FILE"].flatMap { $0.isEmpty ? nil : $0 }
+        guard let probeDirPath = env["MACHOO_SLEEP_PROBE_DIR"], !probeDirPath.isEmpty else {
+
+            throw ProbeFailure(description: "MACHOO_SLEEP_PROBE_DIR is required for --sleep-service.")
+
+        }
+        let probeDir = try validateOwnedDirectory(probeDirPath)
+
+        guard let reason = env["MACHOO_SLEEP_REASON"], isValidReasonToken(reason) else {
+
+            throw ProbeFailure(
+                description: "MACHOO_SLEEP_REASON must be 1...80 printable ASCII characters with no leading/trailing spaces."
+            )
+
+        }
+
+        let manifest = PluginManifest(
+            id: pluginID,
+            name: "SleepServiceProbe",
+            version: "1.0.0",
+            summary: "Host-coordinated sleep assertion lifecycle probe",
+            category: .system,
+            symbolName: "bolt",
+            requiredPermissions: [.ipc, .sleepAssertion]
+        )
+        let feature = MacHooFeature(manifest: manifest) { _ in }
+        let runner  = MacHooOutOfProcessRunner(
+            plugin: feature,
+            socketURL: URL(fileURLWithPath: socketPath)
+        )
+
+        var cleanDisconnect = false
+        defer {
+
+            if !cleanDisconnect {
+
+                runner.client.disconnect()
+
+            }
+
+        }
+
+        try await runner.start()
+        if let readyPath, !FileManager.default.isReadableFile(atPath: readyPath) {
+
+            throw ProbeFailure(description: "MACHOO_READY_FILE was not written on start().")
+
+        }
+        guard let services = feature.services else {
+
+            throw ProbeFailure(description: "MacHooServices unavailable after ready.")
+
+        }
+
+        // Wait for initial .sleepAssertion grant if the host applies it right after process launch.
+        if services.status(for: .sleepAssertion) != .granted {
+
+            _ = try await services.permission(.sleepAssertion).changes
+                .filter { $0 == .granted }
+                .wait(timeout: waitTimeout)
+
+        }
+
+        // Stage 1: Verify initial nil snapshot and subscribe BEFORE issuing any action.
+        let initialState = services.power.sleepAssertion
+        guard initialState.current == nil, services.power.activeSleepAssertion == nil else {
+
+            throw ProbeFailure(description: "Expected initial sleepAssertion state to be nil.")
+
+        }
+
+        var events: [SleepAssertionState?] = []
+        try writeJSON(
+            ["initialActive": false, "eventCount": events.count, "permission": "granted"],
+            to: probeDir.appending(path: "stage-1-ready.json")
+        )
+        try await waitForTrigger("go-scoped", in: probeDir)
+        let scoped = Task { @MainActor in
+
+            try await services.power.withSleepAssertion(id: "scoped", mode: .system, reason: reason) {
+
+                try writeJSON(["held": initialState.current?.assertionID == "scoped"],
+                              to: probeDir.appending(path: "stage-scoped.json"))
+                try await Task.sleep(for: waitTimeout)
+
+            }
+
+        }
+        defer { scoped.cancel() }
+        try await waitForTrigger("go-cancel", in: probeDir)
+        scoped.cancel()
+        do {
+
+            try await scoped.value
+            throw ProbeFailure(description: "Scoped assertion did not propagate cancellation.")
+
+        } catch is CancellationError {
+
+            try writeJSON(["active": initialState.current != nil], to: probeDir.appending(path: "stage-cancelled.json"))
+
+        }
+        let sub1 = initialState.changes.connect { events.append($0) }
+        defer { sub1.disconnect() }
+        try await waitForTrigger("go-acquire-1", in: probeDir)
+
+        // Stage 2: Acquire lease-1 (.system, expiresAt: nil) and require host-assigned future expiry.
+        let before1 = Date()
+        let countBefore1 = events.count
+        try await services.power.preventSleep(id: "lease-1", mode: .system, reason: reason, expiresAt: nil)
+        let acquired1: SleepAssertionState = try await waitForMatchingEvent(
+            afterIndex: countBefore1, in: { events }
+        ) { next in
+
+            guard let next,
+                  next.assertionID == "lease-1",
+                  next.mode == .system,
+                  next.reason == reason,
+                  let expiry = next.expiresAt,
+                  expiry > before1
+            else { return nil }
+            return next
+        }
+        guard services.power.sleepAssertion.current == acquired1 else {
+
+            throw ProbeFailure(description: "sleepAssertion.current did not match authoritative lease-1.")
+
+        }
+        try writeJSON(
+            [
+                "assertionID": acquired1.assertionID,
+                "mode": acquired1.mode.rawValue,
+                "reason": acquired1.reason,
+                "expiresAtEpoch": acquired1.expiresAt?.timeIntervalSince1970 ?? 0,
+                "eventCount": events.count
+            ],
+            to: probeDir.appending(path: "stage-2-acquired.json")
+        )
+        try await waitForTrigger("go-release-1", in: probeDir)
+
+        // Stage 3: Explicit allowSleep release and require host-pushed nil event.
+        let countBeforeRelease = events.count
+        try await services.power.allowSleep(id: "lease-1")
+        _ = try await waitForMatchingEvent(afterIndex: countBeforeRelease, in: { events }) { next in
+            next == nil ? true : nil
+        }
+        guard services.power.sleepAssertion.current == nil, services.power.activeSleepAssertion == nil else {
+
+            throw ProbeFailure(description: "sleepAssertion.current remained non-nil after release.")
+
+        }
+        try writeJSON(
+            ["active": false, "eventCount": events.count],
+            to: probeDir.appending(path: "stage-3-released.json")
+        )
+        try await waitForTrigger("go-reacquire-2", in: probeDir)
+
+        // Stage 4: Re-acquire lease-2 (.system, nil expiry), wait for host-assigned future expiry, then host revokes.
+        let before2 = Date()
+        let countBefore2 = events.count
+        try await services.power.preventSleep(id: "lease-2", mode: .system, reason: reason, expiresAt: nil)
+        let acquired2: SleepAssertionState = try await waitForMatchingEvent(
+            afterIndex: countBefore2, in: { events }
+        ) { next in
+
+            guard let next,
+                  next.assertionID == "lease-2",
+                  next.mode == .system,
+                  next.reason == reason,
+                  let expiry = next.expiresAt,
+                  expiry > before2
+            else { return nil }
+            return next
+        }
+        guard services.power.sleepAssertion.current == acquired2 else {
+
+            throw ProbeFailure(description: "sleepAssertion.current did not match authoritative lease-2.")
+
+        }
+        let pending = Task { @MainActor in
+
+            try await initialState.changes.wait(timeout: waitTimeout)
+
+        }
+        defer { pending.cancel() }
+        await Task.yield()
+        try writeJSON(
+            [
+                "assertionID": acquired2.assertionID,
+                "mode": acquired2.mode.rawValue,
+                "reason": acquired2.reason,
+                "expiresAtEpoch": acquired2.expiresAt?.timeIntervalSince1970 ?? 0,
+                "eventCount": events.count
+            ],
+            to: probeDir.appending(path: "stage-4-reacquired.json")
+        )
+
+        // Wait for host partial revocation of .sleepAssertion.
+        if services.status(for: .sleepAssertion) != .denied {
+
+            _ = try await services.permission(.sleepAssertion).changes
+                .filter { $0 == .denied }
+                .wait(timeout: waitTimeout)
+
+        }
+        guard services.power.sleepAssertion.current == nil,
+              services.power.activeSleepAssertion == nil,
+              initialState.current == nil
+        else {
+
+            throw ProbeFailure(description: "sleepAssertion state did not clear on revocation.")
+
+        }
+        do {
+
+            _ = try await pending.value
+            throw ProbeFailure(description: "Revocation delivered data to a pending service wait.")
+
+        } catch is CancellationError {
+
+            // The revoked permission domain must cancel its pending wait before re-grant.
+
+        }
+        var deniedPreventSleep = false
+        do {
+
+            try await services.power.preventSleep(id: "lease-denied", mode: .system, reason: reason, expiresAt: nil)
+
+        } catch MacHooServiceError.denied(.sleepAssertion) {
+
+            deniedPreventSleep = true
+
+        }
+        guard deniedPreventSleep else {
+
+            throw ProbeFailure(description: "preventSleep did not fail with .denied(.sleepAssertion) after revocation.")
+
+        }
+        try writeJSON(
+            ["status": "denied", "active": false, "deniedPreventSleep": true, "waitCancelled": true],
+            to: probeDir.appending(path: "stage-5-revoked.json")
+        )
+
+        // Stage 5: Wait for host re-grant, bind fresh state in new domain lifetime, acquire lease-3, wait for disconnect.
+        if services.status(for: .sleepAssertion) != .granted {
+
+            _ = try await services.permission(.sleepAssertion).changes
+                .filter { $0 == .granted }
+                .wait(timeout: waitTimeout)
+
+        }
+        let regrantedState = services.power.sleepAssertion
+        guard regrantedState.current == nil else {
+
+            throw ProbeFailure(description: "Expected nil sleepAssertion state immediately after re-grant.")
+
+        }
+        var regrantedEvents: [SleepAssertionState?] = []
+        let sub2 = regrantedState.changes.connect { regrantedEvents.append($0) }
+        defer { sub2.disconnect() }
+
+        let before3 = Date()
+        let countBefore3 = regrantedEvents.count
+        try await services.power.preventSleep(id: "lease-3", mode: .system, reason: reason, expiresAt: nil)
+        let acquired3: SleepAssertionState = try await waitForMatchingEvent(
+            afterIndex: countBefore3, in: { regrantedEvents }
+        ) { next in
+
+            guard let next,
+                  next.assertionID == "lease-3",
+                  next.mode == .system,
+                  next.reason == reason,
+                  let expiry = next.expiresAt,
+                  expiry > before3
+            else { return nil }
+            return next
+        }
+        guard regrantedState.current == acquired3, events.count == 3, initialState.current == nil else {
+
+            throw ProbeFailure(description: "Re-granted sleepAssertion.current did not match lease-3.")
+
+        }
+        try writeJSON(
+            [
+                "assertionID": acquired3.assertionID,
+                "mode": acquired3.mode.rawValue,
+                "reason": acquired3.reason,
+                "expiresAtEpoch": acquired3.expiresAt?.timeIntervalSince1970 ?? 0,
+                "eventCount": regrantedEvents.count
+            ],
+            to: probeDir.appending(path: "stage-6-regranted-acquired.json")
+        )
+        try await waitForTrigger("go-disconnect", in: probeDir)
+
+        // Leave lease-3 active so the host must reclaim the assertion on disconnect.
+        try writeJSON(["disconnecting": true], to: probeDir.appending(path: "stage-7-disconnecting.json"))
+        cleanDisconnect = true
+        await runner.stop()
+
+    }
+
+    static func recordError(_ message: String) {
+
+        FileHandle.standardError.write(Data("SleepServiceProbe failed: \(message)\n".utf8))
+        if let dir = ProcessInfo.processInfo.environment["MACHOO_SLEEP_PROBE_DIR"],
+           let validated = try? validateOwnedDirectory(dir)
+        {
+
+            try? Data(message.utf8).write(to: validated.appending(path: "error.txt"), options: .atomic)
+
+        }
+
+    }
+
+    private static func validateOwnedDirectory(_ path: String) throws -> URL {
+
+        var trimmed = path
+        while trimmed.count > 1 && trimmed.hasSuffix("/") { trimmed.removeLast() }
+        var info = stat()
+        guard lstat(trimmed, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFDIR,
+              info.st_uid == geteuid()
+        else {
+
+            throw ProbeFailure(description: "MACHOO_SLEEP_PROBE_DIR must be an existing user-owned non-symlink directory.")
+
+        }
+        return URL(fileURLWithPath: trimmed, isDirectory: true)
+
+    }
+
+    private static func isValidReasonToken(_ reason: String) -> Bool {
+
+        guard !reason.isEmpty,
+              reason.count <= 80,
+              reason == reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        else { return false }
+        return reason.utf8.allSatisfy { $0 >= 0x20 && $0 <= 0x7E }
+
+    }
+
+    private static func writeJSON(_ object: [String: Any], to url: URL) throws {
+
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        try data.write(to: url, options: .atomic)
+
+    }
+
+    private static func waitForTrigger(_ name: String, in directory: URL) async throws {
+
+        let trigger = directory.appending(path: name)
+        let deadline = ContinuousClock.now + waitTimeout
+        while !FileManager.default.fileExists(atPath: trigger.path) {
+
+            if ContinuousClock.now >= deadline {
+
+                throw ProbeFailure(description: "Timed out waiting for host trigger '\(name)'.")
+
+            }
+            try await Task.sleep(for: .milliseconds(20), tolerance: .milliseconds(5))
+
+        }
+
+    }
+
+    private static func waitForMatchingEvent<T>(
+        afterIndex index: Int,
+        in source: @MainActor () -> [SleepAssertionState?],
+        match: (SleepAssertionState?) -> T?
+    ) async throws -> T {
+
+        let deadline = ContinuousClock.now + waitTimeout
+        while ContinuousClock.now < deadline {
+
+            let snapshot = source()
+            if snapshot.count > index {
+
+                for entry in snapshot[index...] {
+
+                    if let matched = match(entry) { return matched }
+
+                }
+
+            }
+            try await Task.sleep(for: .milliseconds(10), tolerance: .milliseconds(2))
+
+        }
+        throw ProbeFailure(description: "Timed out waiting for matching authoritative sleepAssertionChanged event.")
 
     }
 

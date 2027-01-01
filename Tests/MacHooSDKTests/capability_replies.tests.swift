@@ -795,6 +795,410 @@ struct CapabilityRepliesTests {
 
     }
 
+    @Test("Cancelling after the provider commits releases the live lease even on timeout", arguments: [false, true])
+    func cancellationBeforeSleepReply(dropReply: Bool) async throws {
+
+        let dir = try makeSocketDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let socket = dir.appending(path: "pending.sock")
+        let server = MacHooIPCServer(socketURL: socket)
+        let reply = SignalGate()
+        var requests: [String] = []
+        server.resolvePermissions = { Set($0.requestedPermissions) }
+        server.onCapabilityRequestWithResponse = { [weak server] requestID, request in
+
+            requests.append(request.capabilityAction)
+            let acquiring = request.capabilityAction == "sleep.acquire"
+            let value: SleepAssertionState? = acquiring
+                ? .init(assertionID: "pending", mode: .system, reason: "Work")
+                : nil
+            if let event = try? HostEventPayload.encode(
+                kind: .sleepAssertionChanged, value: value, targetPluginID: request.pluginID
+            ) {
+
+                server?.broadcastEvent(event)
+
+            }
+            if acquiring { await reply.wait(timeout: .seconds(20)) }
+            return CapabilityResponsePayload(inReplyTo: requestID, pluginID: request.pluginID, accepted: true)
+
+        }
+        try server.start()
+        defer { server.stop() }
+        defer { reply.open() }
+        let feature = MacHooFeature(manifest: PluginManifest(
+            id: pluginID, name: "Power", version: "1.0.0", summary: "Pending lease", category: .system,
+            symbolName: "bolt", requiredPermissions: [.ipc, .sleepAssertion]
+        )) { _ in }
+        let runner = MacHooOutOfProcessRunner(plugin: feature, socketURL: socket)
+        try await runner.start()
+        let power = try #require(feature.services).power
+        let task = Task { @MainActor in
+
+            try await power.withSleepAssertion(id: "pending", mode: .system, reason: "Work") {
+
+                Issue.record("A cancelled acquisition must not start work.")
+
+            }
+
+        }
+        try await waitUntil { power.activeSleepAssertion?.assertionID == "pending" }
+        task.cancel()
+        await Task.yield()
+        if !dropReply { reply.open() }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(requests == ["sleep.acquire", "sleep.release"])
+        #expect(power.activeSleepAssertion == nil)
+        reply.open()
+        await runner.stop()
+
+    }
+
+    @Test("Sleep assertion events preserve legacy handshakes, authoritative expiry and revocation")
+    func sleep_assertion_events_opt_in_authoritative_state_validation_and_revocation() async throws {
+
+        let dir = try makeSocketDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let socketURL = dir.appending(path: "sleep-events.sock")
+
+        var handshakes: [HandshakePayload] = []
+        let server = MacHooIPCServer(socketURL: socketURL)
+        server.resolvePermissions = { handshake in
+            handshakes.append(handshake)
+            return Set(handshake.requestedPermissions)
+        }
+
+        let hostExpiry1 = Date(timeIntervalSince1970: 1_900_000_000)
+        let hostExpiry2 = Date(timeIntervalSince1970: 1_900_014_400)
+        let hostExpiry3 = Date(timeIntervalSince1970: 1_900_028_800)
+
+        let mode = StateBox<String>("push-before-ack")
+        let pendingEvent = StateBox<HostEventPayload?>(nil)
+        server.onCapabilityRequestWithResponse = { [weak server] requestID, request in
+            switch request.capabilityAction {
+            case "sleep.acquire":
+                let id     = request.arguments["assertionID"] ?? ""
+                let rawMod = request.arguments["mode"] ?? "display"
+                let reason = request.arguments["reason"] ?? ""
+                let parsed = SleepAssertionMode(rawValue: rawMod) ?? .display
+                let expiry: Date = switch id {
+                case "lease-1": hostExpiry1
+                case "lease-2": hostExpiry2
+                default: hostExpiry3
+                }
+                let committed = SleepAssertionState(assertionID: id, mode: parsed, reason: reason, expiresAt: expiry)
+                if mode.value == "push-before-ack" {
+
+                    if let event = try? HostEventPayload.encode(
+                        kind: .sleepAssertionChanged, value: Optional.some(committed), targetPluginID: request.pluginID
+                    ) {
+
+                        server?.broadcastEvent(event)
+
+                    }
+
+                } else if mode.value == "push-after-ack" {
+
+                    pendingEvent.value = try? HostEventPayload.encode(
+                        kind: .sleepAssertionChanged, value: Optional.some(committed), targetPluginID: request.pluginID
+                    )
+
+                }
+                return CapabilityResponsePayload(inReplyTo: requestID, pluginID: request.pluginID, accepted: true)
+
+            case "sleep.release":
+                if let event = try? HostEventPayload.encode(
+                    kind: .sleepAssertionChanged,
+                    value: Optional<SleepAssertionState>.none,
+                    targetPluginID: request.pluginID
+                ) {
+
+                    server?.broadcastEvent(event)
+
+                }
+                return CapabilityResponsePayload(inReplyTo: requestID, pluginID: request.pluginID, accepted: true)
+
+            default:
+                return CapabilityResponsePayload(inReplyTo: requestID, pluginID: request.pluginID, accepted: true)
+            }
+        }
+        try server.start()
+        defer { server.stop() }
+
+        // 1. Plugin WITHOUT .sleepAssertion must not opt into .sleepAssertionChanged and must reject targeted frames.
+        let plainID = "dev.example.no-sleep"
+        let plainPlugin = CapturePlugin(id: plainID, permissions: [.ipc])
+        let plainRunner = MacHooOutOfProcessRunner(plugin: plainPlugin, socketURL: socketURL)
+        try await plainRunner.start()
+        let plainHS = try #require(handshakes.last { $0.pluginID == plainID })
+        #expect(plainHS.sleepAssertionEvents == nil)
+
+        let unsolicited = SleepAssertionState(assertionID: "leak", mode: .system, reason: "Denied", expiresAt: hostExpiry1)
+        server.broadcastEvent(try HostEventPayload.encode(
+            kind: .sleepAssertionChanged, value: Optional.some(unsolicited), targetPluginID: plainID
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(plainRunner.capabilities.activeAssertion == nil)
+        await plainRunner.stop()
+
+        // 2. Authorized MacHooFeature plugin WITH .sleepAssertion opts in and tracks authoritative host state.
+        let sleepID = "dev.example.sleep-service"
+        let manifest = PluginManifest(
+            id: sleepID,
+            name: "SleepService",
+            version: "1.0.0",
+            summary: "Authoritative sleep assertion probe",
+            category: .system,
+            symbolName: "bolt",
+            requiredPermissions: [.ipc, .sleepAssertion]
+        )
+        let feature = MacHooFeature(manifest: manifest) { _ in }
+        let runner = MacHooOutOfProcessRunner(plugin: feature, socketURL: socketURL)
+        try await runner.start()
+        let services = try #require(feature.services)
+
+        let sleepHS = try #require(handshakes.last { $0.pluginID == sleepID })
+        // The previous Swift server decodes additionalEvents as a closed enum, including on ACK-only hosts.
+        struct LegacyHandshake: Decodable {
+
+            enum Event: String, Decodable { case permissionsChanged }
+            let additionalEvents: [Event]
+
+        }
+        let oldHost = try JSONDecoder().decode(LegacyHandshake.self, from: JSONEncoder().encode(sleepHS))
+        #expect(oldHost.additionalEvents == [.permissionsChanged])
+        #expect(sleepHS.sleepAssertionEvents == true)
+
+        // Initial null snapshot from host establishes authoritative mode without spurious emission.
+        var observed: [SleepAssertionState?] = []
+        let sub = services.power.sleepAssertion.changes.connect { observed.append($0) }
+        defer { sub.disconnect() }
+
+        server.broadcastEvent(try HostEventPayload.encode(
+            kind: .sleepAssertionChanged, value: Optional<SleepAssertionState>.none, targetPluginID: sleepID
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(services.power.sleepAssertion.current == nil)
+        #expect(observed.isEmpty)
+
+        // 3a. Push arrives BEFORE ack: ack (nil expiry) must not overwrite host-assigned future expiry.
+        mode.value = "push-before-ack"
+        try await services.power.preventSleep(id: "lease-1", mode: .system, reason: "ProbeReason", expiresAt: nil)
+        try await waitUntil { observed.count == 1 }
+        let first = try #require(observed[0])
+        #expect(first.assertionID == "lease-1")
+        #expect(first.mode == .system)
+        #expect(first.reason == "ProbeReason")
+        #expect(first.expiresAt == hostExpiry1)
+        #expect(services.power.sleepAssertion.current == first)
+
+        // Duplicate identical host event produces zero duplicate callbacks.
+        server.broadcastEvent(try HostEventPayload.encode(
+            kind: .sleepAssertionChanged, value: Optional.some(first), targetPluginID: sleepID
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(observed.count == 1)
+
+        // Explicit release emits JSON null -> nil state.
+        try await services.power.allowSleep(id: "lease-1")
+        try await waitUntil { observed.count == 2 }
+        #expect(observed[1] == nil)
+        #expect(services.power.sleepAssertion.current == nil)
+
+        // 3b. Ack arrives BEFORE push: no synthetic local signal, authoritative event arrives after ack.
+        mode.value = "push-after-ack"
+        try await services.power.preventSleep(id: "lease-2", mode: .system, reason: "Line one\nLine two")
+        #expect(services.power.sleepAssertion.current == nil)
+        #expect(observed.count == 2)
+        server.broadcastEvent(try #require(pendingEvent.value))
+        try await waitUntil { observed.count == 3 }
+        let second = try #require(observed[2])
+        #expect(second.reason == "Line one\nLine two")
+        #expect(second.assertionID == "lease-2")
+        #expect(second.expiresAt == hostExpiry2)
+        #expect(services.power.sleepAssertion.current == second)
+
+        // 4. Reject broadcast (targetPluginID == nil), foreign targetPluginID, and malformed payloads.
+        let rogue = SleepAssertionState(assertionID: "rogue", mode: .display, reason: "Bad", expiresAt: hostExpiry3)
+        server.broadcastEvent(try HostEventPayload.encode(
+            kind: .sleepAssertionChanged, value: Optional.some(rogue), targetPluginID: nil
+        ))
+        server.broadcastEvent(try HostEventPayload.encode(
+            kind: .sleepAssertionChanged, value: Optional.some(rogue), targetPluginID: "dev.example.foreign"
+        ))
+        let malformedPayloads: [Data] = [
+            Data("{not-json".utf8),
+            Data(#"{"assertionID":"","mode":"system","reason":"ok"}"#.utf8),
+            Data(#"{"assertionID":"bad\nid","mode":"system","reason":"ok"}"#.utf8),
+            Data(#"{"assertionID":"ok","mode":"turbo","reason":"ok"}"#.utf8),
+            Data(#"{"assertionID":"ok","mode":"system","reason":"   "}"#.utf8),
+            Data(#"{"assertionID":"ok","mode":"system","reason":"ok","expiresAt":"not-a-date"}"#.utf8),
+        ]
+        for raw in malformedPayloads {
+
+            server.broadcastEvent(HostEventPayload(kind: .sleepAssertionChanged, targetPluginID: sleepID, data: raw))
+
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(services.power.sleepAssertion.current == second)
+        #expect(observed.count == 3)
+
+        // 5. Revocation clears state, disconnects scoped listener, blocks events and commands.
+        #expect(server.setGrantedPermissions([.ipc], for: sleepID))
+        try await waitUntil { services.status(for: .sleepAssertion) == .denied }
+        #expect(services.power.sleepAssertion.current == nil)
+        #expect(services.power.activeSleepAssertion == nil)
+        server.broadcastEvent(try HostEventPayload.encode(
+            kind: .sleepAssertionChanged, value: Optional.some(rogue), targetPluginID: sleepID
+        ))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(services.power.sleepAssertion.current == nil)
+        #expect(observed.count == 3)
+        await #expect(throws: MacHooServiceError.denied(.sleepAssertion)) {
+            try await services.power.preventSleep(id: "denied", mode: .system, reason: "Blocked")
+        }
+
+        // 6. Re-grant -> fresh state lifetime -> re-acquire -> stop/disconnect clears session state.
+        #expect(server.setGrantedPermissions([.ipc, .sleepAssertion], for: sleepID))
+        try await waitUntil { services.status(for: .sleepAssertion) == .granted }
+        var afterRegrant: [SleepAssertionState?] = []
+        let sub2 = services.power.sleepAssertion.changes.connect { afterRegrant.append($0) }
+        defer { sub2.disconnect() }
+
+        mode.value = "push-before-ack"
+        try await services.power.preventSleep(id: "lease-3", mode: .system, reason: "ProbeReason", expiresAt: nil)
+        try await waitUntil { afterRegrant.count == 1 }
+        #expect(afterRegrant[0]?.assertionID == "lease-3")
+        #expect(afterRegrant[0]?.expiresAt == hostExpiry3)
+
+        await runner.stop()
+        #expect(runner.capabilities.activeAssertion == nil)
+        #expect(runner.capabilities.onAssertionChanged.listenerCount == 0)
+
+        // 7. Legacy ACK-only host (never pushes sleepAssertionChanged): local current-state fallback still works without synthetic signals.
+        let legacySocket = dir.appending(path: "sleep-legacy.sock")
+        let legacyServer = MacHooIPCServer(socketURL: legacySocket)
+        legacyServer.onCapabilityRequest = { _ in }
+        try legacyServer.start()
+        defer { legacyServer.stop() }
+
+        let legacyFeature = MacHooFeature(manifest: manifest) { _ in }
+        let legacyRunner = MacHooOutOfProcessRunner(plugin: legacyFeature, socketURL: legacySocket)
+        try await legacyRunner.start()
+        let legacyServices = try #require(legacyFeature.services)
+        var legacySignals: [SleepAssertionState?] = []
+        let legacySub = legacyServices.power.sleepAssertion.changes.connect { legacySignals.append($0) }
+        defer { legacySub.disconnect() }
+
+        try await legacyServices.power.preventSleep(id: "legacy-lease", mode: .display, reason: "LegacyHost")
+        #expect(legacyServices.power.sleepAssertion.current?.assertionID == "legacy-lease")
+        #expect(legacyServices.power.activeSleepAssertion?.assertionID == "legacy-lease")
+        #expect(legacySignals.isEmpty)
+
+        try await legacyServices.power.allowSleep(id: "legacy-lease")
+        #expect(legacyServices.power.sleepAssertion.current == nil)
+        #expect(legacySignals.isEmpty)
+        await legacyRunner.stop()
+
+        // 8. Raw AF_UNIX wire delivery (bypassing MacHooIPCServer filtering) verifies client-side
+        //    rejection of undeclared, foreign-target, broadcast, malformed, and post-revocation frames.
+        let rawSocket = dir.appending(path: "sleep-raw.sock")
+        let rawPeer = RawWirePeer(socketURL: rawSocket) { incoming in
+            switch incoming.payload {
+            case .handshake, .reloadNotice:
+                return MacHooWireMessage(
+                    payload: .ack(WireAckPayload(inReplyTo: incoming.requestID, accepted: true))
+                )
+            default:
+                return nil
+            }
+        }
+        try rawPeer.start()
+        defer { rawPeer.stop() }
+
+        let rawPlainPlugin = CapturePlugin(id: plainID, permissions: [.ipc])
+        let rawPlainRunner = MacHooOutOfProcessRunner(plugin: rawPlainPlugin, socketURL: rawSocket)
+        try await rawPlainRunner.start()
+        rawPeer.send(.init(payload: .hostEvent(try HostEventPayload.encode(
+            kind: .sleepAssertionChanged, value: Optional.some(unsolicited), targetPluginID: plainID
+        ))))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(rawPlainRunner.capabilities.activeAssertion == nil)
+        await rawPlainRunner.stop()
+
+        let rawFeature = MacHooFeature(manifest: manifest) { _ in }
+        let rawRunner = MacHooOutOfProcessRunner(plugin: rawFeature, socketURL: rawSocket)
+        try await rawRunner.start()
+        let rawServices = try #require(rawFeature.services)
+        var rawObserved: [SleepAssertionState?] = []
+        let rawSub = rawServices.power.sleepAssertion.changes.connect { rawObserved.append($0) }
+        defer { rawSub.disconnect() }
+
+        rawPeer.send(.init(payload: .hostEvent(try HostEventPayload.encode(
+            kind: .sleepAssertionChanged, value: Optional.some(unsolicited), targetPluginID: sleepID
+        ))))
+        rawPeer.send(.init(payload: .hostEvent(HostEventPayload(
+            kind: .permissionsChanged,
+            targetPluginID: sleepID,
+            data: Data(#"{"granted":["ipc","sleepAssertion"]}"#.utf8)
+        ))))
+        try await waitUntil { rawServices.status(for: .sleepAssertion) == .granted }
+        #expect(rawObserved.isEmpty)
+        #expect(rawRunner.capabilities.activeAssertion == nil)
+
+        let validRaw = SleepAssertionState(assertionID: "lease-raw", mode: .system, reason: "RawValid", expiresAt: hostExpiry1)
+        rawPeer.send(.init(payload: .hostEvent(try HostEventPayload.encode(
+            kind: .sleepAssertionChanged, value: Optional.some(validRaw), targetPluginID: sleepID
+        ))))
+        try await waitUntil { rawObserved.count == 1 }
+        #expect(rawServices.power.sleepAssertion.current == validRaw)
+
+        // Direct wire delivery of foreign target, broadcast (nil target), and malformed payload must be ignored.
+        rawPeer.send(.init(payload: .hostEvent(try HostEventPayload.encode(
+            kind: .sleepAssertionChanged, value: Optional.some(rogue), targetPluginID: "dev.example.foreign"
+        ))))
+        rawPeer.send(.init(payload: .hostEvent(try HostEventPayload.encode(
+            kind: .sleepAssertionChanged, value: Optional.some(rogue), targetPluginID: nil
+        ))))
+        rawPeer.send(.init(payload: .hostEvent(HostEventPayload(
+            kind: .sleepAssertionChanged,
+            targetPluginID: sleepID,
+            data: Data(#"{"assertionID":"bad\nid","mode":"system","reason":"ok"}"#.utf8)
+        ))))
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(rawServices.power.sleepAssertion.current == validRaw)
+        #expect(rawObserved.count == 1)
+
+        // Direct wire revocation followed by targeted push must remain cleared.
+        rawPeer.send(.init(payload: .hostEvent(HostEventPayload(
+            kind: .permissionsChanged,
+            targetPluginID: sleepID,
+            data: Data(#"{"granted":["ipc"]}"#.utf8)
+        ))))
+        try await waitUntil { rawServices.status(for: .sleepAssertion) == .denied }
+        #expect(rawServices.power.sleepAssertion.current == nil)
+        rawPeer.send(.init(payload: .hostEvent(try HostEventPayload.encode(
+            kind: .sleepAssertionChanged, value: Optional.some(rogue), targetPluginID: sleepID
+        ))))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(rawServices.power.sleepAssertion.current == nil)
+        #expect(rawObserved.count == 1)
+        await rawRunner.stop()
+
+    }
+
+    private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !condition() {
+
+            if ContinuousClock.now > deadline { throw MacHooEventError.timeout }
+            try await Task.sleep(for: .milliseconds(10), tolerance: .milliseconds(2))
+
+        }
+
+    }
+
 }
 
 // MARK: - Deterministic Synchronization & Test Helpers
@@ -989,6 +1393,32 @@ private final class RawWirePeer {
 
         }
         unlink(socketURL.path)
+
+    }
+
+    func send(_ message: MacHooWireMessage) {
+
+        guard let wire = try? codec.encodeLine(message) else {
+
+            Issue.record("Could not encode raw wire test frame.")
+            return
+
+        }
+        for fd in clientSources.keys {
+
+            let written = wire.withUnsafeBytes { raw in
+
+                guard let base = raw.baseAddress else { return 0 }
+                return Darwin.write(fd, base, raw.count)
+
+            }
+            if written != wire.count {
+
+                Issue.record("Incomplete raw push write from the test peer.")
+
+            }
+
+        }
 
     }
 

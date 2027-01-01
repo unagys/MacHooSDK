@@ -868,11 +868,22 @@ public struct MacHooPower {
 
     // MARK: - Stay-Awake Sleep Assertions
 
+    /// Exposes the declaration- and lifetime-guarded stay-awake sleep assertion state (`.sleepAssertion`).
+    public var sleepAssertion: MacHooState<SleepAssertionState?> {
+
+        let provider = sleepProvider
+        return services.guardedOptionalSignalState(
+            requiring: .sleepAssertion,
+            current: { provider.activeAssertion },
+            events: provider.onAssertionChanged
+        )
+
+    }
+
     /// Returns the currently held sleep assertion when active and `.sleepAssertion` is declared, or `nil`.
     public var activeSleepAssertion: SleepAssertionState? {
 
-        guard services.canRequest(.sleepAssertion) else { return nil }
-        return sleepProvider.activeAssertion
+        sleepAssertion.current
 
     }
 
@@ -892,6 +903,14 @@ public struct MacHooPower {
         reason: String,
         expiresAt: Date? = nil,
         now: Date = Date()
+    ) async throws {
+
+        try await acquireSleep(id: id, mode: mode, reason: reason, expiresAt: expiresAt, now: now, owner: UUID())
+
+    }
+
+    private func acquireSleep(
+        id: String, mode: SleepAssertionMode, reason: String, expiresAt: Date?, now: Date, owner: UUID
     ) async throws {
 
         try services.require(.sleepAssertion)
@@ -920,7 +939,15 @@ public struct MacHooPower {
         let state    = SleepAssertionState(assertionID: trimmedID, mode: mode, reason: trimmedReason, expiresAt: expiresAt)
         let provider = sleepProvider
         let scope = services.lifetime.domain(.sleepAssertion)
-        try await provider.acquireAssertion(state)
+        if let host = provider as? DefaultHostCapabilities {
+
+            try await host.acquireAssertion(state, owner: owner)
+
+        } else {
+
+            try await provider.acquireAssertion(state)
+
+        }
 
         // Revocation releases the lease in the host. Never release an identically named successor.
         if !scope.active && services.lifetime.active {
@@ -931,11 +958,35 @@ public struct MacHooPower {
         }
         if Task.isCancelled || !services.lifetime.active {
 
-            try? await provider.releaseAssertion(id: trimmedID)
+            try? await releaseOwnedSleep(id: trimmedID, owner: owner, provider: provider, scope: scope)
             try Task.checkCancellation()
             throw MacHooServiceError.inactive
 
         }
+
+    }
+
+    // The transport checks cancellation before sending. Await a fresh task and recheck ownership inside it.
+    private func releaseOwnedSleep(
+        id: String, owner: UUID, provider: any SleepAssertionCapability, scope: MacHooLifetime
+    ) async throws {
+
+        try await Task { @MainActor in
+
+            guard scope.active || !services.lifetime.active else { return }
+            if let host = provider as? DefaultHostCapabilities {
+
+                try await host.releaseOwnedAssertion(id: id, owner: owner)
+                return
+
+            } else if provider.activeAssertion?.assertionID != id {
+
+                return
+
+            }
+            try await provider.releaseAssertion(id: id)
+
+        }.value
 
     }
 
@@ -988,7 +1039,8 @@ public struct MacHooPower {
         operation: @MainActor () async throws -> Result
     ) async throws -> Result {
 
-        try await preventSleep(id: id, mode: mode, reason: reason, expiresAt: expiresAt)
+        let owner = UUID()
+        try await acquireSleep(id: id, mode: mode, reason: reason, expiresAt: expiresAt, now: Date(), owner: owner)
         let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
         let provider  = sleepProvider
         let scope     = services.lifetime.domain(.sleepAssertion)
@@ -1000,7 +1052,7 @@ public struct MacHooPower {
 
         } catch {
 
-            if scope.active || !services.lifetime.active { try? await provider.releaseAssertion(id: trimmedID) }
+            try? await releaseOwnedSleep(id: trimmedID, owner: owner, provider: provider, scope: scope)
             throw error
 
         }
@@ -1011,15 +1063,10 @@ public struct MacHooPower {
             throw MacHooServiceError.inactive
 
         }
-        if Task.isCancelled || !services.lifetime.active {
-
-            try? await provider.releaseAssertion(id: trimmedID)
-            try Task.checkCancellation()
-            throw MacHooServiceError.inactive
-
-        }
-
-        try await allowSleep(id: trimmedID)
+        try await releaseOwnedSleep(id: trimmedID, owner: owner, provider: provider, scope: scope)
+        try Task.checkCancellation()
+        try services.require(.sleepAssertion)
+        guard scope.active else { throw MacHooServiceError.inactive }
         return value
 
     }
