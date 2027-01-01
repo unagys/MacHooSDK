@@ -1060,6 +1060,7 @@ struct SimulatorBoundOffscreenVisualTests {
         .overlay(alignment: .bottom) { bindingFixtureCaption }
         let islandExpandedImage = try renderAppKitHosted(islandExpandedView, size: CGSize(width: 468, height: 228), scale: 2)
         #expect(islandExpandedImage.width == 936)
+        assertActiveControlColorsAndRetinaSharpness(in: islandExpandedImage)
 
         // 3. Hardware Notch expanded bound panel with fixed hardware-notch guide.
         let notchExpandedView = MacHooNotchPreview(
@@ -1260,23 +1261,108 @@ private func waitUntil(
 }
 
 @MainActor
+private func assertActiveControlColorsAndRetinaSharpness(in image: CGImage) {
+
+    let width       = image.width
+    let height      = image.height
+    let bytesPerRow = width * 4
+    // The context retains its own backing store throughout both scans.
+    guard let context = CGContext(
+        data: nil,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: bytesPerRow,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ), let storage = context.data else {
+
+        Issue.record("Failed to allocate pixel inspection context.")
+        return
+
+    }
+    defer { withExtendedLifetime(context) {} }
+    let pixels = storage.assumingMemoryBound(to: UInt8.self)
+    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+    var blueProgressPixels = 0
+    var greenTogglePixels  = 0
+    // Scan the progress bar and transport/toggle rows below the artwork row so cyan artwork never matches.
+    let controlTop    = min(height, Int(Double(height) * 0.42))
+    let controlBottom = min(height, Int(Double(height) * 0.68))
+    for y in controlTop..<controlBottom {
+
+        for x in 0..<width {
+
+            let offset = y * bytesPerRow + x * 4
+            let r      = Int(pixels[offset])
+            let g      = Int(pixels[offset + 1])
+            let b      = Int(pixels[offset + 2])
+            if b > 180 && (b - r) > 150 && (b - g) > 60 { blueProgressPixels += 1 }
+            if g > 150 && (g - r) > 80 && (g - b) > 60 { greenTogglePixels += 1 }
+
+        }
+
+    }
+    #expect(blueProgressPixels >= 200, "Expected active blue ProgressView pixels, found \(blueProgressPixels)")
+    #expect(greenTogglePixels >= 100, "Expected active green Toggle pixels, found \(greenTogglePixels)")
+
+    // Verify native 2x Retina text sharpness in the title band (1x upscaled text smears adjacent pixel jumps).
+    var sharpTextEdges = 0
+    let titleTop       = min(height, Int(Double(height) * 0.25))
+    let titleBottom    = min(height, Int(Double(height) * 0.40))
+    for y in titleTop..<titleBottom {
+
+        for x in 0..<max(0, width - 1) {
+
+            let o0 = y * bytesPerRow + x * 4
+            let o1 = o0 + 4
+            if abs(Int(pixels[o1]) - Int(pixels[o0])) >= 180 { sharpTextEdges += 1 }
+
+        }
+
+    }
+    #expect(sharpTextEdges >= 80, "Expected sharp 2x Retina headline glyph edges, found \(sharpTextEdges)")
+
+}
+
+private func applyBackingScale(_ scale: CGFloat, to layer: CALayer?) {
+
+    guard let layer else { return }
+    layer.contentsScale = scale
+    layer.sublayers?.forEach { applyBackingScale(scale, to: $0) }
+
+}
+
+@MainActor
 private func renderAppKitHosted<Content: View>(
     _ view: Content,
     size: CGSize,
     scale: CGFloat
 ) throws -> CGImage {
 
+    // Propagate `displayScale` and recursive layer `contentsScale` without attaching to an inactive
+    // `NSWindow`, so SwiftUI text rasterizes at crisp Retina scale while AppKit controls
+    // (`NSProgressIndicator`, `NSSegmentedControl`, `NSButton`) keep active tint colors offscreen.
+    _ = NSApplication.shared
+    let bounds  = NSRect(origin: .zero, size: size)
     let hosting = NSHostingView(
         rootView: view
             .frame(width: size.width, height: size.height)
             .background(Color(white: 0.14))
             .environment(\.colorScheme, .dark)
+            .accentColor(.blue)
+            .environment(\.controlActiveState, .key)
+            .environment(\.displayScale, scale)
     )
-    hosting.appearance = NSAppearance(named: .darkAqua)
-    hosting.wantsLayer = true
+    hosting.sizingOptions = []
+    hosting.appearance    = NSAppearance(named: .darkAqua)
+    hosting.wantsLayer    = true
     hosting.layer?.backgroundColor = NSColor(white: 0.14, alpha: 1.0).cgColor
-    hosting.frame      = NSRect(origin: .zero, size: size)
+    hosting.layer?.contentsScale   = scale
+    hosting.frame                  = bounds
     hosting.layoutSubtreeIfNeeded()
+    applyBackingScale(scale, to: hosting.layer)
 
     let pixelWidth  = Int((size.width * scale).rounded())
     let pixelHeight = Int((size.height * scale).rounded())

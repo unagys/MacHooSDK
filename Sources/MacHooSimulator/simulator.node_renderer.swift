@@ -44,10 +44,12 @@ public struct MacHooNodeRendererView: View {
     /// Validates cross-branch binding requirements once at the root and renders `node` natively.
     public var body: some View {
 
-        let activeBindings = explicitBindings ?? environmentBindings
+        let activeBindings  = explicitBindings ?? environmentBindings
+        let reserves_camera = if case .cameraKeepoutRow = node { true } else { false }
         switch Result(catching: { try node.validatedBindingRequirements() }) {
         case .failure:
             SimulatorBoundUnavailableView(
+                reserves_camera: reserves_camera,
                 symbolName: "exclamationmark.triangle",
                 title: "Bound Surface Invalid",
                 subtitle: "Binding layout validation failed."
@@ -58,6 +60,7 @@ public struct MacHooNodeRendererView: View {
 
                 SimulatorBoundSurfaceGateView(
                     pluginID: pluginID,
+                    reserves_camera: reserves_camera,
                     requirements: requirements,
                     bindings: activeBindings
                 ) {
@@ -74,6 +77,7 @@ public struct MacHooNodeRendererView: View {
             } else {
 
                 SimulatorBoundUnavailableView(
+                    reserves_camera: reserves_camera,
                     symbolName: "lock.shield",
                     title: "Permissions Required",
                     subtitle: "Bound surfaces require effective host grants."
@@ -88,6 +92,66 @@ public struct MacHooNodeRendererView: View {
                 bindings: activeBindings,
                 onAction: onAction
             )
+        }
+
+    }
+
+}
+
+// MARK: - Preview Camera Layout
+
+extension NotchSurfaceKind {
+
+    /// Mirrors the guide drawn by the simulator preview, including the hardware housing.
+    var simulator_cutout: CameraCutoutMetrics {
+
+        switch self {
+        case .dynamicIsland: .standardPill
+        case .hardwareNotch: CameraCutoutMetrics(width: 185, height: 32, horizontalClearance: 0)
+        case .floating: .none
+        }
+
+    }
+
+}
+
+private extension HostEnvironmentInfo {
+
+    var preview_cutout: CameraCutoutMetrics {
+
+        cameraCutout.isPresent ? cameraCutout : surfaceKind.simulator_cutout
+
+    }
+
+}
+
+/// Keeps the opening centered even when one flank is empty or much wider than its peer.
+struct SimulatorCameraFlanks<Leading: View, Trailing: View>: View {
+
+    @Environment(\.macHooEnvironment) private var environment
+    @ViewBuilder let leading: () -> Leading
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+
+        let cutout = environment.preview_cutout
+        HStack(spacing: 0) {
+
+            // A child can insist on its own minimum width. Clip overflowing pixels to this flank
+            // without adding an outer `.contentShape`, which inflates child button AX and hit frames
+            // across empty flank space all the way to the camera cutout edge.
+            ZStack { leading() }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .clipped()
+
+            // A flexible spacer only separates its neighbors. It can slide off the lens entirely.
+            Spacer(minLength: 0)
+                .frame(width: cutout.keepoutWidth, height: cutout.minimumBelowCameraOffset)
+
+            ZStack { trailing() }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+                .clipped()
+
         }
 
     }
@@ -172,11 +236,11 @@ private struct SimulatorNodeBodyView: View {
 
         case .cameraKeepoutRow(let leading, let centerBelowCamera, let trailing):
             VStack(spacing: 4) {
-                HStack(alignment: .center, spacing: 8) {
+                SimulatorCameraFlanks {
                     if let leading {
                         SimulatorNodeBodyView(node: leading, pluginID: pluginID, bindings: bindings, onAction: onAction)
                     }
-                    Spacer(minLength: CGFloat(CameraCutoutMetrics.standardPill.keepoutWidth))
+                } trailing: {
                     if let trailing {
                         SimulatorNodeBodyView(node: trailing, pluginID: pluginID, bindings: bindings, onAction: onAction)
                     }
@@ -1849,11 +1913,34 @@ private func simulatorResolveColorToken(_ token: MacHooColorToken) -> Color {
 
 private struct SimulatorBoundUnavailableView: View {
 
+    @Environment(\.macHooEnvironment) private var environment
+    let reserves_camera: Bool
     let symbolName: String
     let title: String
     let subtitle: String
 
     var body: some View {
+
+        if reserves_camera {
+
+            // Replacing a denied camera row also removes its gap. Allow for previews with their own top inset.
+            VStack(spacing: 0) {
+
+                Spacer(minLength: 0)
+                    .frame(maxHeight: environment.preview_cutout.minimumBelowCameraOffset)
+                notice
+
+            }
+
+        } else {
+
+            notice
+
+        }
+
+    }
+
+    private var notice: some View {
 
         HStack(spacing: 8) {
 
@@ -1889,6 +1976,7 @@ private struct SimulatorBoundUnavailableView: View {
 private struct SimulatorBoundSurfaceGateView<Content: View>: View {
 
     let pluginID: String
+    let reserves_camera: Bool
     let requirements: MacHooBindingRequirements
     let bindings: SimulatorBindingStore
     @ViewBuilder let content: () -> Content
@@ -1902,6 +1990,7 @@ private struct SimulatorBoundSurfaceGateView<Content: View>: View {
 
         case .missingGrants(_, let granted):
             SimulatorBoundUnavailableView(
+                reserves_camera: reserves_camera,
                 symbolName: "lock.shield",
                 title: "Bound Surface Locked",
                 subtitle: granted == nil
@@ -1911,6 +2000,7 @@ private struct SimulatorBoundSurfaceGateView<Content: View>: View {
 
         case .invalidTree:
             SimulatorBoundUnavailableView(
+                reserves_camera: reserves_camera,
                 symbolName: "exclamationmark.triangle",
                 title: "Bound Surface Invalid",
                 subtitle: "Binding layout validation failed."
