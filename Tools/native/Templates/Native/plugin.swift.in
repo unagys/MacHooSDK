@@ -73,7 +73,7 @@ public final class {{PLUGIN_TYPE}}: MacHooPlugin {
             ),
             PluginCommand(
                 id: "reset",
-                title: "Reset {{NAME}}",
+                title: "\({{NAME}}Resources.localized("reset")) {{NAME}}",
                 subtitle: "Reset counter to zero",
                 symbolName: "arrow.counterclockwise"
             )
@@ -446,3 +446,15 @@ public final class {{PLUGIN_TYPE}}: MacHooPlugin {
     }
 
 }
+
+#if MACHOO_NATIVE_RUNTIME
+@MainActor
+@_cdecl("machoo_create_plugin")
+public func machoo_create_plugin() -> UnsafeMutableRawPointer? {
+
+    guard {{NAME}}Resources.bundle != nil else { return nil }
+    let box = MacHooDynamicPluginBox(plugin: {{PLUGIN_TYPE}}())
+    return Unmanaged.passRetained(box).toOpaque()
+
+}
+#endif

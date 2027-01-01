@@ -6,6 +6,9 @@ import PackageDescription
 let localSDKOverride = ProcessInfo.processInfo.environment["MACHOO_LOCAL_SDK"]?
     .trimmingCharacters(in: .whitespacesAndNewlines)
 
+let useNativeRuntime = ProcessInfo.processInfo.environment["MACHOO_NATIVE_RUNTIME"]?
+    .trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+
 let sdkDependency: Package.Dependency
 let sdkPackageName: String
 
@@ -15,6 +18,12 @@ if let localSDKOverride, !localSDKOverride.isEmpty {
     sdkPackageName = URL(fileURLWithPath: localSDKOverride)
         .standardizedFileURL
         .lastPathComponent
+
+} else if useNativeRuntime {
+
+    fatalError(
+        "MACHOO_NATIVE_RUNTIME=1 requires MACHOO_LOCAL_SDK pointing to a compatible MacHooSDK checkout providing MacHooSDKRuntime."
+    )
 
 } else {
 
@@ -28,36 +37,42 @@ if let localSDKOverride, !localSDKOverride.isEmpty {
 
 }
 
-let package = Package(
-    name: "{{NAME}}",
-    defaultLocalization: "en",
-    platforms: [
-        .macOS(.v14)
-    ],
-    products: [
-        .library(
-            name: "{{TARGET}}",
-            type: .dynamic,
-            targets: ["{{TARGET}}"]
-        ),
+let extensionDependencies: [Target.Dependency] = [
+    .product(name: useNativeRuntime ? "MacHooSDKRuntime" : "MacHooSDK", package: sdkPackageName)
+]
+
+let extensionSwiftSettings: [SwiftSetting] = useNativeRuntime
+    ? [.define("MACHOO_NATIVE_RUNTIME")]
+    : []
+
+var products: [Product] = [
+    .library(
+        name: "{{TARGET}}",
+        type: .dynamic,
+        targets: ["{{TARGET}}"]
+    )
+]
+
+var targets: [Target] = [
+    .target(
+        name: "{{TARGET}}",
+        dependencies: extensionDependencies,
+        resources: [
+            .process("Resources")
+        ],
+        swiftSettings: extensionSwiftSettings
+    )
+]
+
+if !useNativeRuntime {
+
+    products.append(
         .executable(
             name: "{{HARNESS}}",
             targets: ["{{HARNESS}}"]
         )
-    ],
-    dependencies: [
-        sdkDependency
-    ],
-    targets: [
-        .target(
-            name: "{{TARGET}}",
-            dependencies: [
-                .product(name: "MacHooSDK", package: sdkPackageName)
-            ],
-            resources: [
-                .process("Resources")
-            ]
-        ),
+    )
+    targets.append(contentsOf: [
         .executableTarget(
             name: "{{HARNESS}}",
             dependencies: [
@@ -74,5 +89,19 @@ let package = Package(
                 .product(name: "MacHooSDKTesting", package: sdkPackageName)
             ]
         )
-    ]
+    ])
+
+}
+
+let package = Package(
+    name: "{{NAME}}",
+    defaultLocalization: "en",
+    platforms: [
+        .macOS(.v14)
+    ],
+    products: products,
+    dependencies: [
+        sdkDependency
+    ],
+    targets: targets
 )

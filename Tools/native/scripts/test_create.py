@@ -47,6 +47,41 @@ class GeneratorTests(unittest.TestCase):
                 manifest = (out / "Package.swift").read_text()
                 self.assertIn('exact: "2.1.0"', manifest)
                 self.assertIn("MACHOO_LOCAL_SDK", manifest)
+                self.assertIn("MACHOO_NATIVE_RUNTIME", manifest)
+                self.assertIn('"MacHooSDKRuntime"', manifest)
+                self.assertIn('.define("MACHOO_NATIVE_RUNTIME")', manifest)
+
+                plugin_src = (sources / f"{prefix}.plugin.swift").read_text()
+                self.assertIn("#if MACHOO_NATIVE_RUNTIME", plugin_src)
+                self.assertIn("@MainActor\n@_cdecl(\"machoo_create_plugin\")", plugin_src)
+                self.assertIn("-> UnsafeMutableRawPointer?", plugin_src)
+                self.assertIn(f"guard {name}Resources.bundle != nil else {{ return nil }}", plugin_src)
+                self.assertIn(f"MacHooDynamicPluginBox(plugin: {name}Plugin())", plugin_src)
+                self.assertIn("Unmanaged.passRetained(box).toOpaque()", plugin_src)
+                self.assertNotIn("UInt(bitPattern:", plugin_src)
+
+                views_src = (sources / f"{prefix}.views.swift").read_text()
+                self.assertIn("#if MACHOO_NATIVE_RUNTIME", views_src)
+                self.assertIn(f'bundleName = "{name}_{name}Extension"', views_src)
+                self.assertIn("dladdr(", views_src)
+                self.assertIn("lstat(candidate.path", views_src)
+                self.assertIn("static let bundle: Bundle = .module", views_src)
+                self.assertIn("static func localized(", views_src)
+                self.assertIn(f'Text("reset", bundle: {name}Resources.bundle)', views_src)
+                self.assertNotIn('Text("reset", bundle: .module)', views_src)
+                self.assertNotIn("Bundle.main", views_src)
+                self.assertIn(f'{name}Resources.localized("reset")', plugin_src)
+
+    def test_extension_target_never_declares_testing_dependency(self):
+        out = self.tmp / "RuntimeCheck"
+        proc = run_create("--name", "RuntimeCheck", "--id", "dev.example.runtime-check", "--output", str(out))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        manifest = (out / "Package.swift").read_text()
+        ext_block = manifest.split("let extensionDependencies:", 1)[1].split("if !useNativeRuntime", 1)[0]
+        self.assertIn('name: "RuntimeCheckExtension"', ext_block)
+        self.assertIn("dependencies: extensionDependencies", ext_block)
+        self.assertNotIn("MacHooSDKTesting", ext_block)
+        self.assertIn("MACHOO_NATIVE_RUNTIME=1 requires MACHOO_LOCAL_SDK", manifest)
 
     def test_parent_alias_is_rejected(self):
         (self.tmp / "alias").symlink_to(self.tmp)

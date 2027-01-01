@@ -22,6 +22,27 @@ The first build resolves MacHooSDK 2.1.0 through SwiftPM. Keep the generated `Pa
 with your project. For local SDK development, set `MACHOO_LOCAL_SDK` to an explicit SDK checkout.
 Unset it when testing the public dependency again.
 
+## Load a trusted build in a local development host
+
+Use a compatible local checkout and the same Swift toolchain for the host and extension.
+The host links the dynamic `MacHooSDKRuntime` product once. From the generated project, run
+
+```sh
+MACHOO_LOCAL_SDK=/path/to/MacHooSDK MACHOO_NATIVE_RUNTIME=1 swift build --product DeskPanelExtension
+```
+
+This opt-in build exports `machoo_create_plugin` and includes only the extension target. Omit
+`MACHOO_NATIVE_RUNTIME` for the Harness and tests. The opt-in requires a local SDK and leaves
+the default public pin unchanged. Stage each revision in a new directory with the original
+`DeskPanel_DeskPanelExtension.bundle` beside `libDeskPanelExtension.dylib`. The factory rejects a
+missing or symlinked resource bundle. Use `MacHooDynamicBundleLoader.hotSwap(pluginID:bundleURL:in:)`
+to install or replace an extension in a registry. A failed activation attempts to restore the old
+instance and snapshot. Committed writes and external side effects can survive a failed update.
+
+Only load trusted local code. Native code runs with the host's privileges, a crash can terminate the
+host, and loaded Swift images remain resident. Restart the development host between long sessions.
+This loader does not verify a publisher signature or install a production package.
+
 ## Work on one feature
 
 Open `Package.swift` in Xcode or edit the files in `Sources/DeskPanelExtension`. Change visible text
@@ -44,7 +65,8 @@ For a rewrite, keep existing user data and the shipping feature in place. Bring 
 Swift model and its views, move host calls behind the SDK context, and route actions through the
 plugin. Replace the starter increment command and its assertions together. Adapt app-specific
 dependencies individually. A view that requires an application singleton needs an explicit adapter.
-Put localized strings and images in the extension's `Resources` directory and use `Bundle.module`.
+Put strings and images in the extension's `Resources` directory. Use `DeskPanelResources.bundle`
+in views so both normal SwiftPM builds and relocated builds use the extension's own resources.
 
 ## Try a service before connecting a host
 
@@ -84,6 +106,7 @@ provider must declare the required permissions and handle a denied or revoked gr
 ```sh
 python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
 python3 scripts/verify_project.py
+python3 scripts/verify_runtime.py
 ```
 
 The verifier creates a disposable project, checks the resolved public revision, runs the starter
@@ -91,6 +114,13 @@ and service tests, and verifies that a new failing test is discovered. It then c
 and checks the result. It also checks storage across launches and rejects corrupt, foreign and
 unsupported data without changing the saved bytes. Pass `--local-sdk /path/to/MacHooSDK` to test
 a local revision, or `--local-sdk ''` to ignore an existing `MACHOO_LOCAL_SDK` override.
+
+`verify_runtime.py` builds three revisions of one generated target and removes its temporary
+build directory before loading them. An isolated host checks the shared SDK image, localized
+resources, offscreen SwiftUI views and Settings, then swaps to a new binary with state restoration.
+The third revision throws after publishing an activity. The verifier checks recovery of the second
+instance, action routing and teardown. It also checks invalid configuration, factory, identity,
+symlink and missing resource cases. This exercise leaves the desktop and installed applications alone.
 
 For a live watch check, change a Swift file, introduce a compile error, fix it, then edit a resource.
 Verify that the working window survives the compiler error and that saved settings survive the relaunch.

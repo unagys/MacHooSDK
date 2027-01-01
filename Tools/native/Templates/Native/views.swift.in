@@ -1,5 +1,59 @@
+#if MACHOO_NATIVE_RUNTIME
+import Darwin
+#endif
+import Foundation
 import MacHooSDK
 import SwiftUI
+
+// MARK: - Extension Resource Bundle
+
+#if MACHOO_NATIVE_RUNTIME
+private final class {{NAME}}ResourceBundleToken {}
+
+enum {{NAME}}Resources {
+
+    static let bundleName = "{{NAME}}_{{TARGET}}"
+
+    /// Resolves strictly the non-symlink sibling `<Name>_<Target>.bundle` next to the loaded dylib.
+    /// Returns `nil` when missing or symlinked instead of searching the host app bundle, parent
+    /// directories, or trapping in SwiftPM's generated resource accessor after relocation.
+    static let bundle: Bundle? = {
+
+        var info = Dl_info()
+        let tokenPtr = unsafeBitCast({{NAME}}ResourceBundleToken.self as AnyClass, to: UnsafeRawPointer.self)
+        guard dladdr(tokenPtr, &info) != 0, let rawPath = info.dli_fname else { return nil }
+
+        let imageDir = URL(fileURLWithPath: String(cString: rawPath))
+            .resolvingSymlinksInPath()
+            .deletingLastPathComponent()
+        let candidate = imageDir.appendingPathComponent("\(bundleName).bundle", isDirectory: true)
+
+        var st = stat()
+        guard lstat(candidate.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return nil }
+        return Bundle(url: candidate)
+
+    }()
+
+    static func localized(_ key: String) -> String {
+
+        bundle?.localizedString(forKey: key, value: nil, table: nil) ?? key
+
+    }
+
+}
+#else
+enum {{NAME}}Resources {
+
+    static let bundle: Bundle = .module
+
+    static func localized(_ key: String) -> String {
+
+        Bundle.module.localizedString(forKey: key, value: nil, table: nil)
+
+    }
+
+}
+#endif
 
 // MARK: - Reusable Native SwiftUI Surfaces
 
@@ -154,7 +208,7 @@ struct {{NAME}}ExpandedView: View {
                 Button {
                     onAction("reset")
                 } label: {
-                    Text("reset", bundle: .module)
+                    Text("reset", bundle: {{NAME}}Resources.bundle)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.9))
                         .padding(.horizontal, 10)
@@ -162,7 +216,7 @@ struct {{NAME}}ExpandedView: View {
                         .background(Capsule(style: .continuous).fill(Color.white.opacity(0.14)))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Reset")
+                .accessibilityLabel(Text("reset", bundle: {{NAME}}Resources.bundle))
 
                 Spacer(minLength: 4)
 
