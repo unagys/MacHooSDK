@@ -1145,6 +1145,18 @@ public protocol HostCapabilities: AnyObject {
     /// The typed inter-extension intent broker capability.
     var extensionIntents: any ExtensionIntentsCapability { get }
 
+    /// The host-mediated media catalog, search, artist, and playlist capability.
+    var mediaCatalog: any MediaCatalogCapability { get }
+
+    /// The host-owned equalizer, automix, and live spectrum capability.
+    var mediaEqualizer: any MediaEqualizerCapability { get }
+
+    /// The host-validated native artwork and animated cover asset capability.
+    var mediaArtwork: any MediaArtworkCapability { get }
+
+    /// The rich audio output route and multi-route volume capability.
+    var audioRouting: any AudioRoutingCapability { get }
+
 }
 
 // MARK: - HostCapabilities Defaults
@@ -1207,6 +1219,18 @@ public extension HostCapabilities {
     /// Returns the shared no-op inter-extension intents capability fallback.
     var extensionIntents: any ExtensionIntentsCapability { DefaultHostCapabilities.noop }
 
+    /// Returns the shared no-op media catalog capability fallback.
+    var mediaCatalog: any MediaCatalogCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op media equalizer capability fallback.
+    var mediaEqualizer: any MediaEqualizerCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op native media artwork asset capability fallback.
+    var mediaArtwork: any MediaArtworkCapability { DefaultHostCapabilities.noop }
+
+    /// Returns the shared no-op rich audio routing capability fallback.
+    var audioRouting: any AudioRoutingCapability { DefaultHostCapabilities.noop }
+
 }
 
 // MARK: - Default Host Capabilities
@@ -1243,7 +1267,11 @@ public final class DefaultHostCapabilities:
     FileDialogCapability,
     DevicesCapability,
     AIAssistCapability,
-    ExtensionIntentsCapability
+    ExtensionIntentsCapability,
+    MediaCatalogCapability,
+    MediaEqualizerCapability,
+    MediaArtworkCapability,
+    AudioRoutingCapability
 {
 
     // MARK: - Shared Fallback
@@ -1339,6 +1367,18 @@ public final class DefaultHostCapabilities:
     /// Returns `self` as `ExtensionIntentsCapability`.
     public var extensionIntents: any ExtensionIntentsCapability { self }
 
+    /// Returns `self` as `MediaCatalogCapability`.
+    public var mediaCatalog: any MediaCatalogCapability { self }
+
+    /// Returns `self` as `MediaEqualizerCapability`.
+    public var mediaEqualizer: any MediaEqualizerCapability { self }
+
+    /// Returns `self` as `MediaArtworkCapability`.
+    public var mediaArtwork: any MediaArtworkCapability { self }
+
+    /// Returns `self` as `AudioRoutingCapability`.
+    public var audioRouting: any AudioRoutingCapability { self }
+
     // MARK: - System Events State & Signals
 
     /// The latest observed Caps Lock state, or `nil` if unobserved.
@@ -1354,6 +1394,8 @@ public final class DefaultHostCapabilities:
         let clearVPN            = currentVPN != nil && !granted.contains(.vpn)
         let clearSleepAssertion = activeAssertion != nil && !granted.contains(.sleepAssertion)
         let clearCalendar       = !upcomingEvents.isEmpty && !granted.contains(.calendar)
+        let clearEqualizer      = currentEqualizer != nil && !granted.contains(.mediaRead) && !granted.contains(.mediaControl)
+        let clearRoutes         = !currentRoutes.isEmpty && !granted.contains(.audioDevice)
 
         if !granted.contains(.systemEvents) {
 
@@ -1368,6 +1410,12 @@ public final class DefaultHostCapabilities:
 
         }
         if !granted.contains(.mediaRead) { currentPlayback = nil }
+        if !granted.contains(.mediaRead) && !granted.contains(.mediaControl) {
+
+            if clearEqualizer { onEqualizerChanged.invalidateDelivery() }
+            currentEqualizer = nil
+
+        }
         if !granted.contains(.mediaLyrics) { currentLyrics = nil }
         if !granted.contains(.devices) { connectedDevices = [] }
         if !granted.contains(.weather) {
@@ -1428,7 +1476,9 @@ public final class DefaultHostCapabilities:
         if !granted.contains(.audioDevice) {
 
             onAudioDeviceChanged.invalidateDelivery()
+            if clearRoutes { onRoutesChanged.invalidateDelivery() }
             currentOutput = nil
+            currentRoutes = []
 
         }
         permissionReport?.replace(granted, playerHandoff: playerHandoff && granted.contains(.mediaRead))
@@ -1437,11 +1487,13 @@ public final class DefaultHostCapabilities:
         // synchronously, so only clear legacy observers whose value is still absent.
         if clearPlayback && currentPlayback == nil { onPlaybackChanged.replaceSnapshot(nil) }
         if clearLyrics && currentLyrics == nil { onLyricsChanged.replaceSnapshot(nil) }
+        if clearEqualizer && currentEqualizer == nil { onEqualizerChanged.replaceSnapshot(nil) }
         if clearDevices && connectedDevices.isEmpty { onDevicesChanged.replaceSnapshot([]) }
         if clearWeather && currentWeather == nil { pushWeather(nil) }
         if clearVPN && currentVPN == nil { onVPNChanged.replaceSnapshot(nil) }
         if clearSleepAssertion && activeAssertion == nil { onAssertionChanged.replaceSnapshot(nil) }
         if clearCalendar && upcomingEvents.isEmpty { onEventsChanged.replaceSnapshot([]) }
+        if clearRoutes && currentRoutes.isEmpty { onRoutesChanged.replaceSnapshot([]) }
 
     }
 
@@ -1449,6 +1501,7 @@ public final class DefaultHostCapabilities:
     func invalidateSession() {
 
         permissionReport?.reset()
+        capabilitySessionGeneration &+= 1
         assertionRevision &+= 1
         assertionSession &+= 1
         assertionOwner = nil
@@ -1476,6 +1529,10 @@ public final class DefaultHostCapabilities:
         upcomingEvents = []
         currentFocus = nil
         currentOutput = nil
+        onEqualizerChanged.invalidateDelivery()
+        currentEqualizer = nil
+        onRoutesChanged.invalidateDelivery()
+        currentRoutes = []
 
     }
 
@@ -1553,6 +1610,43 @@ public final class DefaultHostCapabilities:
 
     /// The hook invoked by `sendCommand(_:)`.
     public var onMediaCommandRequest: (@MainActor (MediaCommandRequest) async throws -> MediaCommandResult)?
+
+    /// The hooks invoked by `MediaCatalogCapability`.
+    public var onSearchCatalog: (@MainActor (String, Int) async throws -> MediaSearchResults)?
+    public var onLoadArtist: (@MainActor (String) async throws -> MediaArtistDetail?)?
+    public var onLoadMostPlayed: (@MainActor (Int) async throws -> [MediaCatalogItem])?
+    public var onLoadPlaylists: (@MainActor () async throws -> [MediaPlaylistSummary])?
+    public var onPlayCatalogItem: (@MainActor (String, MediaCatalogItemKind) async throws -> Void)?
+    public var onAddTrackToPlaylist: (@MainActor (String, String) async throws -> Void)?
+
+    /// The latest host equalizer snapshot, or `nil` if unobserved.
+    public private(set) var currentEqualizer: MediaEqualizerSnapshot?
+
+    /// Emits when `pushEqualizer(_:)` updates `currentEqualizer` or revocation clears it.
+    public let onEqualizerChanged = MacHooSignal<MediaEqualizerSnapshot?>()
+
+    /// The hooks invoked by `MediaEqualizerCapability`.
+    public var onLiveSpectrumLevels: (@MainActor () -> [Double])?
+    public var onSetEqualizerEnabled: (@MainActor (Bool) async throws -> Void)?
+    public var onSelectEqualizerPreset: (@MainActor (String) async throws -> Void)?
+    public var onSetEqualizerBands: (@MainActor ([Double]) async throws -> Void)?
+    public var onSetEqualizerPreamp: (@MainActor (Double) async throws -> Void)?
+    public var onSetAutomixEnabled: (@MainActor (Bool) async throws -> Void)?
+
+    /// The hooks invoked by `MediaArtworkCapability`.
+    public var onResolveArtworkData: (@MainActor (String) -> Data?)?
+    public var onResolveMotionArtworkURL: (@MainActor (String) -> URL?)?
+
+    /// The latest rich audio output route list.
+    public private(set) var currentRoutes: [AudioOutputRoute] = []
+
+    /// Emits when `pushAudioRoutes(_:)` updates `currentRoutes`.
+    public let onRoutesChanged = MacHooSignal<[AudioOutputRoute]>()
+
+    /// The hooks invoked by `AudioRoutingCapability`.
+    public var onSelectAudioRoute: (@MainActor (String) async throws -> Void)?
+    public var onSetAudioRouteSelected: (@MainActor (String, Bool) async throws -> Void)?
+    public var onSetAudioRouteVolume: (@MainActor (String, Double) async throws -> Void)?
 
     // MARK: - Power Capabilities v2 State, Signals & Hooks
 
@@ -2750,6 +2844,172 @@ public final class DefaultHostCapabilities:
     public func submitIntentResult(_ result: ExtensionIntentResult) async throws {
 
         try await onSubmitExtensionIntentResult?(result)
+
+    }
+
+    /// Monotonic generation incremented on `invalidateSession()` so suspended async reads from a torn-down session fail closed.
+    private var capabilitySessionGeneration: UInt64 = 0
+
+    // MARK: - Extended Native Media Capabilities
+
+    private func permitsAny(_ permissions: PluginPermission...) -> Bool {
+
+        // Legacy hosts without a permission report preserve backwards compatibility; once a report is
+        // pushed, denied/revoked capabilities must fail closed before and after provider dispatch.
+        guard let granted = permissionReport?.granted else { return true }
+        return permissions.contains { granted.contains($0) }
+
+    }
+
+    /// Stores `snapshot` in `currentEqualizer` and delivers it with snapshot-replacement semantics.
+    public func pushEqualizer(_ snapshot: MediaEqualizerSnapshot?) {
+
+        if snapshot != nil && !permitsAny(.mediaRead, .mediaControl) { return }
+        currentEqualizer = snapshot
+        onEqualizerChanged.replaceSnapshot(snapshot)
+
+    }
+
+    /// Stores `routes` in `currentRoutes` and delivers them with snapshot-replacement semantics.
+    public func pushAudioRoutes(_ routes: [AudioOutputRoute]) {
+
+        if !routes.isEmpty && !permitsAny(.audioDevice) { return }
+        currentRoutes = routes
+        onRoutesChanged.replaceSnapshot(routes)
+
+    }
+
+    public func search(query: String, limit: Int) async throws -> MediaSearchResults {
+
+        let sessionGen = capabilitySessionGeneration
+        guard permitsAny(.mediaRead, .mediaControl), let onSearchCatalog else { return .empty }
+        let results = try await onSearchCatalog(query, max(1, min(limit, 100)))
+        guard capabilitySessionGeneration == sessionGen, permitsAny(.mediaRead, .mediaControl) else { return .empty }
+        return results
+
+    }
+
+    public func loadArtist(id: String) async throws -> MediaArtistDetail? {
+
+        let sessionGen = capabilitySessionGeneration
+        guard permitsAny(.mediaRead, .mediaControl), let onLoadArtist else { return nil }
+        let detail = try await onLoadArtist(id)
+        guard capabilitySessionGeneration == sessionGen, permitsAny(.mediaRead, .mediaControl) else { return nil }
+        return detail
+
+    }
+
+    public func loadMostPlayed(limit: Int) async throws -> [MediaCatalogItem] {
+
+        let sessionGen = capabilitySessionGeneration
+        guard permitsAny(.mediaRead, .mediaControl), let onLoadMostPlayed else { return [] }
+        let items = try await onLoadMostPlayed(max(1, min(limit, 100)))
+        guard capabilitySessionGeneration == sessionGen, permitsAny(.mediaRead, .mediaControl) else { return [] }
+        return items
+
+    }
+
+    public func loadPlaylists() async throws -> [MediaPlaylistSummary] {
+
+        let sessionGen = capabilitySessionGeneration
+        guard permitsAny(.mediaRead, .mediaControl), let onLoadPlaylists else { return [] }
+        let playlists = try await onLoadPlaylists()
+        guard capabilitySessionGeneration == sessionGen, permitsAny(.mediaRead, .mediaControl) else { return [] }
+        return playlists
+
+    }
+
+    public func playCatalogItem(id: String, kind: MediaCatalogItemKind) async throws {
+
+        guard permitsAny(.mediaControl) else { throw MacHooServiceError.denied(.mediaControl) }
+        try await onPlayCatalogItem?(id, kind)
+
+    }
+
+    public func addTrackToPlaylist(trackID: String, playlistID: String) async throws {
+
+        guard permitsAny(.mediaControl) else { throw MacHooServiceError.denied(.mediaControl) }
+        try await onAddTrackToPlaylist?(trackID, playlistID)
+
+    }
+
+    public func liveSpectrumLevels() -> [Double] {
+
+        guard permitsAny(.mediaRead, .mediaControl) else { return [] }
+        return (onLiveSpectrumLevels?() ?? []).map { $0.isFinite ? min(max($0, 0), 1) : 0 }
+
+    }
+
+    public func setEnabled(_ enabled: Bool) async throws {
+
+        guard permitsAny(.mediaControl) else { throw MacHooServiceError.denied(.mediaControl) }
+        try await onSetEqualizerEnabled?(enabled)
+
+    }
+
+    public func selectPreset(_ name: String) async throws {
+
+        guard permitsAny(.mediaControl) else { throw MacHooServiceError.denied(.mediaControl) }
+        try await onSelectEqualizerPreset?(name)
+
+    }
+
+    public func setBandGains(_ gainsDB: [Double]) async throws {
+
+        guard permitsAny(.mediaControl) else { throw MacHooServiceError.denied(.mediaControl) }
+        try await onSetEqualizerBands?(gainsDB.map { $0.isFinite ? min(max($0, -12), 12) : 0 })
+
+    }
+
+    public func setPreamp(_ preampDB: Double) async throws {
+
+        guard permitsAny(.mediaControl) else { throw MacHooServiceError.denied(.mediaControl) }
+        let clamped = preampDB.isFinite ? min(max(preampDB, -12), 12) : 0
+        try await onSetEqualizerPreamp?(clamped)
+
+    }
+
+    public func setAutomixEnabled(_ enabled: Bool) async throws {
+
+        guard permitsAny(.mediaControl) else { throw MacHooServiceError.denied(.mediaControl) }
+        try await onSetAutomixEnabled?(enabled)
+
+    }
+
+    public func artworkData(forTrackID trackID: String) -> Data? {
+
+        guard permitsAny(.mediaRead, .mediaControl) else { return nil }
+        if let onResolveArtworkData { return onResolveArtworkData(trackID) }
+        return currentPlayback?.trackID == trackID ? currentPlayback?.artworkData : nil
+
+    }
+
+    public func motionArtworkURL(forReference reference: String) -> URL? {
+
+        guard permitsAny(.mediaRead, .mediaControl) else { return nil }
+        return onResolveMotionArtworkURL?(reference)
+
+    }
+
+    public func selectRoute(id: String) async throws {
+
+        guard permitsAny(.audioDevice) else { throw MacHooServiceError.denied(.audioDevice) }
+        try await onSelectAudioRoute?(id)
+
+    }
+
+    public func setRouteSelected(id: String, selected: Bool) async throws {
+
+        guard permitsAny(.audioDevice) else { throw MacHooServiceError.denied(.audioDevice) }
+        try await onSetAudioRouteSelected?(id, selected)
+
+    }
+
+    public func setRouteVolume(id: String, volume: Double) async throws {
+
+        guard permitsAny(.audioDevice) else { throw MacHooServiceError.denied(.audioDevice) }
+        let clamped = volume.isFinite ? min(max(volume, 0), 1) : 0
+        try await onSetAudioRouteVolume?(id, clamped)
 
     }
 
