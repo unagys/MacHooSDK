@@ -1,0 +1,448 @@
+import Foundation
+import MacHooSDK
+import SwiftUI
+
+/// Actionable runtime failures thrown by `{{PLUGIN_TYPE}}.handleAction(_:in:)`.
+public enum {{NAME}}ActionError: Error, LocalizedError, Equatable, Sendable {
+
+    case countOverflow(current: Int, step: Int)
+    case unknownAction(String)
+    case storageFailed(key: String, reason: String)
+
+    public var errorDescription: String? {
+
+        switch self {
+        case .countOverflow(let current, let step):
+            return "Cannot increment count \(current) by \(step): integer overflow."
+        case .unknownAction(let actionID):
+            return "Unsupported action '\(actionID)'."
+        case .storageFailed(let key, let reason):
+            return "Failed to persist '\(key)': \(reason)"
+        }
+
+    }
+
+}
+
+/// Versioned ephemeral reload payload for safe hot-reload state transfer.
+private struct {{NAME}}ReloadSnapshot: Codable, Equatable, Sendable {
+
+    static let currentSchemaVersion = 1
+
+    let schemaVersion: Int
+    let count: Int
+
+}
+
+// MARK: - MacHooPlugin Entry Point
+
+/// Native `MacHooSDK` extension entry point for `{{NAME}}`.
+@MainActor
+public final class {{PLUGIN_TYPE}}: MacHooPlugin {
+
+    public static let activityID          = "main"
+    public static let settingsStorageKey  = "settings"
+    public static let countStorageKey     = "count"
+
+    public let manifest = PluginManifest(
+        id: "{{ID}}",
+        name: "{{NAME}}",
+        version: "{{VERSION}}",
+        summary: "Native MacHooSDK extension.",
+        category: .utilities,
+        symbolName: "sparkle",
+        requiredPermissions: []
+    )
+
+    public let state = {{NAME}}State()
+
+    private weak var activeContext: (any MacHooHostContext)?
+    private var generation: UInt64 = 0
+    private var hasUnreadablePersistedCount = false
+
+    public init() {}
+
+    public var commands: [PluginCommand] {
+
+        [
+            PluginCommand(
+                id: "increment",
+                title: "Increment {{NAME}}",
+                subtitle: "Advance counter by configured step",
+                symbolName: "plus.circle.fill"
+            ),
+            PluginCommand(
+                id: "reset",
+                title: "Reset {{NAME}}",
+                subtitle: "Reset counter to zero",
+                symbolName: "arrow.counterclockwise"
+            )
+        ]
+
+    }
+
+    public var settingsPage: SettingsPage? {
+
+        SettingsPage(
+            id: manifest.id,
+            title: manifest.name,
+            subtitle: "Preferences backed by PluginStorage",
+            symbolName: manifest.symbolName,
+            category: manifest.category
+        ) { [weak self] in
+            if let self {
+
+                {{NAME}}SettingsView(
+                    state: self.state,
+                    onApply: { draft in
+                        self.applySettings(draft)
+                    },
+                    onReset: {
+                        self.resetSettings()
+                    }
+                )
+
+            } else {
+
+                Text("{{NAME}} is inactive.")
+
+            }
+        }
+
+    }
+
+    public func activate(in context: any MacHooHostContext) async throws {
+
+        generation &+= 1
+        activeContext               = context
+        state.isActive              = true
+        state.lastStorageError      = nil
+        hasUnreadablePersistedCount = false
+
+        var loadWarnings: [String] = []
+
+        if context.storage.contains(key: Self.settingsStorageKey) {
+
+            do {
+
+                if let saved = try context.storage.value(forKey: Self.settingsStorageKey, as: {{NAME}}Settings.self),
+                   saved.validationError() == nil
+                {
+
+                    state.settings = saved.normalized()
+
+                } else {
+
+                    state.settings = .default
+                    loadWarnings.append("Stored settings are invalid; using defaults without overwriting saved data.")
+
+                }
+
+            } catch {
+
+                state.settings = .default
+                loadWarnings.append("Stored settings could not be decoded (\(error.localizedDescription)); preserving saved bytes.")
+
+            }
+
+        } else {
+
+            state.settings = .default
+
+        }
+
+        if context.storage.contains(key: Self.countStorageKey) {
+
+            do {
+
+                if let savedCount = try context.storage.value(forKey: Self.countStorageKey, as: Int.self),
+                   savedCount >= 0
+                {
+
+                    state.count = savedCount
+
+                } else {
+
+                    state.count = 0
+                    hasUnreadablePersistedCount = true
+                    loadWarnings.append("Stored count is invalid; keeping existing storage bytes untouched.")
+
+                }
+
+            } catch {
+
+                state.count = 0
+                hasUnreadablePersistedCount = true
+                loadWarnings.append("Stored count could not be decoded (\(error.localizedDescription)); preserving saved bytes.")
+
+            }
+
+        } else {
+
+            state.count = 0
+
+        }
+
+        if let warning = loadWarnings.first {
+
+            state.lastStorageError = loadWarnings.joined(separator: " ")
+            state.statusMessage    = warning
+
+        } else {
+
+            state.statusMessage = "Active"
+
+        }
+
+        do {
+
+            try publishActivity(in: context)
+
+        } catch {
+
+            await deactivate()
+            throw error
+
+        }
+
+    }
+
+    public func deactivate() async {
+
+        generation &+= 1
+        // Do not rewrite storage on exit: valid writes already persist atomically on action/settings
+        // commit, so unreadable or unknown saved data stays preserved untouched across teardown.
+        activeContext       = nil
+        state.isActive      = false
+        state.statusMessage = "Inactive"
+
+    }
+
+    public func handleAction(_ action: PluginAction, in context: any MacHooHostContext) async throws {
+
+        guard state.isActive else {
+
+            throw MacHooError.pluginNotActive(manifest.id)
+
+        }
+
+        switch action.actionID {
+        case "increment":
+            let (nextCount, overflow) = state.count.addingReportingOverflow(state.settings.step)
+            guard !overflow, nextCount >= 0 else {
+
+                let err = {{NAME}}ActionError.countOverflow(current: state.count, step: state.settings.step)
+                state.statusMessage = err.localizedDescription
+                throw err
+
+            }
+            do {
+
+                try context.storage.set(nextCount, forKey: Self.countStorageKey)
+
+            } catch {
+
+                let err = {{NAME}}ActionError.storageFailed(
+                    key: Self.countStorageKey,
+                    reason: error.localizedDescription
+                )
+                state.lastStorageError = err.localizedDescription
+                state.statusMessage    = err.localizedDescription
+                throw err
+
+            }
+            state.count                 = nextCount
+            hasUnreadablePersistedCount = false
+            state.lastStorageError      = nil
+            state.beatRevision        &+= 1
+            state.statusMessage         = "Count \(nextCount)"
+            try publishActivity(in: context)
+
+        case "reset":
+            do {
+
+                try context.storage.set(0, forKey: Self.countStorageKey)
+
+            } catch {
+
+                let err = {{NAME}}ActionError.storageFailed(
+                    key: Self.countStorageKey,
+                    reason: error.localizedDescription
+                )
+                state.lastStorageError = err.localizedDescription
+                state.statusMessage    = err.localizedDescription
+                throw err
+
+            }
+            state.count                 = 0
+            hasUnreadablePersistedCount = false
+            state.lastStorageError      = nil
+            state.beatRevision        &+= 1
+            state.statusMessage         = "Reset"
+            try publishActivity(in: context)
+
+        default:
+            let err = {{NAME}}ActionError.unknownAction(action.actionID)
+            state.statusMessage = err.localizedDescription
+            throw err
+        }
+
+    }
+
+    public func captureReloadState() -> Data? {
+
+        guard !hasUnreadablePersistedCount, state.count >= 0 else { return nil }
+        let snapshot = {{NAME}}ReloadSnapshot(
+            schemaVersion: {{NAME}}ReloadSnapshot.currentSchemaVersion,
+            count: state.count
+        )
+        return try? JSONEncoder().encode(snapshot)
+
+    }
+
+    public func restoreReloadState(_ data: Data, in context: any MacHooHostContext) async {
+
+        guard let snapshot = try? JSONDecoder().decode({{NAME}}ReloadSnapshot.self, from: data),
+              snapshot.schemaVersion == {{NAME}}ReloadSnapshot.currentSchemaVersion,
+              snapshot.count >= 0
+        else {
+
+            state.statusMessage = "Ignored invalid reload state payload."
+            return
+
+        }
+
+        if !hasUnreadablePersistedCount {
+
+            do {
+
+                try context.storage.set(snapshot.count, forKey: Self.countStorageKey)
+
+            } catch {
+
+                let reason = "Failed to persist restored reload count: \(error.localizedDescription)"
+                state.lastStorageError = reason
+                state.statusMessage    = reason
+                return
+
+            }
+
+        }
+
+        state.count         = snapshot.count
+        state.statusMessage = "Restored count \(snapshot.count)"
+        do {
+
+            try publishActivity(in: context)
+
+        } catch {
+
+            state.statusMessage = "Reload publish failed: \(error.localizedDescription)"
+
+        }
+
+    }
+
+    @discardableResult
+    public func applySettings(_ draft: {{NAME}}Settings) -> Result<{{NAME}}Settings, {{NAME}}SettingsError> {
+
+        guard state.isActive, let context = activeContext else {
+
+            return .failure(.pluginInactive)
+
+        }
+        if let issue = draft.validationError() {
+
+            return .failure(.invalid(issue))
+
+        }
+        let normalized = draft.normalized()
+        do {
+
+            // Persist BEFORE mutating in-memory settings so failed writes always retain prior settings.
+            try context.storage.set(normalized, forKey: Self.settingsStorageKey)
+
+        } catch {
+
+            let reason = error.localizedDescription
+            state.lastStorageError = "Failed to save settings: \(reason)"
+            state.statusMessage    = "Failed to save settings: \(reason)"
+            return .failure(.storageFailed(reason))
+
+        }
+
+        state.settings         = normalized
+        state.lastStorageError = nil
+        state.statusMessage    = "Saved '\(normalized.label)'"
+        do {
+
+            try publishActivity(in: context)
+
+        } catch {
+
+            state.statusMessage = "Saved settings, but activity publish failed: \(error.localizedDescription)"
+
+        }
+        return .success(normalized)
+
+    }
+
+    @discardableResult
+    public func resetSettings() -> Result<{{NAME}}Settings, {{NAME}}SettingsError> {
+
+        applySettings(.default)
+
+    }
+
+    private func publishActivity(in context: any MacHooHostContext) throws {
+
+        let content = NotchContent(
+            title: state.settings.label,
+            subtitle: state.statusMessage,
+            symbolName: manifest.symbolName,
+            badgeText: "\(state.count)",
+            progress: state.visualProgress
+        )
+
+        let pluginRef = self
+        let stateRef  = state
+        let owner = generation
+        let route: @MainActor (String) -> Void = { [weak pluginRef] actionID in
+            Task { @MainActor [weak pluginRef] in
+                // An old SwiftUI closure can outlive a disable and subsequent activation.
+                guard let pluginRef, pluginRef.generation == owner, pluginRef.state.isActive,
+                      let ctx = pluginRef.activeContext else { return }
+                do {
+
+                    try await pluginRef.handleAction(
+                        PluginAction(pluginID: pluginRef.manifest.id, actionID: actionID, activityID: Self.activityID),
+                        in: ctx
+                    )
+
+                } catch {
+
+                    pluginRef.state.statusMessage = error.localizedDescription
+
+                }
+            }
+        }
+
+        let activity = NotchActivity(
+            id: Self.activityID,
+            pluginID: manifest.id,
+            priority: .normal,
+            style: .accent,
+            state: .active,
+            cameraCutoutLayout: .flankCamera,
+            content: content
+        )
+        .compactLeading { {{NAME}}CompactLeadingView(state: stateRef) }
+        .compactTrailing { {{NAME}}CompactTrailingView(state: stateRef) }
+        .banner { {{NAME}}BannerView(state: stateRef, onAction: route) }
+        .expanded { {{NAME}}ExpandedView(state: stateRef, onAction: route) }
+
+        try context.publish(activity)
+
+    }
+
+}

@@ -1,0 +1,323 @@
+import AppKit
+import Foundation
+import MacHooSDK
+import MacHooSDKTesting
+import QuartzCore
+import Testing
+@testable import {{TARGET}}
+
+private final class FaultInjectingStorage: PluginStorage, @unchecked Sendable {
+
+    enum Failure: Error, LocalizedError {
+        case writeDenied
+        var errorDescription: String? { "Injected storage write failure." }
+    }
+
+    let pluginID: String
+    private let lock = NSLock()
+    private var store: [String: Data] = [:]
+    var failWrites = false
+
+    init(pluginID: String) {
+
+        self.pluginID = pluginID
+
+    }
+
+    func seedRaw(_ data: Data, forKey key: String) {
+
+        lock.lock()
+        defer { lock.unlock() }
+        store[key] = data
+
+    }
+
+    func data(forKey key: String) -> Data? {
+
+        lock.lock()
+        defer { lock.unlock() }
+        return store[key]
+
+    }
+
+    func setData(_ data: Data?, forKey key: String) throws {
+
+        lock.lock()
+        defer { lock.unlock() }
+        if failWrites {
+
+            throw Failure.writeDenied
+
+        }
+        if let data {
+
+            store[key] = data
+
+        } else {
+
+            store.removeValue(forKey: key)
+
+        }
+
+    }
+
+    func removeValue(forKey key: String) {
+
+        lock.lock()
+        defer { lock.unlock() }
+        store.removeValue(forKey: key)
+
+    }
+
+    func allKeys() -> Set<String> {
+
+        lock.lock()
+        defer { lock.unlock() }
+        return Set(store.keys)
+
+    }
+
+    func removeAll() {
+
+        lock.lock()
+        defer { lock.unlock() }
+        store.removeAll()
+
+    }
+
+}
+
+@Suite("{{NAME}} Extension Tests")
+@MainActor
+struct {{NAME}}ExtensionTests {
+
+    @Test("Manifest declares exact identity and requires no permissions")
+    func manifestValidation() throws {
+
+        let plugin = {{PLUGIN_TYPE}}()
+        #expect(plugin.manifest.id == "{{ID}}")
+        #expect(plugin.manifest.name == "{{NAME}}")
+        #expect(plugin.manifest.version == "{{VERSION}}")
+        #expect(plugin.manifest.requiredPermissions.isEmpty)
+        try plugin.manifest.validate()
+
+    }
+
+    @Test("Activation registers all four notch slots, Settings page, handles actions, and validates reload payloads")
+    func lifecycleSlotsActionsAndReload() async throws {
+
+        let harness = PluginTestHarness()
+        let plugin  = {{PLUGIN_TYPE}}()
+
+        _ = try await harness.load(plugin)
+        #expect(plugin.state.isActive)
+        #expect(plugin.settingsPage != nil)
+
+        let activity = try #require(harness.registry.activities(for: plugin.manifest.id).first)
+        #expect(activity.compactLeading != nil)
+        #expect(activity.compactTrailing != nil)
+        #expect(activity.banner != nil)
+        #expect(activity.expanded != nil)
+
+        try await harness.send(actionID: "increment", to: plugin.manifest.id)
+        #expect(plugin.state.count == 1)
+
+        // Capture valid reload state and verify corrupt reload payloads are ignored safely.
+        let reloadBytes = try #require(plugin.captureReloadState())
+        let mockCtx = MockHostContext(pluginID: plugin.manifest.id)
+        await plugin.restoreReloadState(Data("corrupt".utf8), in: mockCtx)
+        #expect(plugin.state.count == 1)
+
+        try await harness.registry.disable(pluginID: plugin.manifest.id)
+        #expect(!plugin.state.isActive)
+
+        // Fresh plugin instance backed by the same storage restores persisted count and supports valid reload restore.
+        let restoredPlugin = {{PLUGIN_TYPE}}()
+        try await harness.registry.unregister(pluginID: plugin.manifest.id)
+        _ = try await harness.load(restoredPlugin)
+        #expect(restoredPlugin.state.count == 1)
+
+        await restoredPlugin.restoreReloadState(reloadBytes, in: mockCtx)
+        #expect(restoredPlugin.state.count == 1)
+
+        try await harness.send(actionID: "reset", to: restoredPlugin.manifest.id)
+        #expect(restoredPlugin.state.count == 0)
+
+        await harness.tearDown()
+
+    }
+
+    @Test("Native Settings validates input, persists through PluginStorage, refuses inactive/failing writes, prevents overflow, and preserves corrupt data on exit")
+    func settingsValidationPersistenceAndFailureGuards() async throws {
+
+        let harness = PluginTestHarness()
+        let plugin  = {{PLUGIN_TYPE}}()
+        _ = try await harness.load(plugin)
+
+        if case .success = plugin.applySettings({{NAME}}Settings(label: "   ", step: 2)) {
+
+            Issue.record("Expected blank label to fail validation")
+
+        }
+        if case .success = plugin.applySettings({{NAME}}Settings(label: "Valid", step: 99)) {
+
+            Issue.record("Expected out-of-range step to fail validation")
+
+        }
+
+        let saved = try plugin.applySettings({{NAME}}Settings(label: "  Focus Track  ", step: 5)).get()
+        #expect(saved.label == "Focus Track")
+        #expect(saved.step == 5)
+
+        try await harness.send(actionID: "increment", to: plugin.manifest.id)
+        #expect(plugin.state.count == 5)
+
+        try await harness.registry.disable(pluginID: plugin.manifest.id)
+        if case .failure(let err) = plugin.applySettings({{NAME}}Settings(label: "Should Fail", step: 2)) {
+
+            #expect(err == .pluginInactive)
+
+        } else {
+
+            Issue.record("Expected applySettings to fail while plugin is inactive")
+
+        }
+
+        let relaunched = {{PLUGIN_TYPE}}()
+        try await harness.registry.unregister(pluginID: plugin.manifest.id)
+        _ = try await harness.load(relaunched)
+        #expect(relaunched.state.settings.label == "Focus Track")
+        #expect(relaunched.state.settings.step == 5)
+        #expect(relaunched.state.count == 5)
+
+        await harness.tearDown()
+
+        // Corrupt saved data surfaces actionable notice and stays untouched across deactivation.
+        let storage = FaultInjectingStorage(pluginID: "{{ID}}")
+        let corruptSettingsBytes = Data("{not-valid-settings".utf8)
+        let corruptCountBytes    = Data("{not-valid-count".utf8)
+        storage.seedRaw(corruptSettingsBytes, forKey: {{PLUGIN_TYPE}}.settingsStorageKey)
+        storage.seedRaw(corruptCountBytes, forKey: {{PLUGIN_TYPE}}.countStorageKey)
+
+        let registry = MacHooRegistry(
+            capabilities: MockHostCapabilities(),
+            storageFactory: { _ in storage }
+        )
+        let guarded = {{PLUGIN_TYPE}}()
+        try registry.register(guarded)
+        try await registry.enable(pluginID: guarded.manifest.id)
+
+        #expect(guarded.state.lastStorageError != nil)
+        #expect(guarded.captureReloadState() == nil)
+        try await registry.disable(pluginID: guarded.manifest.id)
+        #expect(storage.data(forKey: {{PLUGIN_TYPE}}.settingsStorageKey) == corruptSettingsBytes)
+        #expect(storage.data(forKey: {{PLUGIN_TYPE}}.countStorageKey) == corruptCountBytes)
+
+        // Clean storage: failed writes must retain prior settings and prior count.
+        storage.removeAll()
+        try await registry.enable(pluginID: guarded.manifest.id)
+        let initialSaved = try guarded.applySettings({{NAME}}Settings(label: "Kept", step: 3)).get()
+        #expect(initialSaved.label == "Kept")
+        try await registry.sendAction(PluginAction(pluginID: guarded.manifest.id, actionID: "increment"))
+        #expect(guarded.state.count == 3)
+
+        storage.failWrites = true
+        let failedApply = guarded.applySettings({{NAME}}Settings(label: "Lost", step: 9))
+        if case .failure(.storageFailed) = failedApply {
+
+            #expect(guarded.state.settings.label == "Kept")
+            #expect(guarded.state.settings.step == 3)
+
+        } else {
+
+            Issue.record("Expected storageFailed when write fails")
+
+        }
+
+        do {
+
+            try await registry.sendAction(PluginAction(pluginID: guarded.manifest.id, actionID: "increment"))
+            Issue.record("Expected increment to throw on storage write failure")
+
+        } catch let error as {{NAME}}ActionError {
+
+            if case .storageFailed(let key, _) = error {
+
+                #expect(key == {{PLUGIN_TYPE}}.countStorageKey)
+                #expect(guarded.state.count == 3)
+
+            } else {
+
+                Issue.record("Unexpected action error: \(error)")
+
+            }
+
+        }
+
+        // Integer overflow is caught cleanly without trapping and preserves Int.max.
+        storage.failWrites = false
+        try storage.set(Int.max, forKey: {{PLUGIN_TYPE}}.countStorageKey)
+        try await registry.disable(pluginID: guarded.manifest.id)
+        try await registry.enable(pluginID: guarded.manifest.id)
+        #expect(guarded.state.count == Int.max)
+
+        do {
+
+            try await registry.sendAction(PluginAction(pluginID: guarded.manifest.id, actionID: "increment"))
+            Issue.record("Expected countOverflow error")
+
+        } catch let error as {{NAME}}ActionError {
+
+            #expect(error == .countOverflow(current: Int.max, step: 3))
+            #expect(guarded.state.count == Int.max)
+
+        }
+
+        try await registry.disable(pluginID: guarded.manifest.id)
+
+    }
+
+    @Test("Explicit Core Animation attaches spring key, cancels on Reduce Motion, and cleans up on teardown")
+    func explicitCoreAnimationReduceMotionAndCleanup() {
+
+        let bar = {{NAME}}PulseBarView(frame: NSRect(x: 0, y: 0, width: 240, height: 8))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 240, height: 8),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = bar
+        bar.layoutSubtreeIfNeeded()
+
+        bar.apply(progress: 0.2, beatRevision: 0, reducedMotion: false, isLowPowerMode: false, isActive: true)
+        #expect(abs(bar.modelScaleX - 0.2) < 0.01)
+
+        bar.apply(progress: 0.8, beatRevision: 1, reducedMotion: false, isLowPowerMode: false, isActive: true)
+        #expect(bar.activeAnimationKeys.contains({{NAME}}PulseBarView.scaleAnimationKey))
+        #expect(abs(bar.modelScaleX - 0.8) < 0.01)
+
+        bar.apply(progress: 0.8, beatRevision: 1, reducedMotion: true, isLowPowerMode: false, isActive: true)
+        #expect(!bar.activeAnimationKeys.contains({{NAME}}PulseBarView.scaleAnimationKey))
+        #expect(abs(bar.modelScaleX - 0.8) < 0.01)
+
+        bar.apply(progress: 0.5, beatRevision: 2, reducedMotion: true, isLowPowerMode: false, isActive: true)
+        #expect(!bar.activeAnimationKeys.contains({{NAME}}PulseBarView.scaleAnimationKey))
+        #expect(bar.activeAnimationKeys.contains({{NAME}}PulseBarView.reducedOpacityKey))
+        #expect(abs(bar.modelScaleX - 0.5) < 0.01)
+
+        bar.apply(progress: 0.9, beatRevision: 3, reducedMotion: false, isLowPowerMode: false, isActive: true)
+        #expect(!bar.activeAnimationKeys.isEmpty)
+        bar.apply(progress: 0.9, beatRevision: 3, reducedMotion: false, isLowPowerMode: false, isActive: false)
+        #expect(bar.activeAnimationKeys.isEmpty)
+
+        bar.apply(progress: 0.4, beatRevision: 4, reducedMotion: false, isLowPowerMode: false, isActive: true)
+        #expect(!bar.activeAnimationKeys.isEmpty)
+        window.contentView = nil
+        window.close()
+        #expect(bar.activeAnimationKeys.isEmpty)
+
+    }
+
+}

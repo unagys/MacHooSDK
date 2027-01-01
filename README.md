@@ -8,6 +8,10 @@ reload one extension while the host stays open. Build and reload time depends on
 **[Build your first extension](docs/first_extension.md)** walks through a battery panel using the
 public SDK, a test harness and an isolated simulator. It includes packaging and validation.
 
+**[Develop native SwiftUI features](Tools/native/README.md)** creates a standalone Swift package
+with an editable extension, Core Animation, Settings, focused tests and a local development app.
+You can iterate without building a product host. This workflow runs SwiftUI locally with simulated services.
+
 ## Requirements
 
 - macOS 14.0+

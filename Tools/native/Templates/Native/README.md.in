@@ -1,0 +1,34 @@
+# {{NAME}}
+
+Open `Package.swift` in Xcode or run these commands from this folder with Swift 6 and Python 3.9+ on macOS 14+.
+
+```sh
+python3 scripts/dev.py build
+python3 scripts/dev.py test
+python3 scripts/dev.py check
+python3 scripts/dev.py watch
+```
+
+`build` selects only `{{TARGET}}` and its dependencies. `test` runs the extension tests.
+`check` runs the starter action with disposable state. Replace that assertion in
+`Sources/{{HARNESS}}/main.swift` when you change the starter action.
+`watch` rebuilds the standalone app after source changes. Use `run` for a single launch.
+
+## Where to work
+
+| File under `Sources/{{TARGET}}` | Responsibility |
+| --- | --- |
+| `{{SNAKE_NAME}}.plugin.swift` | Register activities, handle commands and release resources |
+| `{{SNAKE_NAME}}.state.swift` | Shared observable state |
+| `{{SNAKE_NAME}}.views.swift` | Compact, banner and expanded SwiftUI views |
+| `{{SNAKE_NAME}}.settings.swift` | Preferences, validation and native Settings |
+| `{{SNAKE_NAME}}.motion.swift` | Core Animation and reduced motion |
+
+The harness loads `{{PLUGIN_TYPE}}` through the SDK registry with simulated services.
+It keeps development data for `{{ID}}` under `.machoo-dev`. The package pins MacHooSDK 2.1.0.
+Use `MACHOO_LOCAL_SDK` only for an explicit checkout override.
+
+Keep app-specific dependencies outside the extension. When moving existing code, bring your models,
+SwiftUI views and Core Animation layers into the library first. Inject a service at the plugin boundary,
+exercise the allowed and denied paths in `Tests/{{TESTS}}`, and check cleanup after disabling the plugin.
+The harness is a development executable. Running it does not install or publish the extension.

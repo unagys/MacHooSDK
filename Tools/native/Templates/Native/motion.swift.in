@@ -1,0 +1,225 @@
+import AppKit
+import QuartzCore
+import SwiftUI
+
+// MARK: - Explicit Core Animation Progress Bar
+
+/// Native AppKit progress bar driven strictly by explicit Core Animation layers.
+///
+/// Updates the model layer immediately, retargets from `CALayer.presentation()` on interruption,
+/// cancels spatial keys when Reduced Motion activates, and cleans up all animations on teardown
+/// or window detach without timers or per-frame SwiftUI updates.
+@MainActor
+public final class {{NAME}}PulseBarView: NSView {
+
+    public static let scaleAnimationKey = "{{ID}}.bar.scaleX.spring"
+    public static let reducedOpacityKey = "{{ID}}.bar.reduced.opacity"
+
+    private let trackLayer = CALayer()
+    private let fillLayer  = CALayer()
+
+    private var currentProgress: CGFloat = 0.08
+    private var currentBeatRevision: Int = 0
+    private var currentReducedMotion = false
+    private var currentLowPowerMode  = false
+    private var currentIsActive      = true
+    private var isInitialized        = false
+
+    public override init(frame frameRect: NSRect) {
+
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+
+        trackLayer.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        fillLayer.backgroundColor  = NSColor.controlAccentColor.cgColor
+        fillLayer.anchorPoint      = CGPoint(x: 0.0, y: 0.5)
+
+        layer?.addSublayer(trackLayer)
+        layer?.addSublayer(fillLayer)
+
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+
+        nil
+
+    }
+
+    public override func layout() {
+
+        super.layout()
+        let corner = bounds.height / 2.0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        trackLayer.frame        = bounds
+        trackLayer.cornerRadius = corner
+        fillLayer.bounds        = CGRect(x: 0, y: 0, width: max(1, bounds.width), height: bounds.height)
+        fillLayer.position      = CGPoint(x: 0, y: bounds.midY)
+        fillLayer.cornerRadius  = corner
+        if !isInitialized {
+
+            fillLayer.transform = CATransform3DMakeScale(currentProgress, 1.0, 1.0)
+
+        }
+        CATransaction.commit()
+
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+
+            cancelAnimations()
+
+        }
+
+    }
+
+    /// Returns all animation keys currently attached to the fill layer.
+    public var activeAnimationKeys: [String] {
+
+        fillLayer.animationKeys() ?? []
+
+    }
+
+    /// Returns the committed model-layer horizontal scale factor.
+    public var modelScaleX: CGFloat {
+
+        fillLayer.transform.m11
+
+    }
+
+    /// Cancels every active Core Animation while preserving the committed model-layer transform.
+    public func cancelAnimations() {
+
+        fillLayer.removeAllAnimations()
+
+    }
+
+    /// Applies updated state and motion policy using explicit Core Animation.
+    public func apply(
+        progress: Double,
+        beatRevision: Int,
+        reducedMotion: Bool,
+        isLowPowerMode: Bool,
+        isActive: Bool
+    ) {
+
+        let clamped = CGFloat(max(0.08, min(1.0, progress)))
+        let effectiveActive = isActive && !isHiddenOrHasHiddenAncestor && window != nil
+
+        let previousProgress = currentProgress
+        let previousBeat     = currentBeatRevision
+        let enteredReduce    = reducedMotion && !currentReducedMotion
+
+        currentProgress      = clamped
+        currentBeatRevision  = beatRevision
+        currentReducedMotion = reducedMotion
+        currentLowPowerMode  = isLowPowerMode
+        currentIsActive      = effectiveActive
+
+        if !effectiveActive {
+
+            cancelAnimations()
+            commitModelScale(clamped)
+            isInitialized = true
+            return
+
+        }
+
+        if enteredReduce {
+
+            fillLayer.removeAnimation(forKey: Self.scaleAnimationKey)
+            commitModelScale(clamped)
+            isInitialized = true
+            return
+
+        }
+
+        let progressChanged = abs(clamped - previousProgress) > 0.001
+        let beatChanged     = beatRevision != previousBeat
+
+        if !isInitialized {
+
+            commitModelScale(clamped)
+            isInitialized = true
+            return
+
+        }
+
+        guard progressChanged || beatChanged else { return }
+
+        if reducedMotion {
+
+            fillLayer.removeAnimation(forKey: Self.scaleAnimationKey)
+            commitModelScale(clamped)
+
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.65
+            fade.toValue   = 1.0
+            fade.duration  = 0.16
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            fillLayer.add(fade, forKey: Self.reducedOpacityKey)
+            return
+
+        }
+
+        let presentationScale = (fillLayer.presentation() ?? fillLayer).transform.m11
+        let fromScale = presentationScale > 0 ? presentationScale : previousProgress
+        commitModelScale(clamped)
+
+        let spring = CASpringAnimation(keyPath: "transform.scale.x")
+        spring.fromValue      = fromScale
+        spring.toValue        = clamped
+        spring.mass           = 1.0
+        spring.stiffness      = 240.0
+        spring.damping        = 24.0
+        spring.duration       = spring.settlingDuration
+        let maxFPS: Float     = isLowPowerMode ? 60.0 : 120.0
+        spring.preferredFrameRateRange = CAFrameRateRange(minimum: 24.0, maximum: maxFPS, preferred: maxFPS)
+        fillLayer.add(spring, forKey: Self.scaleAnimationKey)
+
+    }
+
+    private func commitModelScale(_ scaleX: CGFloat) {
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fillLayer.transform = CATransform3DMakeScale(scaleX, 1.0, 1.0)
+        fillLayer.opacity   = 1.0
+        CATransaction.commit()
+
+    }
+
+}
+
+struct {{NAME}}PulseBarRepresentable: NSViewRepresentable {
+
+    let progress: Double
+    let beatRevision: Int
+    let reducedMotion: Bool
+    let isLowPowerMode: Bool
+    let isActive: Bool
+
+    func makeNSView(context: Context) -> {{NAME}}PulseBarView {
+
+        {{NAME}}PulseBarView(frame: .zero)
+
+    }
+
+    func updateNSView(_ nsView: {{NAME}}PulseBarView, context: Context) {
+
+        nsView.apply(
+            progress: progress,
+            beatRevision: beatRevision,
+            reducedMotion: reducedMotion,
+            isLowPowerMode: isLowPowerMode,
+            isActive: isActive
+        )
+
+    }
+
+}
