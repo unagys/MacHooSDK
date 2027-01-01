@@ -1287,6 +1287,7 @@ private func assertActiveControlColorsAndRetinaSharpness(in image: CGImage) {
 
     var blueProgressPixels = 0
     var greenTogglePixels  = 0
+    var strongestGreen = (0, 0, 0)
     // Scan the progress bar and transport/toggle rows below the artwork row so cyan artwork never matches.
     let controlTop    = min(height, Int(Double(height) * 0.42))
     let controlBottom = min(height, Int(Double(height) * 0.68))
@@ -1298,6 +1299,11 @@ private func assertActiveControlColorsAndRetinaSharpness(in image: CGImage) {
             let r      = Int(pixels[offset])
             let g      = Int(pixels[offset + 1])
             let b      = Int(pixels[offset + 2])
+            if g - max(r, b) > strongestGreen.1 - max(strongestGreen.0, strongestGreen.2) {
+
+                strongestGreen = (r, g, b)
+
+            }
             if b > 180 && (b - r) > 150 && (b - g) > 60 { blueProgressPixels += 1 }
             if g > 150 && (g - r) > 80 && (g - b) > 60 { greenTogglePixels += 1 }
 
@@ -1305,10 +1311,14 @@ private func assertActiveControlColorsAndRetinaSharpness(in image: CGImage) {
 
     }
     #expect(blueProgressPixels >= 200, "Expected active blue ProgressView pixels, found \(blueProgressPixels)")
-    #expect(greenTogglePixels >= 100, "Expected active green Toggle pixels, found \(greenTogglePixels)")
+    #expect(
+        greenTogglePixels >= 100,
+        "Expected active green Toggle pixels, found \(greenTogglePixels), strongest RGB \(strongestGreen)"
+    )
 
     // Verify native 2x Retina text sharpness in the title band (1x upscaled text smears adjacent pixel jumps).
     var sharpTextEdges = 0
+    var maximumJump    = 0
     let titleTop       = min(height, Int(Double(height) * 0.25))
     let titleBottom    = min(height, Int(Double(height) * 0.40))
     for y in titleTop..<titleBottom {
@@ -1317,12 +1327,17 @@ private func assertActiveControlColorsAndRetinaSharpness(in image: CGImage) {
 
             let o0 = y * bytesPerRow + x * 4
             let o1 = o0 + 4
-            if abs(Int(pixels[o1]) - Int(pixels[o0])) >= 180 { sharpTextEdges += 1 }
+            let jump = abs(Int(pixels[o1]) - Int(pixels[o0]))
+            maximumJump = max(maximumJump, jump)
+            if jump >= 180 { sharpTextEdges += 1 }
 
         }
 
     }
-    #expect(sharpTextEdges >= 80, "Expected sharp 2x Retina headline glyph edges, found \(sharpTextEdges)")
+    #expect(
+        sharpTextEdges >= 80,
+        "Expected sharp 2x Retina headline glyph edges, found \(sharpTextEdges), maximum jump \(maximumJump)"
+    )
 
 }
 
@@ -1429,9 +1444,9 @@ func capture_retina_view(_ host: NSView, scale: CGFloat) throws -> NSBitmapImage
     NSGraphicsContext.saveGraphicsState()
     defer { NSGraphicsContext.restoreGraphicsState() }
     NSGraphicsContext.current = graphics
-    host.displayIfNeeded()
+    // Ask AppKit to draw into the bitmap context, rather than resampling the screen's cached backing.
     applyBackingScale(scale, to: host.layer)
-    host.cacheDisplay(in: host.bounds, to: rep)
+    host.displayIgnoringOpacity(host.bounds, in: graphics)
     return rep
 
 }

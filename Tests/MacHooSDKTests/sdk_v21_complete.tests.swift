@@ -350,10 +350,10 @@ struct MacHooSDKV21CompleteTests {
             LocalNotificationRequest(title: "Timer Done", body: "Take a break", soundCue: .timerComplete)
         )
         try await caps.system.openURL(URL(string: "https://example.com")!)
-        try await caps.system.openApplication(bundleID: "com.apple.Calendar")
+        // The cue is one-way. The next correlated reply on this socket fences its delivery.
         caps.haptics.playSoundCue(.timerComplete)
+        try await caps.system.openApplication(bundleID: "com.apple.Calendar")
 
-        try await Task.sleep(for: .milliseconds(50))
         #expect(postedTitles == ["Timer Done"])
         #expect(openedURLs == ["https://example.com"])
         #expect(openedApps == ["com.apple.Calendar"])

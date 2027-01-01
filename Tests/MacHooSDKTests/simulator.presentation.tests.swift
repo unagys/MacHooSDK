@@ -496,16 +496,17 @@ private final class Pane {
         let scale   = CGFloat(bitmap.pixelsWide) / host.bounds.width
         let x_range = Int(frame.minX * scale)..<Int(frame.maxX * scale)
         let y_range = Int(frame.minY * scale)..<Int(frame.maxY * scale)
-        let ink     = x_range.filter { x in
+        let peaks   = x_range.map { x in
 
-            y_range.contains { y in (bitmap.colorAt(x: x, y: y)?.redComponent ?? 0) > 0.4 }
+            y_range.map { y in bitmap.colorAt(x: x, y: y)?.redComponent ?? 0 }.max() ?? 0
 
         }
+        let ink = peaks.indices.filter { peaks[$0] > 0.4 }
         // The native label separates its symbol from its caption. Pause has two vertical strokes.
         let gaps    = zip(ink, ink.dropFirst()).map { $1 - $0 - 1 }
         let split   = try #require(
             gaps.firstIndex { CGFloat($0) >= 4 * scale },
-            "Missing symbol gap at \(scale)x in frame \(frame), ink gaps \(gaps.filter { $0 > 0 })"
+            "Missing symbol gap at \(scale)x in frame \(frame), column peaks \(peaks.map { Int($0 * 255) })"
         )
         let strokes = gaps[..<split].filter { $0 > 0 }.count + 1
         #expect(strokes == (playing ? 2 : 1))
