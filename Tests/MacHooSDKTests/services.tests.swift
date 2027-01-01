@@ -174,7 +174,7 @@ struct ServicesTests {
 
     }
 
-    @Test func disconnectAndCompatibility() async throws {
+    @Test(.timeLimit(.minutes(1))) func disconnectAndCompatibility() async throws {
 
         let kind = try JSONDecoder().decode(HostEventKind.self, from: Data(#""weatherChanged""#.utf8))
         #expect(kind == .weather)
@@ -184,28 +184,46 @@ struct ServicesTests {
         let server = MacHooIPCServer(socketURL: socket)
         defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
         try server.start()
-        var readings: [Int] = []
+        // Buffer delivery and EOF in order, even when another suite holds the main actor.
+        let (readings, sink) = AsyncStream<Int>.makeStream(bufferingPolicy: .bufferingOldest(2))
+        defer { sink.finish() }
         let plugin = MacHooFeature(manifest: manifest) { services in
 
             services.battery.changes.connect { value in
 
-                if let value { readings.append(value.percentage) }
+                if let value { sink.yield(value.percentage) }
 
             }
 
         }
         let runner = MacHooOutOfProcessRunner(plugin: plugin, socketURL: socket)
         try await runner.start()
+        let lifetime = try #require(plugin.services?.lifetime)
+        var iterator = readings.makeAsyncIterator()
         var closed = false
-        runner.client.onDisconnect = { closed = true }
+        runner.client.onDisconnect = {
+
+            closed = true
+            sink.finish()
+
+        }
         server.broadcastEvent(try .encode(kind: .batteryChanged, value: SystemBatterySnapshot(
             percentage: 34, isCharging: true
         )))
-        try await until { readings == [34] }
+        let first = await iterator.next()
+        try #require(first == 34)
+        #expect(lifetime.active)
         server.stop()
-        try await until { closed && plugin.services == nil }
+        let extra = await iterator.next()
+        #expect(extra == nil)
+        try #require(closed)
+        #expect(!runner.client.isConnected)
+        #expect(!lifetime.active)
+        #expect(lifetime.subscriptionCount == 0)
         #expect(runner.capabilities.battery == nil)
         #expect(runner.capabilities.onBatteryChanged.listenerCount == 0)
+        // Only the already-enqueued deactivation remains. Explicit stop must not mask a missing teardown.
+        try await until { plugin.services == nil }
         await runner.stop()
 
     }
