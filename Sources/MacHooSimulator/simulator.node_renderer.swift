@@ -2637,9 +2637,19 @@ private struct SimulatorBoundActionLeafView: View {
         Button {
             _ = bindings.performNativeAction(command, for: pluginID)
         } label: {
-            Label(title, systemImage: symbolName)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
+            Group {
+                if #available(macOS 26, *) {
+                    Label(title, systemImage: symbolName)
+                } else {
+                    // Earlier small bordered buttons compress the symbol into the caption.
+                    HStack(spacing: 6) {
+                        Image(systemName: symbolName)
+                        Text(title)
+                    }
+                }
+            }
+            .font(.caption.weight(.medium))
+            .lineLimit(1)
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
@@ -2652,6 +2662,7 @@ private struct SimulatorBoundActionLeafView: View {
 
 private struct SimulatorBoundToggleLeafView: View {
 
+    @Environment(\.simulatorBindingTint) private var bindingTint
     let control: MacHooNativeToggle
     let title: String
     let pluginID: String
@@ -2668,6 +2679,8 @@ private struct SimulatorBoundToggleLeafView: View {
             }
         ))
         .font(.caption)
+        // AppKit-backed checkboxes on earlier systems read the accent instead of the inherited tint.
+        .accentColor(bindingTint)
         .disabled(!canControl)
         .accessibilityLabel(title)
 

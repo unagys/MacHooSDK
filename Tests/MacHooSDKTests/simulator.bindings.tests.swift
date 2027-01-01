@@ -1326,10 +1326,23 @@ private func assertActiveControlColorsAndRetinaSharpness(in image: CGImage) {
 
 }
 
+@MainActor
 private func applyBackingScale(_ scale: CGFloat, to layer: CALayer?) {
 
     guard let layer else { return }
-    layer.contentsScale = scale
+    if layer.contentsScale != scale {
+
+        layer.contentsScale = scale
+        layer.rasterizationScale = scale
+        // Invalidate backing stores only. Forcing a redraw on image-only layers erases their SF Symbols.
+        if layer.delegate is NSView {
+
+            layer.setNeedsDisplay()
+            layer.displayIfNeeded()
+
+        }
+
+    }
     layer.sublayers?.forEach { applyBackingScale(scale, to: $0) }
 
 }
@@ -1378,11 +1391,7 @@ private func renderAppKitHosted<Content: View>(
     window.contentView = nil
     hosting.frame = bounds
     hosting.layoutSubtreeIfNeeded()
-    applyBackingScale(scale, to: hosting.layer)
-    hosting.displayIfNeeded()
-
-    let rep = try retina_bitmap(size: size, scale: scale)
-    hosting.cacheDisplay(in: hosting.bounds, to: rep)
+    let rep = try capture_retina_view(hosting, scale: scale)
     guard let image = rep.cgImage else {
 
         throw MacHooError.invalidWirePayload(reason: "NSHostingView.cacheDisplay produced no CGImage.")
@@ -1392,8 +1401,11 @@ private func renderAppKitHosted<Content: View>(
 
 }
 
-func retina_bitmap(size: CGSize, scale: CGFloat) throws -> NSBitmapImageRep {
+/// Rasterizes the mounted view at the requested density, independent of the main display.
+@MainActor
+func capture_retina_view(_ host: NSView, scale: CGFloat) throws -> NSBitmapImageRep {
 
+    let size = host.bounds.size
     let pixelWidth  = Int((size.width * scale).rounded())
     let pixelHeight = Int((size.height * scale).rounded())
     guard let rep = NSBitmapImageRep(
@@ -1413,6 +1425,13 @@ func retina_bitmap(size: CGSize, scale: CGFloat) throws -> NSBitmapImageRep {
 
     }
     rep.size = size
+    let graphics = try #require(NSGraphicsContext(bitmapImageRep: rep))
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    NSGraphicsContext.current = graphics
+    host.displayIfNeeded()
+    applyBackingScale(scale, to: host.layer)
+    host.cacheDisplay(in: host.bounds, to: rep)
     return rep
 
 }

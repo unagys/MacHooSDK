@@ -503,7 +503,10 @@ private final class Pane {
         }
         // The native label separates its symbol from its caption. Pause has two vertical strokes.
         let gaps    = zip(ink, ink.dropFirst()).map { $1 - $0 - 1 }
-        let split   = try #require(gaps.firstIndex { CGFloat($0) >= 4 * scale })
+        let split   = try #require(
+            gaps.firstIndex { CGFloat($0) >= 4 * scale },
+            "Missing symbol gap at \(scale)x in frame \(frame), ink gaps \(gaps.filter { $0 > 0 })"
+        )
         let strokes = gaps[..<split].filter { $0 > 0 }.count + 1
         #expect(strokes == (playing ? 2 : 1))
         let width = try #require(ink.last) - ink[split + 1] + 1
@@ -593,9 +596,7 @@ private final class Pane {
     func capture(_ name: String? = nil) throws -> NSBitmapImageRep {
 
         host.layoutSubtreeIfNeeded()
-        host.displayIfNeeded()
-        let rep = try retina_bitmap(size: host.bounds.size, scale: window.backingScaleFactor)
-        host.cacheDisplay(in: host.bounds, to: rep)
+        let rep = try capture_retina_view(host, scale: window.backingScaleFactor)
         if let name, let directory = ProcessInfo.processInfo.environment["MACHOO_SIM_CAPTURE_DIR"], !directory.isEmpty {
 
             let url = URL(fileURLWithPath: directory, isDirectory: true)
