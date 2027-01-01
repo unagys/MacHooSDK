@@ -466,6 +466,73 @@ struct SystemServicesTests {
 
     }
 
+    @Test func repeatedReentrantDenialClearsBothListeners() {
+
+        let provider = DefaultHostCapabilities()
+        provider.pushSleepAssertion(.init(assertionID: "a", mode: .system, reason: "A"))
+        var clears = 0
+        let first = provider.onAssertionChanged.connect { [weak provider] state in
+
+            guard state == nil else { return }
+            clears += 1
+            provider?.pushPermissions([.ipc])
+
+        }
+        let second = provider.onAssertionChanged.connect { if $0 == nil { clears += 1 } }
+        defer {
+
+            first.disconnect()
+            second.disconnect()
+
+        }
+        provider.pushPermissions([.ipc])
+        #expect(clears == 2)
+
+    }
+
+    @Test func scopedCleanupPreservesSameIDReplacement() async throws {
+
+        let (context, services) = makeServices(permissions: [.ipc, .sleepAssertion])
+        try await services.power.withSleepAssertion(id: "work", reason: "Same") {
+
+            try await services.power.preventSleep(id: "work", reason: "Same")
+
+        }
+        #expect(context.mockCapabilities.releasedSleepAssertionIDs.isEmpty)
+        #expect(services.power.activeSleepAssertion?.assertionID == "work")
+        try await services.power.allowSleep(id: "work")
+
+    }
+
+    @Test func scopedCleanupSkipsExpiredAndRevokedLeases() async throws {
+
+        let (context, services) = makeServices(permissions: [.ipc, .sleepAssertion])
+        let mock = context.mockCapabilities
+        try await services.power.withSleepAssertion(id: "scoped", reason: "Short") {
+
+            mock.backing.pushSleepAssertion(.init(assertionID: "scoped", mode: .display, reason: "Short"))
+            mock.backing.pushSleepAssertion(nil)
+
+        }
+        #expect(mock.releasedSleepAssertionIDs.isEmpty)
+        await #expect(throws: SampleActionError.hostRejected) {
+
+            try await services.power.withSleepAssertion(id: "scoped", reason: "Old") {
+
+                mock.simulatePermissions([.ipc])
+                mock.simulatePermissions([.ipc, .sleepAssertion])
+                try await services.power.preventSleep(id: "scoped", reason: "New")
+                mock.backing.pushSleepAssertion(.init(assertionID: "scoped", mode: .display, reason: "New"))
+                throw SampleActionError.hostRejected
+
+            }
+
+        }
+        #expect(mock.releasedSleepAssertionIDs.isEmpty)
+        #expect(services.power.activeSleepAssertion?.reason == "New")
+
+    }
+
     @Test func unrelatedLegacyReleaseDoesNotSupersedeAcquire() async throws {
 
         let backing = DefaultHostCapabilities()

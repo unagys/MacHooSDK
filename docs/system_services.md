@@ -78,6 +78,13 @@ and `null` on release or expiration) drive `sleepAssertion.changes` directly wit
 emissions. Older hosts that only reply with `ack` keep updating `activeSleepAssertion` / `sleepAssertion.current`
 after `preventSleep` and `allowSleep` without emitting synthetic provider signals.
 
+Use `withSleepAssertion(id:reason:operation:)` for scoped work. The SDK awaits cleanup even when the
+operation throws a cancellation error. In the standard runner an older scope cannot release a replacement
+acquired under the same ID. A custom provider that does not implement event delivery should use distinct
+IDs for overlapping operations. After revocation, subscribe again when the permission is granted.
+The typed API trims the ID and reason. For low-level requests to a host providing snapshots, send a nonempty
+ID without surrounding whitespace, line breaks or NUL, and a nonblank reason, each at most 128 characters.
+
 ## Subscription lifetime
 
 - **Lazy subscriptions:** Constructing facades or chained projections attaches zero listeners to host signals until `.connect`, `.once`, `.connectAsync`, `.wait`, or `.observe` is called.

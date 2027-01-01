@@ -1387,7 +1387,8 @@ public final class DefaultHostCapabilities:
         if !granted.contains(.sleepAssertion) {
 
             assertionRevision &+= 1
-            onAssertionChanged.invalidateDelivery()
+            assertionOwner = nil
+            if clearSleepAssertion { onAssertionChanged.invalidateDelivery() }
             activeAssertion = nil
             if lastAuthoritativeSleepAssertion != nil { lastAuthoritativeSleepAssertion = .some(nil) }
 
@@ -1447,6 +1448,7 @@ public final class DefaultHostCapabilities:
 
         permissionReport?.reset()
         assertionRevision &+= 1
+        assertionOwner = nil
 
         isCapsLockEnabled = nil
         isScreenLocked = false
@@ -1674,6 +1676,8 @@ public final class DefaultHostCapabilities:
     /// The currently active stay-awake sleep assertion, or `nil` when none is held.
     public private(set) var activeAssertion: SleepAssertionState?
     private var assertionRevision: UInt64 = 0
+    // A provider may grant two indistinguishable leases in succession, even with the same expiry.
+    private(set) var assertionOwner: UUID?
     private var lastAuthoritativeSleepAssertion: SleepAssertionState??
 
     /// Emits when `pushSleepAssertion(_:)` delivers an authoritative host sleep assertion update.
@@ -2203,6 +2207,7 @@ public final class DefaultHostCapabilities:
         assertionRevision &+= 1
         let previousAuthoritative = lastAuthoritativeSleepAssertion
         let previousActive        = activeAssertion
+        if state == nil, previousActive != nil { assertionOwner = nil }
         lastAuthoritativeSleepAssertion = .some(state)
         activeAssertion = state
 
@@ -2227,9 +2232,26 @@ public final class DefaultHostCapabilities:
     /// - Throws: Any error thrown by `onAcquireSleepAssertion`.
     public func acquireAssertion(_ state: SleepAssertionState) async throws {
 
+        try await acquireAssertion(state, owner: UUID())
+
+    }
+
+    func acquireAssertion(_ state: SleepAssertionState, owner: UUID) async throws {
+
+        let previous = assertionOwner
+        assertionOwner = owner
         assertionRevision &+= 1
         let revision = assertionRevision
-        try await onAcquireSleepAssertion?(state)
+        do {
+
+            try await onAcquireSleepAssertion?(state)
+
+        } catch {
+
+            if assertionOwner == owner { assertionOwner = previous }
+            throw error
+
+        }
         if lastAuthoritativeSleepAssertion == nil, assertionRevision == revision {
 
             activeAssertion = state
@@ -2249,7 +2271,9 @@ public final class DefaultHostCapabilities:
         let matches = activeAssertion?.assertionID == assertionID
         if matches { assertionRevision &+= 1 }
         let revision = assertionRevision
+        let owner = assertionOwner
         try await onReleaseSleepAssertion?(assertionID)
+        if matches, assertionOwner == owner { assertionOwner = nil }
         if lastAuthoritativeSleepAssertion == nil, matches, assertionRevision == revision {
 
             activeAssertion = nil

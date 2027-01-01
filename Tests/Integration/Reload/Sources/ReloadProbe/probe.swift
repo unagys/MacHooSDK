@@ -278,13 +278,37 @@ private enum SleepServiceProbe {
         }
 
         var events: [SleepAssertionState?] = []
-        let sub1 = initialState.changes.connect { events.append($0) }
-        defer { sub1.disconnect() }
-
         try writeJSON(
             ["initialActive": false, "eventCount": events.count, "permission": "granted"],
             to: probeDir.appending(path: "stage-1-ready.json")
         )
+        try await waitForTrigger("go-scoped", in: probeDir)
+        let scoped = Task { @MainActor in
+
+            try await services.power.withSleepAssertion(id: "scoped", mode: .system, reason: reason) {
+
+                try writeJSON(["held": initialState.current?.assertionID == "scoped"],
+                              to: probeDir.appending(path: "stage-scoped.json"))
+                try await Task.sleep(for: waitTimeout)
+
+            }
+
+        }
+        defer { scoped.cancel() }
+        try await waitForTrigger("go-cancel", in: probeDir)
+        scoped.cancel()
+        do {
+
+            try await scoped.value
+            throw ProbeFailure(description: "Scoped assertion did not propagate cancellation.")
+
+        } catch is CancellationError {
+
+            try writeJSON(["active": initialState.current != nil], to: probeDir.appending(path: "stage-cancelled.json"))
+
+        }
+        let sub1 = initialState.changes.connect { events.append($0) }
+        defer { sub1.disconnect() }
         try await waitForTrigger("go-acquire-1", in: probeDir)
 
         // Stage 2: Acquire lease-1 (.system, expiresAt: nil) and require host-assigned future expiry.
