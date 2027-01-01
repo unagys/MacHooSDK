@@ -1,0 +1,714 @@
+import AppKit
+import Darwin
+import Foundation
+import MacHooSDK
+import MacHooSDKTesting
+import SwiftUI
+import {{TARGET}}
+
+// MARK: - Project-Local File PluginStorage (`MACHOO_DEV_STATE_DIR`)
+
+private enum DevStorageError: Error, LocalizedError {
+
+    case invalidStateDirectory(String)
+    case unsafeStateFile(String)
+    case pluginIDMismatch(expected: String, actual: String)
+    case unsupportedSchemaVersion(Int)
+    case corruptStateFile(String)
+
+    var errorDescription: String? {
+
+        switch self {
+        case .invalidStateDirectory(let reason):
+            return "Invalid MACHOO_DEV_STATE_DIR: \(reason)"
+        case .unsafeStateFile(let reason):
+            return "Unsafe state file: \(reason)"
+        case .pluginIDMismatch(let expected, let actual):
+            return "State file pluginID '\(actual)' does not match '\(expected)'."
+        case .unsupportedSchemaVersion(let version):
+            return "Unsupported dev state schemaVersion \(version)."
+        case .corruptStateFile(let reason):
+            return "Corrupt dev state file (left untouched): \(reason)"
+        }
+
+    }
+
+}
+
+private struct DevStateEnvelope: Codable {
+
+    static let currentSchemaVersion = 1
+
+    let schemaVersion: Int
+    let pluginID: String
+    let entriesBase64: [String: String]
+
+}
+
+/// Atomic, plugin-scoped file storage strictly confined to an existing `MACHOO_DEV_STATE_DIR`.
+///
+/// Never writes to `UserDefaults`, system preferences, or shared runtime state, and fails closed
+/// without overwriting corrupt, mismatched, or non-regular files.
+private final class DevFilePluginStorage: PluginStorage, @unchecked Sendable {
+
+    private static let maxFileBytes = 4 * 1024 * 1024
+
+    let pluginID: String
+    let fileURL: URL
+    let hadExistingFile: Bool
+
+    private let lock = NSLock()
+    private var entries: [String: Data]
+
+    init(pluginID: String, directoryPath: String) throws {
+
+        try PluginManifest.validatePluginID(pluginID)
+
+        var normalizedDirPath = directoryPath
+        while normalizedDirPath.count > 1 && normalizedDirPath.hasSuffix("/") {
+
+            normalizedDirPath.removeLast()
+
+        }
+
+        var dirStat = stat()
+        guard lstat(normalizedDirPath, &dirStat) == 0 else {
+
+            throw DevStorageError.invalidStateDirectory("Directory does not exist: '\(directoryPath)'.")
+
+        }
+        guard (dirStat.st_mode & S_IFMT) == S_IFDIR else {
+
+            throw DevStorageError.invalidStateDirectory("Path must be an existing non-symlink directory: '\(directoryPath)'.")
+
+        }
+        guard access(normalizedDirPath, W_OK | X_OK) == 0 else {
+
+            throw DevStorageError.invalidStateDirectory("Directory is not writable: '\(directoryPath)'.")
+
+        }
+
+        let dirURL  = URL(fileURLWithPath: normalizedDirPath, isDirectory: true).standardizedFileURL
+        let fileURL = dirURL.appendingPathComponent("settings.json", isDirectory: false)
+
+        var loadedEntries: [String: Data] = [:]
+        var existed = false
+
+        var fileStat = stat()
+        if lstat(fileURL.path, &fileStat) == 0 {
+
+            existed = true
+            guard (fileStat.st_mode & S_IFMT) == S_IFREG else {
+
+                throw DevStorageError.unsafeStateFile("Expected a regular file at '\(fileURL.path)'.")
+
+            }
+            guard fileStat.st_size <= Self.maxFileBytes else {
+
+                throw DevStorageError.unsafeStateFile("State file exceeds \(Self.maxFileBytes) byte limit.")
+
+            }
+            let raw: Data
+            do {
+
+                raw = try Data(contentsOf: fileURL)
+
+            } catch {
+
+                throw DevStorageError.corruptStateFile(error.localizedDescription)
+
+            }
+            let envelope: DevStateEnvelope
+            do {
+
+                envelope = try JSONDecoder().decode(DevStateEnvelope.self, from: raw)
+
+            } catch {
+
+                throw DevStorageError.corruptStateFile(error.localizedDescription)
+
+            }
+            guard envelope.schemaVersion == DevStateEnvelope.currentSchemaVersion else {
+
+                throw DevStorageError.unsupportedSchemaVersion(envelope.schemaVersion)
+
+            }
+            guard envelope.pluginID == pluginID else {
+
+                throw DevStorageError.pluginIDMismatch(expected: pluginID, actual: envelope.pluginID)
+
+            }
+            for (key, b64) in envelope.entriesBase64 {
+
+                guard let decoded = Data(base64Encoded: b64) else {
+
+                    throw DevStorageError.corruptStateFile("Invalid base64 payload for key '\(key)'.")
+
+                }
+                loadedEntries[key] = decoded
+
+            }
+
+        }
+
+        self.pluginID        = pluginID
+        self.fileURL         = fileURL
+        self.hadExistingFile = existed
+        self.entries         = loadedEntries
+
+    }
+
+    func data(forKey key: String) -> Data? {
+
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[key]
+
+    }
+
+    func setData(_ data: Data?, forKey key: String) throws {
+
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+
+            throw MacHooError.invalidStorageKey(key)
+
+        }
+        lock.lock()
+        defer { lock.unlock() }
+
+        var next = entries
+        if let data {
+
+            next[key] = data
+
+        } else {
+
+            next.removeValue(forKey: key)
+
+        }
+        try persistLocked(next)
+        entries = next
+
+    }
+
+    func removeValue(forKey key: String) {
+
+        lock.lock()
+        defer { lock.unlock() }
+        var next = entries
+        guard next.removeValue(forKey: key) != nil else { return }
+        if (try? persistLocked(next)) != nil {
+
+            entries = next
+
+        }
+
+    }
+
+    func allKeys() -> Set<String> {
+
+        lock.lock()
+        defer { lock.unlock() }
+        return Set(entries.keys)
+
+    }
+
+    func removeAll() {
+
+        lock.lock()
+        defer { lock.unlock() }
+        let next: [String: Data] = [:]
+        if (try? persistLocked(next)) != nil {
+
+            entries = next
+
+        }
+
+    }
+
+    private func persistLocked(_ snapshot: [String: Data]) throws {
+
+        var encodedMap: [String: String] = [:]
+        encodedMap.reserveCapacity(snapshot.count)
+        for (key, value) in snapshot {
+
+            encodedMap[key] = value.base64EncodedString()
+
+        }
+        let envelope = DevStateEnvelope(
+            schemaVersion: DevStateEnvelope.currentSchemaVersion,
+            pluginID: pluginID,
+            entriesBase64: encodedMap
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let payload = try encoder.encode(envelope)
+        guard payload.count <= Self.maxFileBytes else {
+
+            throw DevStorageError.unsafeStateFile("The updated state would exceed the development storage limit.")
+
+        }
+        try payload.write(to: fileURL, options: .atomic)
+
+    }
+
+}
+
+// MARK: - Headless Report Payload
+
+private struct HeadlessRunReport: Encodable {
+
+    let ok: Bool
+    let pluginID: String
+    let storageMode: String
+    let stateFile: String?
+    let restoredFromStorage: Bool
+    let countBefore: Int
+    let count: Int
+    let settingsLabel: String
+    let settingsStep: Int
+
+}
+
+// MARK: - Standalone Developer Harness
+
+/// Minimal standalone executable hosting `{{PLUGIN_TYPE}}` through `MacHooRegistry` without
+/// duplicating any extension UI.
+@main
+@MainActor
+struct {{HARNESS}}Main {
+
+    static func main() {
+
+        let args = Array(CommandLine.arguments.dropFirst())
+        if args.contains("--help") || args.contains("-h") {
+
+            print("Usage: {{HARNESS}} [--headless] [--watch-stdin]")
+            exit(0)
+
+        }
+
+        let allowedFlags: Set<String> = ["--headless", "--watch-stdin"]
+        for arg in args where !allowedFlags.contains(arg) {
+
+            fputs("{{HARNESS}} error: unsupported option '\(arg)'.\n", stderr)
+            exit(2)
+
+        }
+
+        let headless   = args.contains("--headless")
+        let watchStdin = args.contains("--watch-stdin")
+
+        let app = NSApplication.shared
+        app.setActivationPolicy(headless ? .prohibited : .accessory)
+
+        let delegate = HarnessAppDelegate(headless: headless, watchStdin: watchStdin)
+        app.delegate = delegate
+        app.run()
+
+        let code = withExtendedLifetime(delegate) { delegate.exitCode }
+        exit(code)
+
+    }
+
+}
+
+@MainActor
+private final class HarnessAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+
+    private let headless: Bool
+    private let watchStdin: Bool
+    private let plugin = {{PLUGIN_TYPE}}()
+
+    private var registry: MacHooRegistry?
+    private var fileStorage: DevFilePluginStorage?
+    private var panel: NSPanel?
+    private var stdinSource: DispatchSourceRead?
+    private var isShuttingDown = false
+    var exitCode: Int32 = 1
+
+    init(headless: Bool, watchStdin: Bool) {
+
+        self.headless   = headless
+        self.watchStdin = watchStdin
+        super.init()
+
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.start()
+        }
+
+    }
+
+    private func start() async {
+
+        do {
+
+            let storage = try resolveStorage()
+            let registry = MacHooRegistry(
+                capabilities: MockHostCapabilities(),
+                storageFactory: { _ in storage }
+            )
+            self.registry = registry
+
+            try registry.register(plugin)
+            try await registry.enable(pluginID: plugin.manifest.id)
+
+            if let loadError = plugin.state.lastStorageError {
+
+                throw DevStorageError.corruptStateFile(loadError)
+
+            }
+
+            if headless {
+
+                try await runHeadlessVerification(registry: registry)
+                await shutdown(exitCode: 0)
+                return
+
+            }
+
+            if watchStdin {
+
+                installStdinEOFWatcher()
+
+            }
+            presentWindow(registry: registry)
+            if watchStdin, let folder = ProcessInfo.processInfo.environment["MACHOO_DEV_WATCH_DIR"] {
+
+                // A failed activation must never be selected as the fallback for a later save.
+                let directory = URL(fileURLWithPath: folder, isDirectory: true).standardizedFileURL
+                let binary = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+                guard binary.deletingLastPathComponent().deletingLastPathComponent().path == directory.path else {
+
+                    throw DevStorageError.invalidStateDirectory("Expected a build inside the current session.")
+
+                }
+                let data = try JSONEncoder().encode(["bundlePath": binary.path, "pid": String(getpid())])
+                try data.write(to: directory.appendingPathComponent("active.json"), options: .atomic)
+
+            }
+
+        } catch {
+
+            fputs("{{HARNESS}} failed: \(error.localizedDescription)\n", stderr)
+            await shutdown(exitCode: 1)
+
+        }
+
+    }
+
+    private func resolveStorage() throws -> any PluginStorage {
+
+        let rawDir = ProcessInfo.processInfo.environment["MACHOO_DEV_STATE_DIR"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let rawDir, !rawDir.isEmpty {
+
+            let persistent = try DevFilePluginStorage(pluginID: plugin.manifest.id, directoryPath: rawDir)
+            self.fileStorage = persistent
+            return persistent
+
+        }
+        return InMemoryPluginStorage(pluginID: plugin.manifest.id)
+
+    }
+
+    private func runHeadlessVerification(registry: MacHooRegistry) async throws {
+
+        let activity = registry.activities(for: plugin.manifest.id).first
+        let hasAllSlots = activity?.compactLeading != nil
+            && activity?.compactTrailing != nil
+            && activity?.banner != nil
+            && activity?.expanded != nil
+            && plugin.settingsPage != nil
+
+        let restored = fileStorage?.hadExistingFile ?? false
+        let countBefore = plugin.state.count
+
+        let testLabel = String("{{NAME}}".prefix({{NAME}}Settings.maxLabelLength - 4)) + " Dev"
+        if fileStorage != nil {
+
+            if !restored {
+
+                // First run in an explicit MACHOO_DEV_STATE_DIR saves custom Settings so subsequent
+                // runs prove both Settings reuse and counter persistence from disk.
+                let devSettings = {{NAME}}Settings(label: testLabel, step: 2)
+                _ = try plugin.applySettings(devSettings).get()
+
+            }
+
+        }
+
+        let step = plugin.state.settings.step
+        try await registry.sendAction(
+            PluginAction(pluginID: plugin.manifest.id, actionID: "increment")
+        )
+
+        let expectedCount = countBefore + step
+        let ok = hasAllSlots
+            && plugin.state.count == expectedCount
+            && (!restored || (plugin.state.settings.label == testLabel && plugin.state.settings.step == 2))
+
+        let report = HeadlessRunReport(
+            ok: ok,
+            pluginID: plugin.manifest.id,
+            storageMode: fileStorage != nil ? "file" : "memory",
+            stateFile: fileStorage?.fileURL.path,
+            restoredFromStorage: restored,
+            countBefore: countBefore,
+            count: plugin.state.count,
+            settingsLabel: plugin.state.settings.label,
+            settingsStep: plugin.state.settings.step
+        )
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let jsonData = try encoder.encode(report)
+        if let jsonString = String(data: jsonData, encoding: .utf8) {
+
+            print(jsonString)
+
+        }
+
+        if !ok {
+
+            throw DevStorageError.corruptStateFile(
+                "Headless verification invariants failed (countBefore=\(countBefore), count=\(plugin.state.count), step=\(step), restored=\(restored))."
+            )
+
+        }
+
+    }
+
+    private func installStdinEOFWatcher() {
+
+        let currentFlags = fcntl(STDIN_FILENO, F_GETFL)
+        if currentFlags >= 0 {
+
+            _ = fcntl(STDIN_FILENO, F_SETFL, currentFlags | O_NONBLOCK)
+
+        }
+
+        let source = DispatchSource.makeReadSource(fileDescriptor: STDIN_FILENO, queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            var buffer = [UInt8](repeating: 0, count: 256)
+            while true {
+
+                let bytesRead = Darwin.read(STDIN_FILENO, &buffer, buffer.count)
+                if bytesRead > 0 {
+
+                    continue
+
+                }
+                if bytesRead == 0 {
+
+                    // Pipe EOF reached: cancel watcher immediately and tear down gracefully without activation.
+                    self.cancelStdinWatcher()
+                    Task { @MainActor [weak self] in
+                        await self?.shutdown(exitCode: 0)
+                    }
+                    return
+
+                }
+                if errno == EINTR {
+
+                    continue
+
+                }
+                if errno == EAGAIN || errno == EWOULDBLOCK {
+
+                    return
+
+                }
+                // Unrecoverable stdin read error (e.g. EBADF/EIO): tear down cleanly.
+                self.cancelStdinWatcher()
+                Task { @MainActor [weak self] in
+                    await self?.shutdown(exitCode: 0)
+                }
+                return
+
+            }
+        }
+        stdinSource = source
+        source.resume()
+
+    }
+
+    private func cancelStdinWatcher() {
+
+        stdinSource?.cancel()
+        stdinSource = nil
+
+    }
+
+    func windowWillClose(_ notification: Notification) {
+
+        Task { @MainActor [weak self] in
+            await self?.shutdown(exitCode: 0)
+        }
+
+    }
+
+    private func shutdown(exitCode code: Int32) async {
+
+        guard !isShuttingDown else { return }
+        isShuttingDown = true
+        self.exitCode  = code
+
+        cancelStdinWatcher()
+
+        if let panel {
+
+            panel.delegate = nil
+            panel.orderOut(nil)
+            panel.contentView = nil
+            panel.close()
+            self.panel = nil
+
+        }
+
+        if let registry, registry.isEnabled(pluginID: plugin.manifest.id) {
+
+            try? await registry.disable(pluginID: plugin.manifest.id)
+
+        }
+        stopRunLoop()
+
+    }
+
+    private func presentWindow(registry: MacHooRegistry) {
+
+        let root = HarnessRootView(plugin: plugin, registry: registry) { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.shutdown(exitCode: 0)
+            }
+        }
+        let hosting = NSHostingView(rootView: root)
+        hosting.frame = NSRect(x: 0, y: 0, width: 520, height: 520)
+
+        let window = NSPanel(
+            contentRect: hosting.frame,
+            styleMask: [.titled, .closable, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "{{NAME}} Harness"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.contentView = hosting
+        window.center()
+        window.orderFrontRegardless()
+        self.panel = window
+
+    }
+
+    private func stopRunLoop() {
+
+        NSApplication.shared.stop(nil)
+        if let wakeup = NSEvent.otherEvent(
+            with: .applicationDefined,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: 0,
+            context: nil,
+            subtype: 0,
+            data1: 0,
+            data2: 0
+        ) {
+
+            NSApplication.shared.postEvent(wakeup, atStart: true)
+
+        }
+
+    }
+
+}
+
+private struct HarnessRootView: View {
+
+    let plugin: {{PLUGIN_TYPE}}
+    let registry: MacHooRegistry
+    let onClose: @MainActor () -> Void
+
+    @State private var showSettings = false
+    @State private var reducedMotion = false
+
+    var body: some View {
+
+        let activity = registry.activities(for: plugin.manifest.id).first
+        let hostEnv = HostEnvironmentInfo(
+            surfaceKind: .dynamicIsland,
+            cameraCutout: .standardPill,
+            prefersReducedMotion: reducedMotion,
+            appearance: .dark,
+            isLowPowerMode: false
+        )
+
+        VStack(spacing: 12) {
+
+            if let activity {
+
+                HStack {
+                    activity.compactLeading?.makeView()
+                    Spacer()
+                    activity.compactTrailing?.makeView()
+                }
+                .padding(.horizontal, 16)
+                .frame(width: 240, height: 37)
+                .background(Capsule().fill(Color.black))
+
+                if let banner = activity.banner {
+
+                    banner.makeView()
+                        .frame(width: 408, height: 84)
+                        .background(Capsule().fill(Color.black))
+
+                }
+
+                if let expanded = activity.expanded {
+
+                    expanded.makeView()
+                        .frame(width: 420, height: 170)
+                        .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Color.black))
+
+                }
+
+            }
+
+            HStack(spacing: 12) {
+
+                Toggle("Reduce Motion", isOn: $reducedMotion)
+                    .toggleStyle(.checkbox)
+
+                Button(showSettings ? "Hide Settings" : "Settings") {
+                    showSettings.toggle()
+                }
+
+                Button("Close") {
+                    onClose()
+                }
+
+            }
+
+            if showSettings, let page = plugin.settingsPage {
+
+                page.makeView()
+                    .frame(width: 460, height: 220)
+
+            }
+
+        }
+        .padding(16)
+        .environment(\.macHooEnvironment, hostEnv)
+        .environment(\.colorScheme, .dark)
+
+    }
+
+}

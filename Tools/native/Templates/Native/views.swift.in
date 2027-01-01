@@ -1,0 +1,184 @@
+import MacHooSDK
+import SwiftUI
+
+// MARK: - Reusable Native SwiftUI Surfaces
+
+struct {{NAME}}CompactLeadingView: View {
+
+    let state: {{NAME}}State
+
+    var body: some View {
+
+        Image(systemName: "sparkle")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Color.accentColor)
+            .accessibilityLabel("\(state.settings.label) icon")
+
+    }
+
+}
+
+struct {{NAME}}CompactTrailingView: View {
+
+    let state: {{NAME}}State
+
+    var body: some View {
+
+        Text("\(state.count)")
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .accessibilityLabel("\(state.settings.label) count \(state.count)")
+
+    }
+
+}
+
+struct {{NAME}}BannerView: View {
+
+    @Environment(\.macHooEnvironment) private var hostEnvironment
+
+    let state: {{NAME}}State
+    let onAction: @MainActor (String) -> Void
+
+    var body: some View {
+
+        let hasCameraCutout = hostEnvironment.cameraCutout.isPresent
+
+        HStack(alignment: .center, spacing: 12) {
+
+            Image(systemName: "sparkle")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 28, height: 28)
+
+            VStack(alignment: .leading, spacing: 2) {
+
+                Text(state.settings.label)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                Text("Count \(state.count) · +\(state.settings.step)")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.74))
+                    .lineLimit(1)
+
+            }
+            .padding(.top, hasCameraCutout ? 28 : 0)
+
+            Spacer(minLength: 8)
+
+            Button {
+                onAction("increment")
+            } label: {
+                Text("+\(state.settings.step)")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule(style: .continuous).fill(Color.accentColor))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Increment")
+
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+
+    }
+
+}
+
+struct {{NAME}}ExpandedView: View {
+
+    @Environment(\.macHooEnvironment) private var hostEnvironment
+
+    let state: {{NAME}}State
+    let onAction: @MainActor (String) -> Void
+
+    var body: some View {
+
+        let cutout = hostEnvironment.cameraCutout
+        let topPad: CGFloat = hostEnvironment.surfaceKind == .hardwareNotch ? 36 : (cutout.isPresent ? 8 : 16)
+
+        VStack(alignment: .leading, spacing: 12) {
+
+            HStack(spacing: 8) {
+
+                Image(systemName: "sparkle")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+
+                Text(state.settings.label)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                Spacer(minLength: cutout.isPresent ? CGFloat(cutout.keepoutWidth) + 12 : 8)
+
+                Text("\(state.count)")
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+
+            }
+
+            {{NAME}}PulseBarRepresentable(
+                progress: state.visualProgress,
+                beatRevision: state.beatRevision,
+                reducedMotion: hostEnvironment.prefersReducedMotion,
+                isLowPowerMode: hostEnvironment.isLowPowerMode,
+                isActive: state.isActive
+            )
+            .frame(height: 8)
+            .accessibilityLabel("\(state.settings.label) progress")
+
+            HStack(spacing: 8) {
+
+                Button {
+                    onAction("increment")
+                } label: {
+                    Label("Increment (+\(state.settings.step))", systemImage: "plus.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule(style: .continuous).fill(Color.accentColor))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Increment")
+
+                Button {
+                    onAction("reset")
+                } label: {
+                    Text("reset", bundle: .module)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule(style: .continuous).fill(Color.white.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reset")
+
+                Spacer(minLength: 4)
+
+                Text(state.statusMessage)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.66))
+                    .lineLimit(1)
+
+            }
+
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, topPad)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+    }
+
+}

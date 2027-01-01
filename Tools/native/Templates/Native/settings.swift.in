@@ -1,0 +1,207 @@
+import Foundation
+import SwiftUI
+
+// MARK: - Settings Model & Validation
+
+/// Persistent preferences owned by `{{NAME}}` and stored through `PluginStorage`.
+public struct {{NAME}}Settings: Codable, Equatable, Hashable, Sendable {
+
+    public static let minStep = 1
+    public static let maxStep = 25
+    public static let maxLabelLength = 32
+
+    public static let `default` = {{NAME}}Settings(label: String("{{NAME}}".prefix(maxLabelLength)), step: 1)
+
+    public var label: String
+    public var step: Int
+
+    public init(label: String, step: Int) {
+
+        self.label = label
+        self.step  = step
+
+    }
+
+    public func normalized() -> {{NAME}}Settings {
+
+        {{NAME}}Settings(
+            label: label.trimmingCharacters(in: .whitespacesAndNewlines),
+            step: step
+        )
+
+    }
+
+    public func validationError() -> String? {
+
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+
+            return "Label must not be empty."
+
+        }
+        if trimmed.count > Self.maxLabelLength {
+
+            return "Label must be at most \(Self.maxLabelLength) characters."
+
+        }
+        if step < Self.minStep || step > Self.maxStep {
+
+            return "Step must be between \(Self.minStep) and \(Self.maxStep)."
+
+        }
+        return nil
+
+    }
+
+}
+
+/// Validation or lifecycle failure returned when applying `{{NAME}}Settings`.
+public enum {{NAME}}SettingsError: Error, LocalizedError, Equatable, Sendable {
+
+    case pluginInactive
+    case invalid(String)
+    case storageFailed(String)
+
+    public var errorDescription: String? {
+
+        switch self {
+        case .pluginInactive:
+            return "{{NAME}} is inactive; enable the extension before saving settings."
+        case .invalid(let reason):
+            return reason
+        case .storageFailed(let reason):
+            return "Failed to save settings: \(reason)"
+        }
+
+    }
+
+}
+
+struct {{NAME}}SettingsView: View {
+
+    let state: {{NAME}}State
+    let onApply: @MainActor ({{NAME}}Settings) -> Result<{{NAME}}Settings, {{NAME}}SettingsError>
+    let onReset: @MainActor () -> Result<{{NAME}}Settings, {{NAME}}SettingsError>
+
+    @State private var draft: {{NAME}}Settings
+    @State private var statusText: String?
+
+    init(
+        state: {{NAME}}State,
+        onApply: @escaping @MainActor ({{NAME}}Settings) -> Result<{{NAME}}Settings, {{NAME}}SettingsError>,
+        onReset: @escaping @MainActor () -> Result<{{NAME}}Settings, {{NAME}}SettingsError>
+    ) {
+
+        self.state   = state
+        self.onApply = onApply
+        self.onReset = onReset
+        self._draft  = State(initialValue: state.settings)
+
+    }
+
+    private var validationError: String? {
+
+        draft.validationError()
+
+    }
+
+    var body: some View {
+
+        Form {
+
+            Section("General") {
+
+                TextField("Label", text: $draft.label)
+                    .textFieldStyle(.roundedBorder)
+
+                Stepper(
+                    value: $draft.step,
+                    in: {{NAME}}Settings.minStep...{{NAME}}Settings.maxStep
+                ) {
+                    LabeledContent("Step") {
+                        Text("+\(draft.step)")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+            }
+
+            if let storageError = state.lastStorageError {
+
+                Section("Storage Notice") {
+
+                    Label(storageError, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.callout)
+
+                }
+
+            }
+
+            if let validationError {
+
+                Section("Validation") {
+
+                    Label(validationError, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .font(.callout)
+
+                }
+
+            }
+
+            Section {
+
+                HStack {
+
+                    Button("Reset Defaults") {
+                        switch onReset() {
+                        case .success(let restored):
+                            draft      = restored
+                            statusText = "Restored defaults."
+                        case .failure(let error):
+                            statusText = error.localizedDescription
+                        }
+                    }
+                    .disabled(!state.isActive)
+
+                    Spacer()
+
+                    if let statusText {
+
+                        Text(statusText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                    }
+
+                    Button("Apply Settings") {
+                        switch onApply(draft) {
+                        case .success(let saved):
+                            draft      = saved
+                            statusText = "Saved."
+                        case .failure(let error):
+                            statusText = error.localizedDescription
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!state.isActive || validationError != nil)
+
+                }
+
+            }
+
+        }
+        .formStyle(.grouped)
+        .onChange(of: state.settings) { oldValue, updated in
+            if draft.normalized() == oldValue {
+
+                draft = updated
+
+            }
+        }
+
+    }
+
+}
