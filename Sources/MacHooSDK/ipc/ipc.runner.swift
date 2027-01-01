@@ -550,10 +550,13 @@ public final class MacHooOutOfProcessRunner {
         )
         do {
 
+            if permissions.contains(.weather) { capabilities.begin_weather_activation() }
             try await accept(.init(payload: .handshake(handshake)))
             try Task.checkCancellation()
             guard client.isConnected else { throw MacHooServiceError.inactive }
             try await plugin.activate(in: bridgeContext)
+            // The host can clear weather before its handshake reply or while activate(in:) is suspended.
+            if !Task.isCancelled { capabilities.finish_weather_activation() }
             try Task.checkCancellation()
             guard client.isConnected else { throw MacHooServiceError.inactive }
 

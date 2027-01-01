@@ -84,7 +84,7 @@ public final class MacHooSignal<Value: Sendable> {
 
     // MARK: - Properties
 
-    private var nextID: UInt64 = 0
+    fileprivate private(set) var nextID: UInt64 = 0
     private var listeners: [Listener] = []
     private var deliveryRevision: UInt64 = 0
 
@@ -147,7 +147,7 @@ public final class MacHooSignal<Value: Sendable> {
 
     }
 
-    private func deliver(_ value: Value, whileCurrent: () -> Bool) {
+    fileprivate func deliver(_ value: Value, after registration: UInt64? = nil, whileCurrent: () -> Bool) {
 
         // Snapshot first, then re-verify membership per entry: callbacks routinely mutate this
         // signal reentrantly (disconnecting peers, adding listeners, or firing nested emissions).
@@ -155,6 +155,7 @@ public final class MacHooSignal<Value: Sendable> {
         let snapshot = listeners
         for entry in snapshot {
 
+            if let registration, entry.id <= registration { continue }
             guard revision == deliveryRevision, whileCurrent() else { return }
             guard let index = listeners.firstIndex(where: { $0.id == entry.id }) else {
 
@@ -1367,7 +1368,13 @@ public final class DefaultHostCapabilities:
         if !granted.contains(.mediaRead) { currentPlayback = nil }
         if !granted.contains(.mediaLyrics) { currentLyrics = nil }
         if !granted.contains(.devices) { connectedDevices = [] }
-        if !granted.contains(.weather) { currentWeather = nil }
+        if !granted.contains(.weather) {
+
+            currentWeather = nil
+            // A denial also invalidates a predecessor's snapshot when this session has no cached value yet.
+            if case .waiting = weather_activation { weather_activation = .cleared(after: nil) }
+
+        }
         if !granted.contains(.vpn) { currentVPN = nil }
         if !granted.contains(.network) {
 
@@ -1425,7 +1432,7 @@ public final class DefaultHostCapabilities:
         if clearPlayback && currentPlayback == nil { onPlaybackChanged.replaceSnapshot(nil) }
         if clearLyrics && currentLyrics == nil { onLyricsChanged.replaceSnapshot(nil) }
         if clearDevices && connectedDevices.isEmpty { onDevicesChanged.replaceSnapshot([]) }
-        if clearWeather && currentWeather == nil { onWeatherChanged.replaceSnapshot(nil) }
+        if clearWeather && currentWeather == nil { pushWeather(nil) }
         if clearVPN && currentVPN == nil { onVPNChanged.replaceSnapshot(nil) }
         if clearCalendar && upcomingEvents.isEmpty { onEventsChanged.replaceSnapshot([]) }
 
@@ -1445,6 +1452,8 @@ public final class DefaultHostCapabilities:
         currentLyrics = nil
         connectedDevices = []
         currentWeather = nil
+        weather_activation = nil
+        onWeatherChanged.invalidateDelivery()
         currentVPN = nil
         currentNetwork = nil
         activeAssertion = nil
@@ -1591,6 +1600,36 @@ public final class DefaultHostCapabilities:
 
     /// Emits when `pushWeather(_:)` updates `currentWeather`.
     public let onWeatherChanged = MacHooSignal<WeatherSnapshot?>()
+
+    private enum WeatherActivation {
+
+        case waiting
+        case cleared(after: UInt64?)
+
+    }
+
+    private var weather_activation: WeatherActivation?
+
+    /// Tracks explicit invalidation separately from an empty cache until activation completes.
+    func begin_weather_activation() {
+
+        weather_activation = .waiting
+
+    }
+
+    /// Delivers a missed clear once to registrations that joined after the last live delivery.
+    func finish_weather_activation() {
+
+        let activation = weather_activation
+        weather_activation = nil
+        guard case .cleared(let registration) = activation else { return }
+        onWeatherChanged.deliver(nil, after: registration) {
+
+            self.permissionReport?.granted?.contains(.weather) != false
+
+        }
+
+    }
 
     /// The hook invoked by `play(_:)`.
     public var onHaptic: (@MainActor (HapticFeedbackStyle) -> Void)?
@@ -1808,6 +1847,11 @@ public final class DefaultHostCapabilities:
     public func pushWeather(_ snapshot: WeatherSnapshot?) {
 
         currentWeather = snapshot
+        if weather_activation != nil {
+
+            weather_activation = snapshot == nil ? .cleared(after: onWeatherChanged.nextID) : .waiting
+
+        }
         onWeatherChanged.replaceSnapshot(snapshot)
 
     }
