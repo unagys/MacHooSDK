@@ -60,6 +60,25 @@ Use a feature's own view tree with its native host to compare product layouts.
 - **Lifecycle & provider invalidation:** Entering screen lock (`screenLockChanged(true)`) or display sleep (`displaySleepChanged(true)`) invalidates all cached bound domains back to `.loading` until fresh post-wake/post-unlock samples arrive. Provider-loss empty/nil payloads transition affected domains cleanly to `.empty`, and malformed domain payloads transition to `.failed`.
 - **Simulator-only native controls:** `.action` (`.playPause`, `.nextTrack`, `.previousTrack`) and `.toggle` (`.favorite`, `.shuffle` with explicit desired `Bool`) mutate only the owning plugin's synthetic simulator playback state and emit targeted `.mediaPlayback` + `.mediaCommandResult` frames without contacting any real host or personal media player.
 
+## Transitions and hover
+
+The simulator applies `MacHooTransitionHint` to discrete changes in a node or its bound value.
+A hover shows the overlay inside the content's original bounds. The scrim ignores pointer input,
+and leaving the view or switching plugins clears hover state. These transitions run locally.
+
+| Hint | Standard motion | Reduce Motion |
+| --- | --- | --- |
+| `.none` | Immediate, including child animations | Immediate |
+| `.smooth` | Smooth update over 0.24 s | Fade over 0.14 s |
+| `.crossfade` | Fade over 0.18 s | Fade over 0.14 s |
+| `.numericText` | Rolling tabular digits over 0.22 s | Fade over 0.14 s |
+| `.cardSlide` | Move and fade when an overlay, conditional branch or keyed identity changes | Fade over 0.14 s |
+
+Enable **Reduce Motion** in the simulator or in macOS to remove directional travel.
+When the identity stays the same, `.cardSlide` fades content in place to preserve control state.
+The simulator uses SwiftUI curves and renders inline artwork or its placeholder.
+Test host-specific frame pacing, artwork playback, drag handoff and shell transitions in the host.
+
 ### Measured vs. Explicitly Unavailable Fields
 
 The inspector never fabricates placeholder values. Fields that `MacHooIPCServer` does not currently expose are typed with `SimulatorFieldAvailability` and rendered explicitly as `Unavailable (...)`:
