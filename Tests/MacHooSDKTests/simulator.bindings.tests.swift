@@ -1382,11 +1382,7 @@ private func renderAppKitHosted<Content: View>(
 
     // Native controls consult the window's active appearance and scale independently of SwiftUI.
     _ = NSApplication.shared
-    // On a 1x virtual display AppKit resamples a detached hosting view's cached text at capture time.
-    // Render at the target size during layout so the glyphs are rasterized at their final pixel density.
-    let bitmapScale = min(scale, backingScale)
-    let magnification = scale / bitmapScale
-    let bounds = NSRect(x: 0, y: 0, width: size.width * magnification, height: size.height * magnification)
+    let bounds = NSRect(origin: .zero, size: size)
     let window = PresentationOffscreenKeyWindow(
         contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false
     )
@@ -1407,15 +1403,13 @@ private func renderAppKitHosted<Content: View>(
             .accentColor(.blue)
             .environment(\.controlActiveState, .key)
             .environment(\.displayScale, scale)
-            .scaleEffect(magnification, anchor: .topLeading)
-            .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)
     )
     hosting.sizingOptions = []
     window.contentView = hosting
     hosting.appearance    = NSAppearance(named: .darkAqua)
     hosting.wantsLayer    = true
     hosting.layer?.backgroundColor = NSColor(white: 0.14, alpha: 1.0).cgColor
-    hosting.layer?.contentsScale   = scale
+    hosting.layer?.contentsScale   = backingScale
     hosting.frame                  = bounds
     hosting.layoutSubtreeIfNeeded()
     // An unordered window suppresses the active progress tint. Detach after establishing
@@ -1423,19 +1417,37 @@ private func renderAppKitHosted<Content: View>(
     window.contentView = nil
     hosting.frame = bounds
     hosting.layoutSubtreeIfNeeded()
-    let rep = try capture_retina_view(hosting, scale: bitmapScale, layerScale: scale)
-    guard let image = rep.cgImage else {
+    let layer = try #require(hosting.layer)
+    // Start with the requested display density, including the 1x virtual-display regression case.
+    applyBackingScale(backingScale, to: layer)
+    // AppKit must draw native controls after detachment to populate their active backing stores.
+    // Scaling the resulting flat bitmap would also scale cached 1x glyphs. Composite the layers instead.
+    _ = try capture_retina_view(hosting, scale: scale)
+    applyBackingScale(scale, to: layer)
+    let context = try #require(CGContext(
+        data: nil,
+        width: Int((size.width * scale).rounded()),
+        height: Int((size.height * scale).rounded()),
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ))
+    context.scaleBy(x: scale, y: scale)
+    if layer.isGeometryFlipped {
 
-        throw MacHooError.invalidWirePayload(reason: "NSHostingView.cacheDisplay produced no CGImage.")
+        context.translateBy(x: 0, y: size.height)
+        context.scaleBy(x: 1, y: -1)
 
     }
-    return image
+    layer.render(in: context)
+    return try #require(context.makeImage())
 
 }
 
 /// Rasterizes the mounted view at the requested density, independent of the main display.
 @MainActor
-func capture_retina_view(_ host: NSView, scale: CGFloat, layerScale: CGFloat? = nil) throws -> NSBitmapImageRep {
+func capture_retina_view(_ host: NSView, scale: CGFloat) throws -> NSBitmapImageRep {
 
     let size = host.bounds.size
     let pixelWidth  = Int((size.width * scale).rounded())
@@ -1462,8 +1474,7 @@ func capture_retina_view(_ host: NSView, scale: CGFloat, layerScale: CGFloat? = 
     defer { NSGraphicsContext.restoreGraphicsState() }
     NSGraphicsContext.current = graphics
     // Ask AppKit to draw into the bitmap context, rather than resampling the screen's cached backing.
-    // SwiftUI's text layers still need the target density when the outer bitmap is already magnified.
-    applyBackingScale(layerScale ?? scale, to: host.layer)
+    applyBackingScale(scale, to: host.layer)
     host.displayIgnoringOpacity(host.bounds, in: graphics)
     return rep
 

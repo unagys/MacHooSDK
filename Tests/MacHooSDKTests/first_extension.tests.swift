@@ -100,6 +100,17 @@ public final class BatteryWatchPlugin: MacHooPlugin {
 
 // MARK: - Regression Suite
 
+private extension BatteryWatchPlugin {
+
+    /// The mock dispatches events synchronously, but publishing the panel runs in a separate main-actor task.
+    func finishSurfaceUpdate() async {
+
+        await surfaceTask?.value
+
+    }
+
+}
+
 /// Verifies the `docs/first_extension.md` walkthrough example strictly through public SDK and testing APIs.
 @Suite("First Extension Walkthrough")
 @MainActor
@@ -119,7 +130,7 @@ struct FirstExtensionTests {
 
         #expect(harness.capabilities.system.onBatteryChanged.listenerCount == 0)
         harness.capabilities.simulateBattery(.init(percentage: 42, isCharging: false))
-        await settleMainActor()
+        await plugin.finishSurfaceUpdate()
         #expect(harness.capabilities.publishedSurfaces.isEmpty)
 
         // 2. Grant `.systemEvents`: listener attaches and battery event publishes a validated declarative panel.
@@ -127,7 +138,8 @@ struct FirstExtensionTests {
         #expect(harness.capabilities.system.onBatteryChanged.listenerCount == 1)
 
         harness.capabilities.simulateBattery(.init(percentage: 64, isCharging: true))
-        try await waitUntil { harness.capabilities.publishedSurfaces.count == 1 }
+        await plugin.finishSurfaceUpdate()
+        #expect(harness.capabilities.publishedSurfaces.count == 1)
 
         let initialSurface = try #require(
             harness.capabilities.publishedSurfaces.first { $0.surfaceID == "battery" && $0.kind == .expandedPanel }
@@ -140,27 +152,26 @@ struct FirstExtensionTests {
 
         // 3. Subsequent typed battery event updates the existing declarative surface in place.
         harness.capabilities.simulateBattery(.init(percentage: 22, isCharging: false))
-        try await waitUntil {
-            harness.capabilities.publishedSurfaces.first?.node == self.expectedCard(percentage: 22, isCharging: false)
-        }
+        await plugin.finishSurfaceUpdate()
+        #expect(harness.capabilities.publishedSurfaces.first?.node == expectedCard(percentage: 22, isCharging: false))
         #expect(harness.capabilities.publishedSurfaces.count == 1)
 
         // 4. Revoke `.systemEvents`: listener detaches, stale surface is dismissed, and further events are ignored.
         harness.capabilities.simulatePermissions([.ipc, .expandedPanel])
-        try await waitUntil { harness.capabilities.publishedSurfaces.isEmpty }
+        await plugin.finishSurfaceUpdate()
+        #expect(harness.capabilities.publishedSurfaces.isEmpty)
         #expect(harness.capabilities.system.onBatteryChanged.listenerCount == 0)
 
         harness.capabilities.simulateBattery(.init(percentage: 15, isCharging: false))
-        await settleMainActor()
+        await plugin.finishSurfaceUpdate()
         #expect(harness.capabilities.publishedSurfaces.isEmpty)
 
         // 5. Re-grant `.systemEvents`: resubscribes cleanly and publishes fresh updates.
         harness.capabilities.simulatePermissions([.ipc, .systemEvents, .expandedPanel])
         #expect(harness.capabilities.system.onBatteryChanged.listenerCount == 1)
         harness.capabilities.simulateBattery(.init(percentage: 85, isCharging: true))
-        try await waitUntil {
-            harness.capabilities.publishedSurfaces.first?.node == self.expectedCard(percentage: 85, isCharging: true)
-        }
+        await plugin.finishSurfaceUpdate()
+        #expect(harness.capabilities.publishedSurfaces.first?.node == expectedCard(percentage: 85, isCharging: true))
 
         // 6. Teardown removes surfaces, detaches all listeners, and ignores post-teardown events.
         await harness.tearDown()
@@ -171,7 +182,7 @@ struct FirstExtensionTests {
 
         harness.capabilities.simulateBattery(.init(percentage: 10, isCharging: false))
         harness.capabilities.simulatePermissions([.ipc, .systemEvents, .expandedPanel])
-        await settleMainActor()
+        await plugin.finishSurfaceUpdate()
         #expect(harness.capabilities.publishedSurfaces.isEmpty)
         #expect(harness.capabilities.system.onBatteryChanged.listenerCount == 0)
 
@@ -187,9 +198,8 @@ struct FirstExtensionTests {
         // Older hosts do not emit `permissionsChanged`, leaving status `.unknown` while cached readings still render.
         mock.simulateBattery(.init(percentage: 78, isCharging: false))
         try await plugin.activate(in: context)
-        try await waitUntil {
-            mock.publishedSurfaces.first?.node == self.expectedCard(percentage: 78, isCharging: false)
-        }
+        await plugin.finishSurfaceUpdate()
+        #expect(mock.publishedSurfaces.first?.node == expectedCard(percentage: 78, isCharging: false))
         #expect(mock.system.onBatteryChanged.listenerCount == 1)
 
         // A first explicit permission report must not stack a duplicate listener.
@@ -198,17 +208,15 @@ struct FirstExtensionTests {
 
         // Revoke only the destination. The example must dismiss its own panel without help from the test.
         mock.simulatePermissions([.ipc, .systemEvents])
-        try await waitUntil { mock.publishedSurfaces.isEmpty }
+        await plugin.finishSurfaceUpdate()
+        #expect(mock.publishedSurfaces.isEmpty)
         #expect(mock.system.onBatteryChanged.listenerCount == 0)
         mock.simulateBattery(.init(percentage: 50, isCharging: true))
-        await settleMainActor()
+        await plugin.finishSurfaceUpdate()
         #expect(mock.publishedSurfaces.isEmpty)
         mock.simulatePermissions([.ipc, .systemEvents, .expandedPanel])
-        try await waitUntil {
-
-            mock.publishedSurfaces.first?.node == self.expectedCard(percentage: 50, isCharging: true)
-
-        }
+        await plugin.finishSurfaceUpdate()
+        #expect(mock.publishedSurfaces.first?.node == expectedCard(percentage: 50, isCharging: true))
         #expect(mock.system.onBatteryChanged.listenerCount == 1)
 
         // Deactivation releases every subscription and leaves post-teardown emissions inert.
@@ -219,7 +227,7 @@ struct FirstExtensionTests {
 
         mock.simulatePermissions([.ipc, .systemEvents, .expandedPanel])
         mock.simulateBattery(.init(percentage: 91, isCharging: true))
-        await settleMainActor()
+        await plugin.finishSurfaceUpdate()
         #expect(mock.publishedSurfaces.isEmpty)
 
     }
@@ -235,32 +243,6 @@ struct FirstExtensionTests {
                 label: isCharging ? "Charging" : "On Battery"
             )
         }
-
-    }
-
-    private func settleMainActor() async {
-
-        for _ in 0..<5 {
-
-            await Task.yield()
-
-        }
-
-    }
-
-    private func waitUntil(
-        timeout: Duration = .seconds(2),
-        condition: @MainActor () -> Bool
-    ) async throws {
-
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(10))
-
-        }
-        Issue.record("Timed out waiting for expected BatteryWatchPlugin state.")
 
     }
 
