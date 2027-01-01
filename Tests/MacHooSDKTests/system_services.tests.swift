@@ -14,6 +14,18 @@ struct SystemServicesTests {
 
     }
 
+    private final class MinimalSleepCapability: SleepAssertionCapability {
+
+        var activeAssertion: SleepAssertionState?
+        func acquireAssertion(_ state: SleepAssertionState) async throws { activeAssertion = state }
+        func releaseAssertion(id assertionID: String) async throws {
+
+            if activeAssertion?.assertionID == assertionID { activeAssertion = nil }
+
+        }
+
+    }
+
     private static let allSystemAndWorkspacePermissions: Set<PluginPermission> = [
         .ipc,
         .systemEvents,
@@ -451,6 +463,140 @@ struct SystemServicesTests {
         cancelledTask.cancel()
         await #expect(throws: CancellationError.self) { try await cancelledTask.value }
         #expect(!acquireCalled)
+
+    }
+
+    @Test func unrelatedLegacyReleaseDoesNotSupersedeAcquire() async throws {
+
+        let backing = DefaultHostCapabilities()
+        backing.onAcquireSleepAssertion = { [weak backing] _ in
+
+            try await backing?.releaseAssertion(id: "unrelated")
+
+        }
+        let lease = SleepAssertionState(assertionID: "wanted", mode: .system, reason: "Work", expiresAt: nil)
+        try await backing.acquireAssertion(lease)
+        #expect(backing.activeAssertion == lease)
+
+        let first = MinimalSleepCapability()
+        let other = MinimalSleepCapability()
+        #expect(first.onAssertionChanged !== other.onAssertionChanged)
+
+    }
+
+    @Test func sleepAssertionStateTracksAuthoritativePushesAndRejectsSyntheticOrStaleWrites() async throws {
+
+        // Source-compatibility check: a custom conformer omitting `onAssertionChanged` compiles and stays inert.
+        let minimal: any SleepAssertionCapability = MinimalSleepCapability()
+        #expect(minimal.onAssertionChanged.listenerCount == 0)
+
+        let (context, services) = makeServices(permissions: [.ipc, .sleepAssertion])
+        let mock = context.mockCapabilities
+        let backing = mock.backing
+
+        // Lazy subscription attaches zero listeners before connect, and legacy local writes emit no synthetic signal.
+        let state = services.power.sleepAssertion
+        #expect(state.current == nil)
+        #expect(backing.onAssertionChanged.listenerCount == 0)
+
+        var observed: [SleepAssertionState?] = []
+        let subA = state.changes.connect { observed.append($0) }
+        let subB = services.power.sleepAssertion.changes.connect { _ in }
+        #expect(backing.onAssertionChanged.listenerCount == 1)
+
+        try await services.power.preventSleep(id: "legacy-1", mode: .system, reason: "Legacy")
+        #expect(services.power.activeSleepAssertion?.assertionID == "legacy-1")
+        #expect(services.power.sleepAssertion.current?.assertionID == "legacy-1")
+        #expect(observed.isEmpty)
+
+        try await services.power.allowSleep(id: "legacy-1")
+        #expect(services.power.activeSleepAssertion == nil)
+        #expect(observed.isEmpty)
+
+        // Initial authoritative nil snapshot does not emit a spurious nil when already inactive.
+        backing.pushSleepAssertion(nil)
+        #expect(observed.isEmpty)
+
+        // Stale acquire/release replies cannot overwrite authoritative host-pushed state.
+        let hostExpiry = Date(timeIntervalSinceNow: 14_400)
+        let authoritative = SleepAssertionState(
+            assertionID: "lease-1",
+            mode: .system,
+            reason: "HostCommitted",
+            expiresAt: hostExpiry
+        )
+        backing.onAcquireSleepAssertion = { [weak backing] _ in
+            backing?.pushSleepAssertion(authoritative)
+        }
+        try await services.power.preventSleep(id: "lease-1", mode: .system, reason: "HostCommitted", expiresAt: nil)
+        #expect(services.power.sleepAssertion.current == authoritative)
+        #expect(services.power.activeSleepAssertion == authoritative)
+        #expect(observed == [authoritative])
+
+        // Replaying an identical authoritative snapshot emits no duplicate signal.
+        backing.pushSleepAssertion(authoritative)
+        #expect(observed.count == 1)
+
+        // Explicit release on an authoritative host clears only when host pushes nil (never locally on ack).
+        backing.onReleaseSleepAssertion = { _ in }
+        try await services.power.allowSleep(id: "lease-1")
+        #expect(services.power.sleepAssertion.current == authoritative)
+        #expect(observed.count == 1)
+
+        backing.pushSleepAssertion(nil)
+        #expect(services.power.sleepAssertion.current == nil)
+        #expect(observed == [authoritative, nil])
+
+        // Revocation disconnects the domain scope, clears low-level listeners once, and cancels pending waits.
+        let active2 = SleepAssertionState(
+            assertionID: "lease-2",
+            mode: .display,
+            reason: "BeforeRevoke",
+            expiresAt: Date(timeIntervalSinceNow: 300)
+        )
+        backing.pushSleepAssertion(active2)
+        #expect(observed == [authoritative, nil, active2])
+
+        var rawClears: [SleepAssertionState?] = []
+        let rawToken = backing.onAssertionChanged.connect { rawClears.append($0) }
+        defer { rawToken.disconnect() }
+
+        let waiter = Task { @MainActor in
+            try await services.power.sleepAssertion.changes.wait(timeout: .seconds(2))
+        }
+        await Task.yield()
+
+        mock.simulatePermissions([.ipc])
+        await #expect(throws: CancellationError.self) { _ = try await waiter.value }
+        #expect(services.power.sleepAssertion.current == nil)
+        #expect(services.power.activeSleepAssertion == nil)
+        #expect(state.current == nil)
+        #expect(rawClears == [nil])
+
+        // Repeated denial does not send a duplicate nil clear.
+        mock.simulatePermissions([.ipc])
+        #expect(rawClears == [nil])
+
+        // Re-grant opens a fresh lifetime without resurrecting revoked subscriptions.
+        mock.simulatePermissions([.ipc, .sleepAssertion])
+        let freshState = services.power.sleepAssertion
+        var freshObserved: [SleepAssertionState?] = []
+        let freshSub = freshState.changes.connect { freshObserved.append($0) }
+        let active3 = SleepAssertionState(
+            assertionID: "lease-3",
+            mode: .system,
+            reason: "AfterRegrant",
+            expiresAt: Date(timeIntervalSinceNow: 600)
+        )
+        backing.pushSleepAssertion(active3)
+        #expect(freshObserved == [active3])
+        #expect(observed.count == 3)
+
+        subA.disconnect()
+        subB.disconnect()
+        freshSub.disconnect()
+        services.lifetime.disconnect()
+        #expect(backing.onAssertionChanged.listenerCount == 1) // only rawToken remains
 
     }
 

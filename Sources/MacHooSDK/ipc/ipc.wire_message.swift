@@ -22,6 +22,9 @@ public struct HandshakePayload: Sendable, Hashable, Codable {
     /// Additional event channels understood by this client. The host separately checks live grants.
     public let additionalEvents: [HostEventKind]?
 
+    /// Separate opt-in because older servers decode `additionalEvents` as a closed enum.
+    public let sleepAssertionEvents: Bool?
+
     /// Identifies this launch. Omission keeps legacy clients on the original handshake contract.
     public let reloadGeneration: UInt64?
 
@@ -55,7 +58,8 @@ public struct HandshakePayload: Sendable, Hashable, Codable {
         self.clientName           = clientName
         self.clientVersion        = clientVersion
         self.requestedPermissions = requestedPermissions
-        self.additionalEvents     = additionalEvents
+        self.additionalEvents     = additionalEvents?.filter { $0 != .sleepAssertionChanged }
+        self.sleepAssertionEvents = additionalEvents?.contains(.sleepAssertionChanged) == true ? true : nil
         self.reloadGeneration     = reloadGeneration
         self.predecessorGeneration = predecessorGeneration
         self.developmentSession   = developmentSession
@@ -457,6 +461,9 @@ public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
     /// Carries a `MountedDriveEvent` payload.
     case driveEvent
 
+    /// Carries an optional `SleepAssertionState` payload for the active session (`null` when released).
+    case sleepAssertionChanged
+
     /// Carries an `OverlaySurfaceUpdate` payload.
     case overlayChanged
 
@@ -536,6 +543,7 @@ public enum HostEventKind: String, CaseIterable, Sendable, Hashable, Codable {
         case .vpnChanged: .vpn
         case .networkChanged: .network
         case .driveEvent: .drives
+        case .sleepAssertionChanged: .sleepAssertion
         case .overlayChanged: .overlay
         case .clipboardChanged: .clipboard
         case .activeAppChanged: .activeApp

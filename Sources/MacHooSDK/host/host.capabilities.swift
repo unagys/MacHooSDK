@@ -1347,12 +1347,13 @@ public final class DefaultHostCapabilities:
     /// Applies an authoritative decision before the next snapshot or action is delivered.
     public func pushPermissions(_ granted: Set<PluginPermission>, playerHandoff: Bool = false) {
 
-        let clearPlayback = currentPlayback != nil && !granted.contains(.mediaRead)
-        let clearLyrics   = currentLyrics != nil && !granted.contains(.mediaLyrics)
-        let clearDevices  = !connectedDevices.isEmpty && !granted.contains(.devices)
-        let clearWeather  = currentWeather != nil && !granted.contains(.weather)
-        let clearVPN      = currentVPN != nil && !granted.contains(.vpn)
-        let clearCalendar = !upcomingEvents.isEmpty && !granted.contains(.calendar)
+        let clearPlayback       = currentPlayback != nil && !granted.contains(.mediaRead)
+        let clearLyrics         = currentLyrics != nil && !granted.contains(.mediaLyrics)
+        let clearDevices        = !connectedDevices.isEmpty && !granted.contains(.devices)
+        let clearWeather        = currentWeather != nil && !granted.contains(.weather)
+        let clearVPN            = currentVPN != nil && !granted.contains(.vpn)
+        let clearSleepAssertion = activeAssertion != nil && !granted.contains(.sleepAssertion)
+        let clearCalendar       = !upcomingEvents.isEmpty && !granted.contains(.calendar)
 
         if !granted.contains(.systemEvents) {
 
@@ -1386,7 +1387,9 @@ public final class DefaultHostCapabilities:
         if !granted.contains(.sleepAssertion) {
 
             assertionRevision &+= 1
+            onAssertionChanged.invalidateDelivery()
             activeAssertion = nil
+            if lastAuthoritativeSleepAssertion != nil { lastAuthoritativeSleepAssertion = .some(nil) }
 
         }
         if !granted.contains(.overlay) {
@@ -1434,6 +1437,7 @@ public final class DefaultHostCapabilities:
         if clearDevices && connectedDevices.isEmpty { onDevicesChanged.replaceSnapshot([]) }
         if clearWeather && currentWeather == nil { pushWeather(nil) }
         if clearVPN && currentVPN == nil { onVPNChanged.replaceSnapshot(nil) }
+        if clearSleepAssertion && activeAssertion == nil { onAssertionChanged.replaceSnapshot(nil) }
         if clearCalendar && upcomingEvents.isEmpty { onEventsChanged.replaceSnapshot([]) }
 
     }
@@ -1456,7 +1460,9 @@ public final class DefaultHostCapabilities:
         onWeatherChanged.invalidateDelivery()
         currentVPN = nil
         currentNetwork = nil
+        onAssertionChanged.invalidateDelivery()
         activeAssertion = nil
+        lastAuthoritativeSleepAssertion = nil
         invalidateOverlays()
         latestEntry = nil
         currentApp = nil
@@ -1668,6 +1674,10 @@ public final class DefaultHostCapabilities:
     /// The currently active stay-awake sleep assertion, or `nil` when none is held.
     public private(set) var activeAssertion: SleepAssertionState?
     private var assertionRevision: UInt64 = 0
+    private var lastAuthoritativeSleepAssertion: SleepAssertionState??
+
+    /// Emits when `pushSleepAssertion(_:)` delivers an authoritative host sleep assertion update.
+    public let onAssertionChanged = MacHooSignal<SleepAssertionState?>()
 
     /// The hook invoked by `acquireAssertion(_:)`.
     public var onAcquireSleepAssertion: (@MainActor (SleepAssertionState) async throws -> Void)?
@@ -2184,7 +2194,33 @@ public final class DefaultHostCapabilities:
 
     }
 
-    /// Records `state` as `activeAssertion` and invokes `onAcquireSleepAssertion`.
+    /// Replaces `activeAssertion` with an authoritative host-pushed state and emits on `onAssertionChanged`
+    /// without duplicating unchanged snapshots or synthesizing local provider signals.
+    ///
+    /// - Parameter state: The active sleep assertion reported by the host, or `nil` when none is held.
+    public func pushSleepAssertion(_ state: SleepAssertionState?) {
+
+        assertionRevision &+= 1
+        let previousAuthoritative = lastAuthoritativeSleepAssertion
+        let previousActive        = activeAssertion
+        lastAuthoritativeSleepAssertion = .some(state)
+        activeAssertion = state
+
+        if let previousAuthoritative {
+
+            guard previousAuthoritative != state else { return }
+
+        } else if state == nil && previousActive == nil {
+
+            return
+
+        }
+        onAssertionChanged.replaceSnapshot(state)
+
+    }
+
+    /// Invokes `onAcquireSleepAssertion` and records `state` locally only on legacy hosts that do not push
+    /// authoritative `sleepAssertionChanged` updates.
     ///
     /// - Parameter state: The sleep assertion parameters to acquire.
     ///
@@ -2194,11 +2230,16 @@ public final class DefaultHostCapabilities:
         assertionRevision &+= 1
         let revision = assertionRevision
         try await onAcquireSleepAssertion?(state)
-        if assertionRevision == revision { activeAssertion = state }
+        if lastAuthoritativeSleepAssertion == nil, assertionRevision == revision {
+
+            activeAssertion = state
+
+        }
 
     }
 
-    /// Clears `activeAssertion` when its identifier matches `assertionID` and invokes `onReleaseSleepAssertion`.
+    /// Invokes `onReleaseSleepAssertion` and clears `activeAssertion` locally only on legacy hosts that do not
+    /// push authoritative `sleepAssertionChanged` updates.
     ///
     /// - Parameter assertionID: The identifier of the assertion to release.
     ///
@@ -2209,7 +2250,7 @@ public final class DefaultHostCapabilities:
         if matches { assertionRevision &+= 1 }
         let revision = assertionRevision
         try await onReleaseSleepAssertion?(assertionID)
-        if matches, assertionRevision == revision {
+        if lastAuthoritativeSleepAssertion == nil, matches, assertionRevision == revision {
 
             activeAssertion = nil
 

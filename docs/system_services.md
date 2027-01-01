@@ -26,9 +26,10 @@ and `.inactive`. A player-specific handoff can be checked with `services.permits
 the floating player on a floating popover or pinned widget that preserves auxiliary host surfaces.
 
 Low-level listeners retain their registration across a permission change. Revocation clears a populated
-playback, lyrics, weather or VPN snapshot with `nil`, and clears a nonempty device or calendar list with
-`[]`. Repeating the same denial does not send another clear. For nonoptional readings such as the battery,
-observe the permission status to hide the last reading. The SDK never substitutes a fictitious reading.
+playback, lyrics, weather, VPN, or sleep assertion snapshot with `nil`, and clears a nonempty device or
+calendar list with `[]`. Repeating the same denial does not send another clear. For nonoptional readings
+such as the battery, observe the permission status to hide the last reading. The SDK never substitutes a
+fictitious reading.
 Rebuild older clients against this SDK to receive these callbacks. Clients already shipped with an older
 implementation keep that implementation until they are updated.
 
@@ -45,7 +46,7 @@ The local server leaves decisions unknown when no provider is configured.
 
 | Accessor on `MacHooServices` | Type | Required Declaration | Capabilities Covered |
 | --- | --- | --- | --- |
-| `services.power` | `MacHooPower` | `.systemEvents`, `.sleepAssertion` | Battery (`below`, `atOrAbove`, charging, Low Power Mode), Caps Lock, screen lock, display sleep, stay-awake assertions |
+| `services.power` | `MacHooPower` | `.systemEvents`, `.sleepAssertion` | Battery (`below`, `atOrAbove`, charging, Low Power Mode), Caps Lock, screen lock, display sleep, stay-awake assertions (`sleepAssertion`, `preventSleep`, `allowSleep`) |
 | `services.stats` | `MacHooSystemStats` | `.systemStats` | CPU percent, memory usage ratio, `MacHooThermalState`, threshold crossings |
 | `services.accessories` | `MacHooDevices` | `.devices` | Connected/disconnected accessory diffs, `kind`/`id`/predicate filters, per-device `batteryBelow` |
 | `services.connectivity` | `MacHooNetwork` | `.network` | Online/offline crossings, interface kind, internet reachability, expensive path |
@@ -68,6 +69,14 @@ An older host may omit the adapter state. In that case `isPlugged` stays nil and
 `below(_:onlyWhileDischarging:)` falls back to the older charging flag. When available,
 `chargeFraction` preserves the unrounded reading and `timeRemainingSeconds` estimates time on battery.
 Neither field starts a second power observer.
+
+`services.power.sleepAssertion` exposes the session's stay-awake lease as `MacHooState<SleepAssertionState?>`.
+Out-of-process extensions declaring `.sleepAssertion` opt into `sleepAssertionChanged` using the optional
+`sleepAssertionEvents` handshake flag. The SDK keeps the new name out of older servers' closed event lists.
+After a live grant, hosts that push authoritative lease updates (including host-assigned `expiresAt`
+and `null` on release or expiration) drive `sleepAssertion.changes` directly without synthetic client-side
+emissions. Older hosts that only reply with `ack` keep updating `activeSleepAssertion` / `sleepAssertion.current`
+after `preventSleep` and `allowSleep` without emitting synthetic provider signals.
 
 ## Subscription lifetime
 

@@ -868,11 +868,22 @@ public struct MacHooPower {
 
     // MARK: - Stay-Awake Sleep Assertions
 
+    /// Exposes the declaration- and lifetime-guarded stay-awake sleep assertion state (`.sleepAssertion`).
+    public var sleepAssertion: MacHooState<SleepAssertionState?> {
+
+        let provider = sleepProvider
+        return services.guardedOptionalSignalState(
+            requiring: .sleepAssertion,
+            current: { provider.activeAssertion },
+            events: provider.onAssertionChanged
+        )
+
+    }
+
     /// Returns the currently held sleep assertion when active and `.sleepAssertion` is declared, or `nil`.
     public var activeSleepAssertion: SleepAssertionState? {
 
-        guard services.canRequest(.sleepAssertion) else { return nil }
-        return sleepProvider.activeAssertion
+        sleepAssertion.current
 
     }
 

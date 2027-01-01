@@ -640,6 +640,7 @@ public final class MacHooOutOfProcessRunner {
         if permissions.contains(.vpn) { requested.append(.vpnChanged) }
         if permissions.contains(.drives) { requested.append(.driveEvent) }
         if permissions.contains(.network) { requested.append(.networkChanged) }
+        if permissions.contains(.sleepAssertion) { requested.append(.sleepAssertionChanged) }
         let handshake = HandshakePayload(
             pluginID: manifest.id,
             clientName: manifest.name,
@@ -1430,6 +1431,20 @@ public final class MacHooOutOfProcessRunner {
                 capabilities.pushDriveEvent(value)
 
             }
+        case .sleepAssertionChanged:
+            guard event.targetPluginID == plugin.manifest.id,
+                  plugin.manifest.requiredPermissions.contains(.sleepAssertion),
+                  capabilities.permissionReport?.granted?.contains(.sleepAssertion) == true
+            else { return }
+            // Avoid `try?` on optional decoding — Swift's SE-0230 flattens `Optional<T?>` and
+            // silently swallows explicit JSON `null` lease-release payloads.
+            do {
+
+                let value = try event.decode(SleepAssertionState?.self)
+                if let value, !value.isValidHostUpdate { return }
+                capabilities.pushSleepAssertion(value)
+
+            } catch {}
         case .overlayChanged:
             if let value = try? event.decode(OverlaySurfaceUpdate.self), value.descriptor.pluginID == plugin.manifest.id {
 

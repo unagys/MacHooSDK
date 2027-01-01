@@ -366,6 +366,24 @@ public struct SleepAssertionState: Sendable, Hashable, Codable {
 
     }
 
+    var isValidHostUpdate: Bool {
+
+        let trimmedID     = assertionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedID == assertionID,
+            !trimmedID.isEmpty,
+            trimmedID.count <= 128,
+            !assertionID.contains("\0"),
+            !assertionID.contains("\n"),
+            !assertionID.contains("\r"),
+            !trimmedReason.isEmpty,
+            reason.count <= 128
+        else { return false }
+        if let expiresAt, !expiresAt.timeIntervalSince1970.isFinite { return false }
+        return true
+
+    }
+
 }
 
 /// Mediates stay-awake power assertions through the host so plugins avoid managing raw power handles.
@@ -374,6 +392,9 @@ public protocol SleepAssertionCapability: AnyObject {
 
     /// The currently active sleep assertion, or `nil` when none is held.
     var activeAssertion: SleepAssertionState? { get }
+
+    /// Emits authoritative host-pushed sleep assertion updates (`nil` when released, expired, or cleared).
+    var onAssertionChanged: MacHooSignal<SleepAssertionState?> { get }
 
     /// Acquires or replaces a host-managed sleep assertion.
     ///
@@ -388,6 +409,15 @@ public protocol SleepAssertionCapability: AnyObject {
     ///
     /// - Throws: Any host or IPC error if the release fails to dispatch.
     func releaseAssertion(id assertionID: String) async throws
+
+}
+
+// MARK: - SleepAssertionCapability Defaults
+
+public extension SleepAssertionCapability {
+
+    /// Default inert signal preserving source compatibility for conformers without host-pushed updates.
+    var onAssertionChanged: MacHooSignal<SleepAssertionState?> { MacHooSignal() }
 
 }
 
