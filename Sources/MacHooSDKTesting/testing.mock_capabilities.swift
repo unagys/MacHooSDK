@@ -217,6 +217,39 @@ public final class MockHostCapabilities: HostCapabilities {
     /// Exposes the mock inter-extension intents capability backed by `backing`.
     public var extensionIntents: any ExtensionIntentsCapability { backing }
 
+    /// Exposes the mock media catalog capability backed by `backing`.
+    public var mediaCatalog: any MediaCatalogCapability { backing }
+
+    /// Exposes the mock media equalizer capability backed by `backing`.
+    public var mediaEqualizer: any MediaEqualizerCapability { backing }
+
+    /// Exposes the mock native media artwork capability backed by `backing`.
+    public var mediaArtwork: any MediaArtworkCapability { backing }
+
+    /// Exposes the mock rich audio routing capability backed by `backing`.
+    public var audioRouting: any AudioRoutingCapability { backing }
+
+    // MARK: - Native Media Test Stubs & Recorders
+
+    public var stubSearchResults = MediaSearchResults.empty
+    public var stubArtistsByID: [String: MediaArtistDetail] = [:]
+    public var stubMostPlayed: [MediaCatalogItem] = []
+    public var stubPlaylists: [MediaPlaylistSummary] = []
+    public var stubSpectrumLevels: [Double] = []
+    public var stubMotionArtworkURLs: [String: URL] = [:]
+
+    public private(set) var searchedCatalogQueries: [(query: String, limit: Int)] = []
+    public private(set) var playedCatalogItems: [(id: String, kind: MediaCatalogItemKind)] = []
+    public private(set) var addedPlaylistTracks: [(trackID: String, playlistID: String)] = []
+    public private(set) var equalizerEnabledCalls: [Bool] = []
+    public private(set) var selectedEqualizerPresets: [String] = []
+    public private(set) var setEqualizerBandsCalls: [[Double]] = []
+    public private(set) var setEqualizerPreampCalls: [Double] = []
+    public private(set) var setAutomixEnabledCalls: [Bool] = []
+    public private(set) var selectedAudioRoutes: [String] = []
+    public private(set) var toggledAudioRoutes: [(id: String, selected: Bool)] = []
+    public private(set) var setAudioRouteVolumes: [(id: String, volume: Double)] = []
+
     // MARK: - Lifecycle
 
     /// Creates a mock host capabilities container with all outbound recording hooks installed.
@@ -265,6 +298,55 @@ public final class MockHostCapabilities: HostCapabilities {
         }
         backing.onRunShortcut = { [weak self] name, input in
             self?.runShortcutCalls.append((name: name, input: input))
+        }
+        backing.onSearchCatalog = { [weak self] query, limit in
+            self?.searchedCatalogQueries.append((query: query, limit: limit))
+            return self?.stubSearchResults ?? .empty
+        }
+        backing.onLoadArtist = { [weak self] id in
+            self?.stubArtistsByID[id]
+        }
+        backing.onLoadMostPlayed = { [weak self] limit in
+            Array((self?.stubMostPlayed ?? []).prefix(limit))
+        }
+        backing.onLoadPlaylists = { [weak self] in
+            self?.stubPlaylists ?? []
+        }
+        backing.onPlayCatalogItem = { [weak self] id, kind in
+            self?.playedCatalogItems.append((id: id, kind: kind))
+        }
+        backing.onAddTrackToPlaylist = { [weak self] trackID, playlistID in
+            self?.addedPlaylistTracks.append((trackID: trackID, playlistID: playlistID))
+        }
+        backing.onLiveSpectrumLevels = { [weak self] in
+            self?.stubSpectrumLevels ?? []
+        }
+        backing.onSetEqualizerEnabled = { [weak self] enabled in
+            self?.equalizerEnabledCalls.append(enabled)
+        }
+        backing.onSelectEqualizerPreset = { [weak self] preset in
+            self?.selectedEqualizerPresets.append(preset)
+        }
+        backing.onSetEqualizerBands = { [weak self] bands in
+            self?.setEqualizerBandsCalls.append(bands)
+        }
+        backing.onSetEqualizerPreamp = { [weak self] preamp in
+            self?.setEqualizerPreampCalls.append(preamp)
+        }
+        backing.onSetAutomixEnabled = { [weak self] enabled in
+            self?.setAutomixEnabledCalls.append(enabled)
+        }
+        backing.onResolveMotionArtworkURL = { [weak self] ref in
+            self?.stubMotionArtworkURLs[ref]
+        }
+        backing.onSelectAudioRoute = { [weak self] id in
+            self?.selectedAudioRoutes.append(id)
+        }
+        backing.onSetAudioRouteSelected = { [weak self] id, selected in
+            self?.toggledAudioRoutes.append((id: id, selected: selected))
+        }
+        backing.onSetAudioRouteVolume = { [weak self] id, volume in
+            self?.setAudioRouteVolumes.append((id: id, volume: volume))
         }
         backing.onPublishSurface = { [weak self] surface in
             // Upsert by `(pluginID, surfaceID, kind)` to match `MacHooIPCServer`'s `surfacesByKey`.
@@ -648,6 +730,20 @@ public final class MockHostCapabilities: HostCapabilities {
 
     }
 
+    /// Pushes a synthetic equalizer snapshot to `mediaEqualizer.onEqualizerChanged` listeners.
+    public func simulateEqualizer(_ snapshot: MediaEqualizerSnapshot) {
+
+        backing.pushEqualizer(snapshot)
+
+    }
+
+    /// Pushes a synthetic rich audio output route list to `audioRouting.onRoutesChanged` listeners.
+    public func simulateAudioRoutes(_ routes: [AudioOutputRoute]) {
+
+        backing.pushAudioRoutes(routes)
+
+    }
+
     // MARK: - Reset
 
     /// Clears recorded outbound capability call logs and counters without disconnecting listeners.
@@ -686,6 +782,17 @@ public final class MockHostCapabilities: HostCapabilities {
         openedURLs.removeAll()
         openedAppBundleIDs.removeAll()
         playedSoundCues.removeAll()
+        searchedCatalogQueries.removeAll()
+        playedCatalogItems.removeAll()
+        addedPlaylistTracks.removeAll()
+        equalizerEnabledCalls.removeAll()
+        selectedEqualizerPresets.removeAll()
+        setEqualizerBandsCalls.removeAll()
+        setEqualizerPreampCalls.removeAll()
+        setAutomixEnabledCalls.removeAll()
+        selectedAudioRoutes.removeAll()
+        toggledAudioRoutes.removeAll()
+        setAudioRouteVolumes.removeAll()
 
     }
 
