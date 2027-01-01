@@ -1840,6 +1840,24 @@ public final class MacHooIPCClient {
                             timer.cancel()
                             continuation.resume(returning: message)
 
+                        } else if replyID == nil,
+                                  case .error(let err) = message.payload,
+                                  err.code == .unsupportedVersion,
+                                  !pendingRequests.isEmpty
+                        {
+
+                            // Legacy hosts (wire <= 1.7) reject an incompatible envelope before reading
+                            // `requestID` and send an uncorrelated `.unsupportedVersion` error. Surface
+                            // that rejection immediately instead of stalling until the RPC timeout.
+                            let pending = pendingRequests
+                            pendingRequests.removeAll()
+                            for (_, (continuation, timer)) in pending {
+
+                                timer.cancel()
+                                continuation.resume(returning: message)
+
+                            }
+
                         }
                         onMessage?(message)
 

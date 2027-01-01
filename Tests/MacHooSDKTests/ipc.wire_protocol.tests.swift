@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import MacHooSDK
 import Testing
@@ -251,6 +252,145 @@ struct WireProtocolTests {
         #expect(activity.priority == .high)
         #expect(activity.cameraCutoutLayout == .belowCamera)
         #expect(activity.content?.progress == 0.6)
+
+    }
+
+    @Test("MacHooIPCClient surfaces legacy uncorrelated unsupportedVersion errors immediately without timing out")
+    @MainActor
+    func clientSurfacesUncorrelatedUnsupportedVersionImmediately() async throws {
+
+        let socketURL = URL(fileURLWithPath: "/tmp/mh-uncorr-\(UUID().uuidString.prefix(8)).sock")
+        defer { try? FileManager.default.removeItem(at: socketURL) }
+
+        let listenFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(listenFD >= 0)
+        defer { Darwin.close(listenFD) }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = socketURL.path.utf8CString
+        try #require(pathBytes.count <= MemoryLayout.size(ofValue: addr.sun_path))
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            for i in 0..<pathBytes.count {
+                raw[i] = UInt8(bitPattern: pathBytes[i])
+            }
+        }
+        let bindRC = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(listenFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        try #require(bindRC == 0)
+        try #require(Darwin.listen(listenFD, 4) == 0)
+
+        let legacy16 = MacHooProtocolVersion(major: 1, minor: 6, patch: 0)
+        let legacyCodec = MacHooWireCodec(hostVersion: legacy16)
+
+        // Minimal legacy host peer: responds to the first request with an uncorrelated
+        // `.invalidPayload` warning followed by a real `.ack` (negative control), then responds
+        // to the second request with a legacy uncorrelated `.unsupportedVersion` error.
+        let serverTask = Task.detached { () throws -> Void in
+
+            let clientFD = Darwin.accept(listenFD, nil, nil)
+            guard clientFD >= 0 else { return }
+            defer { Darwin.close(clientFD) }
+
+            func readLine() -> Data? {
+                var acc = Data()
+                var byte: UInt8 = 0
+                while true {
+                    let n = Darwin.read(clientFD, &byte, 1)
+                    if n <= 0 { return acc.isEmpty ? nil : acc }
+                    if byte == 0x0A { return acc }
+                    acc.append(byte)
+                }
+            }
+
+            func writeLine(_ data: Data) {
+                data.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    var sent = 0
+                    while sent < raw.count {
+                        let n = Darwin.write(clientFD, base.advanced(by: sent), raw.count - sent)
+                        if n <= 0 { break }
+                        sent += n
+                    }
+                }
+            }
+
+            // 1. Negative control: uncorrelated `.invalidPayload` must NOT abort pending request;
+            //    correlated `.ack` resolves it.
+            if let firstLine = readLine(),
+               let req1 = try? legacyCodec.decode(firstLine, validateVersion: false)
+            {
+                let strayInvalid = MacHooWireMessage(
+                    protocolVersion: legacy16,
+                    payload: .error(WireErrorPayload(inReplyTo: nil, code: .invalidPayload, message: "stray warning"))
+                )
+                let okAck = MacHooWireMessage(
+                    protocolVersion: legacy16,
+                    payload: .ack(WireAckPayload(inReplyTo: req1.requestID, accepted: true))
+                )
+                if let d1 = try? legacyCodec.encodeLine(strayInvalid) { writeLine(d1) }
+                if let d2 = try? legacyCodec.encodeLine(okAck) { writeLine(d2) }
+            }
+
+            // 2. Positive check: uncorrelated `.unsupportedVersion` resolves pending request immediately.
+            if readLine() != nil {
+                let unsupported = MacHooWireMessage(
+                    protocolVersion: legacy16,
+                    payload: .error(
+                        WireErrorPayload(
+                            inReplyTo: nil,
+                            code: .unsupportedVersion,
+                            message: "Unsupported wire protocol version 1.8.0 (host supports 1.6.0)."
+                        )
+                    )
+                )
+                if let d = try? legacyCodec.encodeLine(unsupported) { writeLine(d) }
+            }
+
+        }
+
+        let client = MacHooIPCClient(socketURL: socketURL)
+        try client.connect()
+        defer { client.disconnect() }
+
+        // 1. Stray uncorrelated `.invalidPayload` leaves request waiting for its correlated `.ack`.
+        let ackReply = try await client.sendRequest(
+            MacHooWireMessage(payload: .activityDismiss(ActivityDismissPayload(pluginID: "dev.example.compat"))),
+            timeoutSeconds: 2
+        )
+        guard case .ack(let ack) = ackReply.payload else {
+            Issue.record("Expected correlated ack after stray invalidPayload, got \(ackReply.payload)")
+            return
+        }
+        #expect(ack.accepted)
+
+        // 2. Uncorrelated `.unsupportedVersion` resolves immediately (well under timeout) with diagnostic.
+        let started = ContinuousClock.now
+        let handshake = HandshakePayload(
+            pluginID: "dev.example.compat",
+            clientName: "Compat",
+            clientVersion: "2.2.0",
+            requestedPermissions: []
+        )
+        let versionReply = try await client.sendRequest(
+            MacHooWireMessage(payload: .handshake(handshake)),
+            timeoutSeconds: 5
+        )
+        let elapsed = ContinuousClock.now - started
+        guard case .error(let err) = versionReply.payload else {
+            Issue.record("Expected unsupportedVersion error, got \(versionReply.payload)")
+            return
+        }
+        #expect(err.inReplyTo == nil)
+        #expect(err.code == .unsupportedVersion)
+        #expect(err.message.contains("1.8.0"))
+        #expect(err.message.contains("1.6.0"))
+        #expect(elapsed < .seconds(2))
+
+        _ = try? await serverTask.value
 
     }
 
