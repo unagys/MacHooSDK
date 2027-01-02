@@ -28,6 +28,9 @@ public protocol MacHooPlugin {
     /// Supplies an optional native SwiftUI / AppKit floating scene for in-process `MacHooSDKRuntime` hosts.
     var nativeFloatingScene: NativeFloatingScene? { get }
 
+    /// Supplies an optional native SwiftUI / AppKit Lock Screen scene for in-process `MacHooSDKRuntime` hosts.
+    var nativeLockScreenScene: NativeLockScreenScene? { get }
+
     /// Declares portable preference keys owned by this plugin for host backup and restore.
     var backupSchema: PluginBackupSchema { get }
 
@@ -83,6 +86,9 @@ public extension MacHooPlugin {
 
     /// Returns `nil`, indicating the plugin provides no native in-process floating scene by default.
     var nativeFloatingScene: NativeFloatingScene? { nil }
+
+    /// Returns `nil`, indicating the plugin provides no native in-process Lock Screen scene by default.
+    var nativeLockScreenScene: NativeLockScreenScene? { nil }
 
     /// Returns `.empty`, indicating no portable backup keys by default.
     var backupSchema: PluginBackupSchema { .empty }
