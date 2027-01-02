@@ -645,6 +645,24 @@ public struct MacHooTimedLyricLine: Sendable, Hashable, Codable, Identifiable {
     /// Ordered timed word/syllable spans for word-by-word highlight without per-frame IPC.
     public let words: [MacHooTimedLyricWord]
 
+    /// Ordered timed pronunciation/romanization spans aligned with `words` for interlinear ruby layout.
+    public let romanizationWords: [MacHooTimedLyricWord]
+
+    /// Optional BCP-47 locale identifier describing `romanization` (for example `"ko-Latn"` or `"ja-Latn"`).
+    public let romanizationLocale: String?
+
+    /// Vocalist alignment lane (`0` = leading/primary vocal, `1` = trailing/duet vocal).
+    public let vocalLane: Int
+
+    /// Indicates whether this line is a supporting/background vocal line.
+    public let isBackgroundVocal: Bool
+
+    /// Optional identifier of the lead line this background vocal accompanies.
+    public let parentLineID: String?
+
+    /// Indicates an instrumental interlude span (`startSeconds...endSeconds`) rather than sung lyrics.
+    public let isInstrumental: Bool
+
     // MARK: - Lifecycle
 
     /// Creates a timed lyric line.
@@ -656,21 +674,73 @@ public struct MacHooTimedLyricLine: Sendable, Hashable, Codable, Identifiable {
     ///   - text: Full line text.
     ///   - romanization: Optional romanization line; defaults to `nil`.
     ///   - words: Optional word/syllable timing spans; defaults to `[]`.
+    ///   - romanizationWords: Optional word/syllable-timed romanization spans; defaults to `[]`.
+    ///   - romanizationLocale: Optional BCP-47 locale tag for romanization; defaults to `nil`.
+    ///   - vocalLane: Vocalist alignment lane (`0` primary, `1` duet/opposite); defaults to `0`.
+    ///   - isBackgroundVocal: Whether this line is a background/supporting vocal; defaults to `false`.
+    ///   - parentLineID: Lead line ID for background vocals; defaults to `nil`.
+    ///   - isInstrumental: Whether this span marks an instrumental interlude; defaults to `false`.
     public init(
         id: String,
         startSeconds: Double,
         endSeconds: Double,
         text: String,
         romanization: String? = nil,
-        words: [MacHooTimedLyricWord] = []
+        words: [MacHooTimedLyricWord] = [],
+        romanizationWords: [MacHooTimedLyricWord] = [],
+        romanizationLocale: String? = nil,
+        vocalLane: Int = 0,
+        isBackgroundVocal: Bool = false,
+        parentLineID: String? = nil,
+        isInstrumental: Bool = false
     ) {
 
-        self.id           = id
-        self.startSeconds = startSeconds
-        self.endSeconds   = endSeconds
-        self.text         = text
-        self.romanization = romanization
-        self.words        = words
+        self.id                 = id
+        self.startSeconds       = startSeconds
+        self.endSeconds         = endSeconds
+        self.text               = text
+        self.romanization       = romanization
+        self.words              = words
+        self.romanizationWords  = romanizationWords
+        self.romanizationLocale = romanizationLocale
+        self.vocalLane          = max(0, vocalLane)
+        self.isBackgroundVocal  = isBackgroundVocal
+        self.parentLineID       = parentLineID
+        self.isInstrumental     = isInstrumental
+
+    }
+
+    public init(from decoder: any Decoder) throws {
+
+        let container          = try decoder.container(keyedBy: CodingKeys.self)
+        let id                 = try container.decode(String.self, forKey: .id)
+        let startSeconds       = try container.decode(Double.self, forKey: .startSeconds)
+        let endSeconds         = try container.decode(Double.self, forKey: .endSeconds)
+        let text               = try container.decode(String.self, forKey: .text)
+        let romanization       = try container.decodeIfPresent(String.self, forKey: .romanization)
+        let words              = try container.decodeIfPresent([MacHooTimedLyricWord].self, forKey: .words) ?? []
+        let romanizationWords  =
+            try container.decodeIfPresent([MacHooTimedLyricWord].self, forKey: .romanizationWords) ?? []
+        let romanizationLocale = try container.decodeIfPresent(String.self, forKey: .romanizationLocale)
+        let vocalLane          = try container.decodeIfPresent(Int.self, forKey: .vocalLane) ?? 0
+        let isBackgroundVocal  = try container.decodeIfPresent(Bool.self, forKey: .isBackgroundVocal) ?? false
+        let parentLineID       = try container.decodeIfPresent(String.self, forKey: .parentLineID)
+        let isInstrumental     = try container.decodeIfPresent(Bool.self, forKey: .isInstrumental) ?? false
+
+        self.init(
+            id: id,
+            startSeconds: startSeconds,
+            endSeconds: endSeconds,
+            text: text,
+            romanization: romanization,
+            words: words,
+            romanizationWords: romanizationWords,
+            romanizationLocale: romanizationLocale,
+            vocalLane: vocalLane,
+            isBackgroundVocal: isBackgroundVocal,
+            parentLineID: parentLineID,
+            isInstrumental: isInstrumental
+        )
 
     }
 

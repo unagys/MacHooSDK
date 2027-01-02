@@ -898,13 +898,14 @@ public indirect enum MacHooViewNode: Sendable, Hashable, Codable {
                       line.startSeconds >= 0, line.endSeconds >= line.startSeconds,
                       line.text.count <= 512,
                       (line.romanization?.count ?? 0) <= 512,
-                      line.words.count <= MacHooUIValidationLimits.maxWordsPerLyricLine
+                      line.words.count <= MacHooUIValidationLimits.maxWordsPerLyricLine,
+                      line.romanizationWords.count <= MacHooUIValidationLimits.maxWordsPerLyricLine
                 else {
 
                     throw .invalidPayload(reason: "Invalid timedLyrics line '\(line.id)' bounds or timing.")
 
                 }
-                for word in line.words {
+                for word in line.words + line.romanizationWords {
 
                     guard word.startSeconds.isFinite, word.endSeconds.isFinite,
                           word.startSeconds >= 0, word.endSeconds >= word.startSeconds,

@@ -435,4 +435,45 @@ struct NativeFloatingCapabilitiesTests {
 
     }
 
+    @Test("MacHooTimedLyricLine preserves timed romanization spans, duet lane, background vocal, and instrumental metadata with legacy decode")
+    func timedLyricLineRichMetadataAndLegacyDecode() throws {
+
+        let legacy = Data(#"{"id":"l1","startSeconds":1.0,"endSeconds":3.0,"text":"Hello","words":[]}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(MacHooTimedLyricLine.self, from: legacy)
+        #expect(decodedLegacy.romanizationWords.isEmpty)
+        #expect(decodedLegacy.romanizationLocale == nil)
+        #expect(decodedLegacy.vocalLane == 0)
+        #expect(decodedLegacy.isBackgroundVocal == false)
+        #expect(decodedLegacy.parentLineID == nil)
+        #expect(decodedLegacy.isInstrumental == false)
+
+        let rich = MacHooTimedLyricLine(
+            id: "10",
+            startSeconds: 5.0,
+            endSeconds: 8.5,
+            text: "그애는 너무",
+            romanization: "geu ae neun neo mu",
+            words: [
+                MacHooTimedLyricWord(text: "그애는 ", startSeconds: 5.0, endSeconds: 6.5),
+                MacHooTimedLyricWord(text: "너무", startSeconds: 6.5, endSeconds: 8.5),
+            ],
+            romanizationWords: [
+                MacHooTimedLyricWord(text: "geu ae neun ", startSeconds: 5.0, endSeconds: 6.5),
+                MacHooTimedLyricWord(text: "neo mu", startSeconds: 6.5, endSeconds: 8.5),
+            ],
+            romanizationLocale: "ko-Latn",
+            vocalLane: 1,
+            isBackgroundVocal: true,
+            parentLineID: "9",
+            isInstrumental: false
+        )
+        let roundTripped = try JSONDecoder().decode(MacHooTimedLyricLine.self, from: JSONEncoder().encode(rich))
+        #expect(roundTripped == rich)
+        #expect(roundTripped.romanizationWords.count == 2)
+        #expect(roundTripped.vocalLane == 1)
+        #expect(roundTripped.isBackgroundVocal == true)
+        #expect(roundTripped.parentLineID == "9")
+
+    }
+
 }
