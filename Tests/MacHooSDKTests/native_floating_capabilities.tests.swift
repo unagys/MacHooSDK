@@ -394,4 +394,45 @@ struct NativeFloatingCapabilitiesTests {
 
     }
 
+    @Test("MediaLyricsLoadState decoding and permission-gated lyric demand requests")
+    @MainActor
+    func lyricsLoadStateAndPermissionGatedDemand() async throws {
+
+        // Legacy wire payload without loadState defaults to .ready for non-empty lines and .unavailable for empty.
+        let legacyJSON = Data(#"{"trackID":"t1","lines":[{"id":"0","startSeconds":1,"endSeconds":3,"text":"Hello","words":[]}],"hasRomanization":false}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(MediaLyricsSnapshot.self, from: legacyJSON)
+        #expect(decodedLegacy.loadState == .ready)
+
+        let waiting = MediaLyricsSnapshot(trackID: "t1", lines: [], loadState: .waiting)
+        let encoded = try JSONEncoder().encode(waiting)
+        let roundTripped = try JSONDecoder().decode(MediaLyricsSnapshot.self, from: encoded)
+        #expect(roundTripped.loadState == .waiting)
+
+        let caps = MockHostCapabilities()
+        var requests: [Bool] = []
+        var withdraws = 0
+        caps.backing.onRequestLyrics = { force in requests.append(force) }
+        caps.backing.onWithdrawLyricsDemand = { withdraws += 1 }
+
+        // Denied without .mediaLyrics permission.
+        caps.simulatePermissions([.mediaRead])
+        await caps.media.requestLyrics(forceRetry: false)
+        caps.media.withdrawLyricsDemand()
+        caps.backing.pushMediaLyrics(waiting)
+        #expect(requests.isEmpty)
+        #expect(withdraws == 0)
+        #expect(caps.media.currentLyrics == nil)
+
+        // Allowed once .mediaLyrics is granted.
+        caps.simulatePermissions([.mediaRead, .mediaLyrics])
+        await caps.media.requestLyrics(forceRetry: false)
+        await caps.media.requestLyrics(forceRetry: true)
+        caps.media.withdrawLyricsDemand()
+        caps.backing.pushMediaLyrics(waiting)
+        #expect(requests == [false, true])
+        #expect(withdraws == 1)
+        #expect(caps.media.currentLyrics?.loadState == .waiting)
+
+    }
+
 }

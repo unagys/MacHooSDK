@@ -209,6 +209,32 @@ public struct MediaCommandResult: Sendable, Hashable, Codable {
 
 }
 
+/// Describes the host's current lyric resolution phase for the active track.
+public enum MediaLyricsLoadState: String, Sendable, Hashable, Codable {
+
+    /// No lyrics load has started yet.
+    case idle
+
+    /// Host is actively fetching word-timed lyrics.
+    case loading
+
+    /// Host is waiting for the media app to populate native lyric data.
+    case waiting
+
+    /// Word-timed or synchronized lyrics are ready for display.
+    case ready
+
+    /// Track is confirmed instrumental with no vocal lyrics.
+    case instrumental
+
+    /// No lyrics are available for this track.
+    case unavailable
+
+    /// Lyric lookup failed due to a transient error.
+    case failed
+
+}
+
 /// Carries word-timed lyrics and optional romanization for a specific track without per-frame IPC streaming.
 public struct MediaLyricsSnapshot: Sendable, Hashable, Codable {
 
@@ -223,6 +249,9 @@ public struct MediaLyricsSnapshot: Sendable, Hashable, Codable {
     /// Indicates whether at least one line includes romanization/transliteration text.
     public let hasRomanization: Bool
 
+    /// Host's current resolution state for this track's lyrics.
+    public let loadState: MediaLyricsLoadState
+
     // MARK: - Lifecycle
 
     /// Creates a word-timed lyrics snapshot.
@@ -231,11 +260,38 @@ public struct MediaLyricsSnapshot: Sendable, Hashable, Codable {
     ///   - trackID: Stable track identifier.
     ///   - lines: Ordered word-timed lyric lines.
     ///   - hasRomanization: Pass `true` when romanization text is present.
-    public init(trackID: String, lines: [MacHooTimedLyricLine], hasRomanization: Bool = false) {
+    ///   - loadState: Optional explicit host load state; defaults to `.ready` when `lines` is non-empty and `.unavailable` otherwise.
+    public init(
+        trackID: String,
+        lines: [MacHooTimedLyricLine],
+        hasRomanization: Bool = false,
+        loadState: MediaLyricsLoadState? = nil
+    ) {
 
         self.trackID         = trackID
         self.lines           = lines
         self.hasRomanization = hasRomanization
+        self.loadState       = loadState ?? (lines.isEmpty ? .unavailable : .ready)
+
+    }
+
+    private enum CodingKeys: String, CodingKey {
+
+        case trackID
+        case lines
+        case hasRomanization
+        case loadState
+
+    }
+
+    public init(from decoder: any Decoder) throws {
+
+        let container       = try decoder.container(keyedBy: CodingKeys.self)
+        let trackID         = try container.decode(String.self, forKey: .trackID)
+        let lines           = try container.decode([MacHooTimedLyricLine].self, forKey: .lines)
+        let hasRomanization = try container.decodeIfPresent(Bool.self, forKey: .hasRomanization) ?? false
+        let loadState       = try container.decodeIfPresent(MediaLyricsLoadState.self, forKey: .loadState)
+        self.init(trackID: trackID, lines: lines, hasRomanization: hasRomanization, loadState: loadState)
 
     }
 

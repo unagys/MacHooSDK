@@ -860,6 +860,14 @@ public protocol MediaCapability: AnyObject {
     /// - Returns: The host's confirmed `MediaCommandResult`.
     func sendCommand(_ request: MediaCommandRequest) async throws -> MediaCommandResult
 
+    /// Requests the host to load (or retry loading) lyrics for the active track on behalf of an open lyrics surface.
+    ///
+    /// - Parameter forceRetry: Pass `true` to bypass a previous unavailable/failed state and retry resolution.
+    func requestLyrics(forceRetry: Bool) async
+
+    /// Releases this surface's active foreground demand for host lyric loading.
+    func withdrawLyricsDemand()
+
 }
 
 public extension MediaCapability {
@@ -872,6 +880,12 @@ public extension MediaCapability {
 
     /// Default no-op command readback signal for v1.x conformers.
     var onCommandResult: MacHooSignal<MediaCommandResult> { DefaultHostCapabilities.noop.onCommandResult }
+
+    /// Default no-op lyric demand request for hosts that do not support on-demand lyric fetches.
+    func requestLyrics(forceRetry: Bool) async { _ = forceRetry }
+
+    /// Default no-op lyric demand release for hosts that do not track per-surface lyric demand.
+    func withdrawLyricsDemand() {}
 
     /// Default adapter routing basic transport commands through `sendTransportCommand(_:)`.
     func sendCommand(_ request: MediaCommandRequest) async throws -> MediaCommandResult {
@@ -1610,6 +1624,12 @@ public final class DefaultHostCapabilities:
 
     /// The hook invoked by `sendCommand(_:)`.
     public var onMediaCommandRequest: (@MainActor (MediaCommandRequest) async throws -> MediaCommandResult)?
+
+    /// The hook invoked by `requestLyrics(forceRetry:)`.
+    public var onRequestLyrics: (@MainActor (Bool) async -> Void)?
+
+    /// The hook invoked by `withdrawLyricsDemand()`.
+    public var onWithdrawLyricsDemand: (@MainActor () -> Void)?
 
     /// The hooks invoked by `MediaCatalogCapability`.
     public var onSearchCatalog: (@MainActor (String, Int) async throws -> MediaSearchResults)?
@@ -2695,8 +2715,25 @@ public final class DefaultHostCapabilities:
     /// Stores `lyrics` in `currentLyrics` and emits it on `onLyricsChanged`.
     public func pushMediaLyrics(_ lyrics: MediaLyricsSnapshot?) {
 
+        if lyrics != nil && !permitsAny(.mediaLyrics) { return }
         currentLyrics = lyrics
         onLyricsChanged.replaceSnapshot(lyrics)
+
+    }
+
+    /// Dispatches an on-demand lyric load/retry request to the host when `.mediaLyrics` is permitted.
+    public func requestLyrics(forceRetry: Bool) async {
+
+        guard permitsAny(.mediaLyrics), let onRequestLyrics else { return }
+        await onRequestLyrics(forceRetry)
+
+    }
+
+    /// Releases foreground lyric pane demand when `.mediaLyrics` is permitted.
+    public func withdrawLyricsDemand() {
+
+        guard permitsAny(.mediaLyrics), let onWithdrawLyricsDemand else { return }
+        onWithdrawLyricsDemand()
 
     }
 
