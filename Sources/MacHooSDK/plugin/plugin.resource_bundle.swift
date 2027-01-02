@@ -32,6 +32,12 @@ public enum MacHooResourceBundle {
         fallback: (() -> Bundle?)? = nil
     ) -> Bundle? {
 
+        guard sanitizedBundleName(bundleName) != nil else {
+
+            return nil
+
+        }
+
         var info = Dl_info()
         if dladdr(dsoHandle, &info) != 0, let rawPath = info.dli_fname {
 
@@ -56,13 +62,7 @@ public enum MacHooResourceBundle {
         fallback: (() -> Bundle?)? = nil
     ) -> Bundle? {
 
-        let cleanName = bundleName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanName.isEmpty,
-              !cleanName.contains("/"),
-              !cleanName.contains("\\"),
-              !cleanName.contains(".."),
-              !cleanName.contains("\0")
-        else {
+        guard let cleanName = sanitizedBundleName(bundleName) else {
 
             return nil
 
@@ -73,7 +73,18 @@ public enum MacHooResourceBundle {
         let resourcesDir  = contentsDir?.appendingPathComponent("Resources", isDirectory: true)
         let imageRevision = parseRevisionSuffix(from: imageURL.deletingPathExtension().lastPathComponent)
 
-        let searchDirs = [imageDir, resourcesDir].compactMap { $0 }
+        var searchDirs: [URL] = []
+        if isRegularDirectory(at: imageDir) {
+
+            searchDirs.append(imageDir)
+
+        }
+        // Only search Contents/Resources when it is a real, non-symlink directory directly inside Contents.
+        if let resourcesDir, isRegularDirectory(at: resourcesDir) {
+
+            searchDirs.append(resourcesDir)
+
+        }
 
         for dir in searchDirs {
 
@@ -97,7 +108,8 @@ public enum MacHooResourceBundle {
 
             }
 
-            // 3. Versioned `<bundleName>_r<N>.bundle` sibling (pick highest valid positive revision).
+            // 3. Versioned `<bundleName>_r<N>.bundle` sibling (exact prefix match + highest valid positive revision).
+            let expectedPrefix = "\(cleanName)_r"
             if let entries = try? FileManager.default.contentsOfDirectory(atPath: dir.path) {
 
                 var bestRevision: UInt64 = 0
@@ -105,9 +117,14 @@ public enum MacHooResourceBundle {
 
                 for name in entries {
 
-                    guard name.hasPrefix("\(cleanName)_r"), name.hasSuffix(".bundle") else { continue }
-                    let stem = String(name.dropLast(".bundle".count))
-                    guard let rev = parseRevisionSuffix(from: stem), rev > bestRevision else { continue }
+                    guard name.hasPrefix(expectedPrefix), name.hasSuffix(".bundle") else { continue }
+                    let stem    = String(name.dropLast(".bundle".count))
+                    let revPart = stem.dropFirst(expectedPrefix.count)
+                    guard let rev = UInt64(revPart), rev > 0, revPart == "\(rev)", rev > bestRevision else {
+
+                        continue
+
+                    }
 
                     let candidate = dir.appendingPathComponent(name, isDirectory: true)
                     if isRegularDirectory(at: candidate) {
@@ -135,10 +152,28 @@ public enum MacHooResourceBundle {
 
     // MARK: - Helpers
 
+    private static func sanitizedBundleName(_ raw: String) -> String? {
+
+        let cleanName = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty,
+              !cleanName.contains("/"),
+              !cleanName.contains("\\"),
+              !cleanName.contains(".."),
+              !cleanName.contains("\0")
+        else {
+
+            return nil
+
+        }
+        return cleanName
+
+    }
+
     private static func parseRevisionSuffix(from stem: String) -> UInt64? {
 
-        guard let lastSegment = stem.split(separator: "_").last,
-              lastSegment.first == "r",
+        guard let underscore = stem.lastIndex(of: "_") else { return nil }
+        let lastSegment = stem[stem.index(after: underscore)...]
+        guard lastSegment.first == "r",
               let value = UInt64(lastSegment.dropFirst()),
               value > 0,
               lastSegment == "r\(value)"

@@ -499,13 +499,15 @@ struct NativeFloatingCapabilitiesTests {
         let resolvedR2 = MacHooResourceBundle.resolve(imageURL: binaryURL, bundleName: "TestPkg_TestMod")
         #expect(resolvedR2?.bundleURL.standardizedFileURL == r2Dir.standardizedFileURL)
 
-        // 2. Higher revision `_r5.bundle` takes precedence over `_r2.bundle`.
+        // 2. Higher revision `_r5.bundle` takes precedence over `_r2.bundle`, and unrelated sibling prefix `_renderer_r99.bundle` is ignored.
         let r5Dir = macOSDir.appendingPathComponent("TestPkg_TestMod_r5.bundle", isDirectory: true)
         try FileManager.default.createDirectory(at: r5Dir, withIntermediateDirectories: true)
+        let decoyDir = macOSDir.appendingPathComponent("TestPkg_TestMod_renderer_r99.bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: decoyDir, withIntermediateDirectories: true)
         let resolvedR5 = MacHooResourceBundle.resolve(imageURL: binaryURL, bundleName: "TestPkg_TestMod")
         #expect(resolvedR5?.bundleURL.standardizedFileURL == r5Dir.standardizedFileURL)
 
-        // 3. Symlinked bundle directory is strictly rejected.
+        // 3. Symlinked bundle directory AND symlinked Contents/Resources traversal are strictly rejected.
         let symRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("machoo-resbundle-sym-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: symRoot, withIntermediateDirectories: true)
@@ -516,7 +518,31 @@ struct NativeFloatingCapabilitiesTests {
         try FileManager.default.createSymbolicLink(at: symBundle, withDestinationURL: r2Dir)
 
         #expect(MacHooResourceBundle.resolve(imageURL: symBinary, bundleName: "EvilPkg_Mod") == nil)
-        #expect(MacHooResourceBundle.resolve(imageURL: binaryURL, bundleName: "../Escape") == nil)
+
+        let outsideRes = symRoot.appendingPathComponent("OutsideRes", isDirectory: true)
+        let outsideBundle = outsideRes.appendingPathComponent("EscapedPkg_Mod.bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideBundle, withIntermediateDirectories: true)
+        let resEscapeContents = symRoot.appendingPathComponent("Escape.bundle/Contents", isDirectory: true)
+        let resEscapeMacOS    = resEscapeContents.appendingPathComponent("MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: resEscapeMacOS, withIntermediateDirectories: true)
+        let resEscapeBin = resEscapeMacOS.appendingPathComponent("FirstParty")
+        FileManager.default.createFile(atPath: resEscapeBin.path, contents: Data())
+        try FileManager.default.createSymbolicLink(
+            at: resEscapeContents.appendingPathComponent("Resources"),
+            withDestinationURL: outsideRes
+        )
+        #expect(MacHooResourceBundle.resolve(imageURL: resEscapeBin, bundleName: "EscapedPkg_Mod") == nil)
+
+        // 4. Malformed bundleName returns nil without invoking fallback.
+        var fallbackInvoked = false
+        #expect(
+            MacHooResourceBundle.resolve(
+                dsoHandle: #dsohandle,
+                bundleName: "../Escape",
+                fallback: { fallbackInvoked = true; return .main }
+            ) == nil
+        )
+        #expect(fallbackInvoked == false)
 
     }
 
