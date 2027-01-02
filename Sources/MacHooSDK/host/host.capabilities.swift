@@ -726,6 +726,16 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
     public let canRepeat: Bool?
     public let canShuffle: Bool?
 
+    /// Indicates whether the host is actively loading artwork for the current track so views can
+    /// preserve the outgoing cover instead of flashing a placeholder.
+    public let isArtworkLoading: Bool?
+
+    /// Indicates whether the host's media provider is running a coordinated crossfade/mix transition.
+    public let isArtworkTransitionActive: Bool?
+
+    /// Indicates whether the active queue supports reordering items.
+    public let canMoveQueue: Bool?
+
     // MARK: - Lifecycle
 
     /// Creates a media playback snapshot.
@@ -751,6 +761,16 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
     ///   - volume: Optional normalized player volume (`0...1`).
     ///   - activeOutputDeviceID: Optional active audio output device identifier.
     ///   - queue: Optional upcoming queue items.
+    ///   - sessionID: Optional provider session identifier.
+    ///   - isHiResLossless: Optional Hi-Res Lossless badge flag.
+    ///   - isExplicit: Optional explicit content flag.
+    ///   - canSeek: Optional seek support flag.
+    ///   - canFavorite: Optional favorite support flag.
+    ///   - canRepeat: Optional repeat support flag.
+    ///   - canShuffle: Optional shuffle support flag.
+    ///   - isArtworkLoading: Optional flag indicating artwork is currently loading for this track.
+    ///   - isArtworkTransitionActive: Optional flag indicating a coordinated media mix transition is active.
+    ///   - canMoveQueue: Optional flag indicating queue reordering is supported.
     public init(
         isPlaying: Bool,
         title: String,
@@ -778,36 +798,42 @@ public struct MediaPlaybackSnapshot: Sendable, Hashable, Codable {
         canSeek: Bool? = nil,
         canFavorite: Bool? = nil,
         canRepeat: Bool? = nil,
-        canShuffle: Bool? = nil
+        canShuffle: Bool? = nil,
+        isArtworkLoading: Bool? = nil,
+        isArtworkTransitionActive: Bool? = nil,
+        canMoveQueue: Bool? = nil
     ) {
 
-        self.trackID               = trackID
-        self.isPlaying             = isPlaying
-        self.title                 = title
-        self.artist                = artist
-        self.album                 = album
-        self.duration              = duration
-        self.elapsed               = elapsed
-        self.clockAnchorEpoch      = clockAnchorEpoch
-        self.playbackRate          = playbackRate
-        self.discontinuitySequence = discontinuitySequence
-        self.artworkData           = artworkData
-        self.artworkMotionReference = artworkMotionReference
-        self.isLossless            = isLossless
-        self.isDolbyAtmos          = isDolbyAtmos
-        self.repeatMode            = repeatMode
-        self.isShuffled            = isShuffled
-        self.isFavorite            = isFavorite
-        self.volume                = volume
-        self.activeOutputDeviceID  = activeOutputDeviceID
-        self.queue                 = queue
-        self.sessionID             = sessionID
-        self.isHiResLossless       = isHiResLossless
-        self.isExplicit            = isExplicit
-        self.canSeek               = canSeek
-        self.canFavorite           = canFavorite
-        self.canRepeat             = canRepeat
-        self.canShuffle            = canShuffle
+        self.trackID                   = trackID
+        self.isPlaying                 = isPlaying
+        self.title                     = title
+        self.artist                    = artist
+        self.album                     = album
+        self.duration                  = duration
+        self.elapsed                   = elapsed
+        self.clockAnchorEpoch          = clockAnchorEpoch
+        self.playbackRate              = playbackRate
+        self.discontinuitySequence     = discontinuitySequence
+        self.artworkData               = artworkData
+        self.artworkMotionReference    = artworkMotionReference
+        self.isLossless                = isLossless
+        self.isDolbyAtmos              = isDolbyAtmos
+        self.repeatMode                = repeatMode
+        self.isShuffled                = isShuffled
+        self.isFavorite                = isFavorite
+        self.volume                    = volume
+        self.activeOutputDeviceID      = activeOutputDeviceID
+        self.queue                     = queue
+        self.sessionID                 = sessionID
+        self.isHiResLossless           = isHiResLossless
+        self.isExplicit                = isExplicit
+        self.canSeek                   = canSeek
+        self.canFavorite               = canFavorite
+        self.canRepeat                 = canRepeat
+        self.canShuffle                = canShuffle
+        self.isArtworkLoading          = isArtworkLoading
+        self.isArtworkTransitionActive = isArtworkTransitionActive
+        self.canMoveQueue              = canMoveQueue
 
     }
 

@@ -476,4 +476,91 @@ struct NativeFloatingCapabilitiesTests {
 
     }
 
+    @Test("MacHooResourceBundle resolves exact and versioned sibling bundles while rejecting symlinks")
+    func resourceBundleResolutionAndSymlinkRejection() throws {
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("machoo-resbundle-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let macOSDir = tempRoot
+            .appendingPathComponent("TestMod.bundle/Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+        let binaryURL = macOSDir.appendingPathComponent("FirstParty")
+        FileManager.default.createFile(atPath: binaryURL.path, contents: Data())
+
+        // 1. Versioned sibling `_r2.bundle` resolves cleanly even when unversioned bundle does not exist.
+        let r2Dir = macOSDir.appendingPathComponent("TestPkg_TestMod_r2.bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: r2Dir, withIntermediateDirectories: true)
+        let markerFile = r2Dir.appendingPathComponent("shader.metallib")
+        try Data([0x4d, 0x54, 0x4c]).write(to: markerFile)
+
+        let resolvedR2 = MacHooResourceBundle.resolve(imageURL: binaryURL, bundleName: "TestPkg_TestMod")
+        #expect(resolvedR2?.bundleURL.standardizedFileURL == r2Dir.standardizedFileURL)
+
+        // 2. Higher revision `_r5.bundle` takes precedence over `_r2.bundle`.
+        let r5Dir = macOSDir.appendingPathComponent("TestPkg_TestMod_r5.bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: r5Dir, withIntermediateDirectories: true)
+        let resolvedR5 = MacHooResourceBundle.resolve(imageURL: binaryURL, bundleName: "TestPkg_TestMod")
+        #expect(resolvedR5?.bundleURL.standardizedFileURL == r5Dir.standardizedFileURL)
+
+        // 3. Symlinked bundle directory is strictly rejected.
+        let symRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("machoo-resbundle-sym-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: symRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: symRoot) }
+        let symBinary = symRoot.appendingPathComponent("PluginBin")
+        FileManager.default.createFile(atPath: symBinary.path, contents: Data())
+        let symBundle = symRoot.appendingPathComponent("EvilPkg_Mod.bundle")
+        try FileManager.default.createSymbolicLink(at: symBundle, withDestinationURL: r2Dir)
+
+        #expect(MacHooResourceBundle.resolve(imageURL: symBinary, bundleName: "EvilPkg_Mod") == nil)
+        #expect(MacHooResourceBundle.resolve(imageURL: binaryURL, bundleName: "../Escape") == nil)
+
+    }
+
+    @Test("MediaPlaybackSnapshot, MediaQueueItem, and MediaControlAction preserve new transition & queue metadata with legacy decode")
+    func playbackTransitionAndQueueContracts() throws {
+
+        let legacyPlayback = Data(#"{"isPlaying":true,"title":"Song","artist":"Art","duration":180,"elapsed":12}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(MediaPlaybackSnapshot.self, from: legacyPlayback)
+        #expect(decodedLegacy.isArtworkLoading == nil)
+        #expect(decodedLegacy.isArtworkTransitionActive == nil)
+        #expect(decodedLegacy.canMoveQueue == nil)
+
+        let legacyQueueItem = Data(#"{"id":"q1","title":"Next","artist":"Art","duration":200}"#.utf8)
+        let decodedQueue = try JSONDecoder().decode(MediaQueueItem.self, from: legacyQueueItem)
+        #expect(decodedQueue.canPlay == nil)
+        #expect(decodedQueue.canRemove == nil)
+
+        let rich = MediaPlaybackSnapshot(
+            isPlaying: true,
+            title: "Song",
+            artist: "Art",
+            duration: 200,
+            elapsed: 10,
+            queue: [MediaQueueItem(id: "q1", title: "Next", artist: "Art", duration: 180, canPlay: true, canRemove: true)],
+            isArtworkLoading: true,
+            isArtworkTransitionActive: true,
+            canMoveQueue: true
+        )
+        let roundTripped = try JSONDecoder().decode(MediaPlaybackSnapshot.self, from: JSONEncoder().encode(rich))
+        #expect(roundTripped == rich)
+        #expect(roundTripped.isArtworkLoading == true)
+        #expect(roundTripped.isArtworkTransitionActive == true)
+        #expect(roundTripped.canMoveQueue == true)
+        #expect(roundTripped.queue?.first?.canRemove == true)
+
+        let actions: [MediaControlAction] = [
+            .moveQueueItem(id: "q2", beforeID: "q1"),
+            .moveQueueItem(id: "q2", beforeID: nil),
+            .removeQueueItem(id: "q3"),
+            .refreshQueue,
+        ]
+        let decodedActions = try JSONDecoder().decode([MediaControlAction].self, from: JSONEncoder().encode(actions))
+        #expect(decodedActions == actions)
+
+    }
+
 }

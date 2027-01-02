@@ -37,6 +37,12 @@ public struct MediaQueueItem: Sendable, Hashable, Codable, Identifiable {
     /// Total duration in seconds.
     public let duration: TimeInterval
 
+    /// Optional hint indicating whether the active player permits jumping directly to this queue row.
+    public let canPlay: Bool?
+
+    /// Optional hint indicating whether the active player permits removing this queue row.
+    public let canRemove: Bool?
+
     // MARK: - Lifecycle
 
     /// Creates a media queue item descriptor.
@@ -47,19 +53,25 @@ public struct MediaQueueItem: Sendable, Hashable, Codable, Identifiable {
     ///   - artist: Artist name.
     ///   - album: Optional album title; defaults to `nil`.
     ///   - duration: Track duration in seconds; defaults to `0`.
+    ///   - canPlay: Optional flag indicating whether this row can be played directly; defaults to `nil`.
+    ///   - canRemove: Optional flag indicating whether this row can be removed; defaults to `nil`.
     public init(
         id: String,
         title: String,
         artist: String,
         album: String? = nil,
-        duration: TimeInterval = 0
+        duration: TimeInterval = 0,
+        canPlay: Bool? = nil,
+        canRemove: Bool? = nil
     ) {
 
-        self.id       = id
-        self.title    = title
-        self.artist   = artist
-        self.album    = album
-        self.duration = max(0, duration)
+        self.id        = id
+        self.title     = title
+        self.artist    = artist
+        self.album     = album
+        self.duration  = max(0, duration)
+        self.canPlay   = canPlay
+        self.canRemove = canRemove
 
     }
 
@@ -94,6 +106,15 @@ public enum MediaControlAction: Sendable, Hashable, Codable {
 
     /// Jumps directly to `queueItemID` in the active queue.
     case playQueueItem(id: String)
+
+    /// Reorders `id` within the active queue ahead of `beforeID` (or to the end when `beforeID == nil`).
+    case moveQueueItem(id: String, beforeID: String?)
+
+    /// Removes `id` from the active queue.
+    case removeQueueItem(id: String)
+
+    /// Requests a fresh read of the active player's playback queue.
+    case refreshQueue
 
     /// Routes audio output to `deviceID`.
     case selectOutputDevice(id: String)

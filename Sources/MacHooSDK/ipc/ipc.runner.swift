@@ -955,6 +955,15 @@ public final class MacHooOutOfProcessRunner {
         case .playQueueItem(let id):
             args["command"] = "playQueueItem"
             args["itemID"]  = id
+        case .moveQueueItem(let id, let beforeID):
+            args["command"] = "moveQueueItem"
+            args["itemID"]  = id
+            if let beforeID { args["beforeID"] = beforeID }
+        case .removeQueueItem(let id):
+            args["command"] = "removeQueueItem"
+            args["itemID"]  = id
+        case .refreshQueue:
+            args["command"] = "refreshQueue"
         case .selectOutputDevice(let id):
             args["command"]  = "selectOutputDevice"
             args["deviceID"] = id
