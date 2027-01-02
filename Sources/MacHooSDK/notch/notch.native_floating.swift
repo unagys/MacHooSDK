@@ -3,6 +3,33 @@ import Foundation
 import SwiftUI
 import MacHooUI
 
+// MARK: - Native Window Presenter
+
+/// Allows an in-process native plugin linked against `MacHooSDKRuntime` to supply a custom
+/// window presenter (for continuous resize physics, custom edge-stash tabs, or detached companion
+/// panels) while remaining strictly governed by host session eligibility, display sleep, screen
+/// lock, headless test gating, and plugin teardown.
+@MainActor
+public protocol MacHooNativeWindowPresenter: AnyObject {
+
+    /// Indicates whether the presenter currently holds an active surface.
+    var isPresented: Bool { get }
+
+    /// Screen-space frame of the visible card surface when presented, or `nil` when hidden.
+    var visibleCardFrame: CGRect? { get }
+
+    /// Presents or refreshes the native window for the supplied host environment.
+    func present(environment: HostEnvironmentInfo)
+
+    /// Dismisses the native window and releases active presentation resources.
+    ///
+    /// - Parameters:
+    ///   - preservePlacement: Pass `true` to keep saved placement across temporary sleep/lock dismissal.
+    ///   - immediate: Pass `true` to dismiss without exit animation.
+    func dismiss(preservePlacement: Bool, immediate: Bool)
+
+}
+
 // MARK: - Native Floating Scene
 
 /// Describes a native SwiftUI / AppKit floating surface provided by an in-process `MacHooSDKRuntime` plugin.
@@ -49,6 +76,12 @@ public struct NativeFloatingScene: Sendable, Identifiable {
     /// Optional builder for a native menu bar status item view paired with this scene.
     public let makeMenuBarLabel: (@MainActor @Sendable () -> AnyView)?
 
+    /// Optional custom native window presenter governed by host lifecycle and session-eligibility gates.
+    ///
+    /// Hosts must never invoke this builder when windows are disabled (such as headless tests) and
+    /// must call `dismiss(preservePlacement:immediate:)` on display sleep, screen lock, or teardown.
+    public let makeWindowPresenter: (@MainActor @Sendable () -> any MacHooNativeWindowPresenter)?
+
     // MARK: - Lifecycle
 
     /// Creates a native floating scene descriptor backed by SwiftUI/AppKit builders.
@@ -65,6 +98,7 @@ public struct NativeFloatingScene: Sendable, Identifiable {
     ///   - makeContent: SwiftUI view builder producing the card root for a preset.
     ///   - makeAuxiliaryPanel: Optional builder for auxiliary popovers or windows by identifier.
     ///   - makeMenuBarLabel: Optional builder for a native menu bar label view.
+    ///   - makeWindowPresenter: Optional builder returning a host-governed custom window presenter.
     public init<Content: View>(
         id: String,
         pluginID: String,
@@ -76,7 +110,8 @@ public struct NativeFloatingScene: Sendable, Identifiable {
         sizeForPreset: @escaping @MainActor @Sendable (MacHooFloatingSizePreset) -> CGSize = Self.defaultSize(for:),
         @ViewBuilder content: @escaping @MainActor @Sendable (MacHooFloatingSizePreset) -> Content,
         makeAuxiliaryPanel: (@MainActor @Sendable (String) -> AnyView?)? = nil,
-        makeMenuBarLabel: (@MainActor @Sendable () -> AnyView)? = nil
+        makeMenuBarLabel: (@MainActor @Sendable () -> AnyView)? = nil,
+        makeWindowPresenter: (@MainActor @Sendable () -> any MacHooNativeWindowPresenter)? = nil
     ) {
 
         let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -110,14 +145,14 @@ public struct NativeFloatingScene: Sendable, Identifiable {
             desktopBackdrop: floatingPolicy.desktopBackdrop
         )
 
-        self.id                 = normalizedID
-        self.pluginID           = pluginID
-        self.title              = title
-        self.supportedPresets   = resolvedPresets
-        self.defaultPreset      = resolvedDefault
-        self.floatingPolicy     = syncedPolicy
-        self.handoffPolicy      = handoffPolicy
-        self.sizeForPreset      = { preset in
+        self.id                  = normalizedID
+        self.pluginID            = pluginID
+        self.title               = title
+        self.supportedPresets    = resolvedPresets
+        self.defaultPreset       = resolvedDefault
+        self.floatingPolicy      = syncedPolicy
+        self.handoffPolicy       = handoffPolicy
+        self.sizeForPreset       = { preset in
             let candidate = sizeForPreset(preset)
             guard candidate.width.isFinite, candidate.height.isFinite,
                   candidate.width > 0, candidate.height > 0 else {
@@ -127,9 +162,10 @@ public struct NativeFloatingScene: Sendable, Identifiable {
             }
             return candidate
         }
-        self.makeContent        = { preset in AnyView(content(preset)) }
-        self.makeAuxiliaryPanel = makeAuxiliaryPanel
-        self.makeMenuBarLabel   = makeMenuBarLabel
+        self.makeContent         = { preset in AnyView(content(preset)) }
+        self.makeAuxiliaryPanel  = makeAuxiliaryPanel
+        self.makeMenuBarLabel    = makeMenuBarLabel
+        self.makeWindowPresenter = makeWindowPresenter
 
     }
 

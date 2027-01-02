@@ -341,4 +341,57 @@ struct NativeFloatingCapabilitiesTests {
 
     }
 
+    @Test("NativeFloatingScene supports optional host-governed custom window presenter")
+    @MainActor
+    func nativeFloatingSceneCustomWindowPresenter() {
+
+        @MainActor
+        final class MockPresenter: MacHooNativeWindowPresenter {
+
+            var isPresented = false
+            var visibleCardFrame: CGRect?
+            var dismissCalls: [(Bool, Bool)] = []
+
+            func present(environment: HostEnvironmentInfo) {
+                isPresented = true
+                visibleCardFrame = CGRect(x: 100, y: 120, width: 344, height: 164)
+            }
+
+            func dismiss(preservePlacement: Bool, immediate: Bool) {
+                isPresented = false
+                visibleCardFrame = nil
+                dismissCalls.append((preservePlacement, immediate))
+            }
+
+        }
+
+        let defaultScene = NativeFloatingScene(
+            id: "default-scene",
+            pluginID: "com.example.default",
+            title: "Default",
+            content: { _ in Text("Default") }
+        )
+        #expect(defaultScene.makeWindowPresenter == nil)
+
+        let mock = MockPresenter()
+        let customScene = NativeFloatingScene(
+            id: "custom-scene",
+            pluginID: "com.example.custom",
+            title: "Custom",
+            content: { _ in Text("Custom") },
+            makeWindowPresenter: { mock }
+        )
+        let presenter = customScene.makeWindowPresenter?()
+        #expect(presenter != nil)
+        presenter?.present(environment: HostEnvironmentInfo())
+        #expect(mock.isPresented)
+        #expect(mock.visibleCardFrame?.size == CGSize(width: 344, height: 164))
+        presenter?.dismiss(preservePlacement: true, immediate: true)
+        #expect(!mock.isPresented)
+        #expect(mock.dismissCalls.count == 1)
+        #expect(mock.dismissCalls[0].0 == true)
+        #expect(mock.dismissCalls[0].1 == true)
+
+    }
+
 }
